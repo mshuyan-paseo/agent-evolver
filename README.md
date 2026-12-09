@@ -12,7 +12,7 @@ agent-evolver 把编码助手会话和人工登记中的重复失误，提炼成
 
 ### 方式一 · Paseo 完整安装（推荐）
 
-适合已经使用 Paseo 的 Ubuntu/Linux 与 Windows 用户（要求 Paseo `0.18.2` 或更新版本）。在目标机器安装并启用 `agent-evolver` 插件后，全程可在 Paseo 图形界面完成核心安装、升级与体检：
+适合已经使用 Paseo 的 Ubuntu/Linux 与 Windows 用户（要求 Paseo `0.20.3` 或更新版本）。在目标机器安装并启用 `agent-evolver` 插件后，全程可在 Paseo 图形界面完成核心安装、升级与体检：
 
 ```sh
 # 在线直接安装插件（Ubuntu / Linux / Windows 通用）
@@ -91,7 +91,7 @@ agent-evolver collect --dry-run
 agent-evolver eval --dry-run
 ```
 
-本版核心应显示 `0.10.5`，新安装且未指定其他包时，方法论应显示 `1.0.0`。先看 `doctor` 是否有失败项。刚安装或没有新增会话时，采集与评估显示零记录是正常的。`sync` 会按配置更新部署，两个 `--dry-run` 命令仅预览。Paseo 中对应入口为「核心与维护 → 体检」和「扫描与进化 → 采集 → 预览」。实际耗时取决于本机及订阅源。
+本版核心应显示 `0.11.9`，新安装且未指定其他包时，方法论应显示 `1.0.0`。先看 `doctor` 是否有失败项。刚安装或没有新增会话时，采集与评估显示零记录是正常的。`sync` 会按配置更新部署，两个 `--dry-run` 命令仅预览。Paseo 中对应入口为「核心与维护 → 体检」和「扫描与进化 → 采集 → 预览」。实际耗时取决于本机及订阅源。
 
 ### 2 · 日常开箱运行
 
@@ -174,6 +174,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\uninstall.ps1 --yes
 - **找不到命令。** 先检查 `node --version` 和 `git --version`，再检查前面的 PATH。Paseo 的显式 CLI 路径优先于自动发现。若设过旧路径，升级后可清空并保存，让它重新探测托管核心。默认核心入口为 `~/.agent-evolver/core/dist/cli.js`。
 - **装好但没有定时任务。** Linux 优先尝试用户级 systemd，再尝试 cron；macOS 优先使用用户级 launchd；Windows 使用 Task Scheduler 下的 `\AgentEvolver\` 任务。环境不支持或权限不足时可能降级为无调度，仍可使用会话 Hook 或手动同步。先用 `agent-evolver scheduler status` 与 `agent-evolver doctor` 检查。仅需要手动运行时，安装用 `--no-scheduler`。
 - **隔离多个实例。** `--evolver-home` 或环境变量 `AGENT_EVOLVER_HOME` 只改变核心数据根目录，不隔离系统任务、启动器或助手的部署位置。测试应另设 `AGENT_EVOLVER_TEST_HOME`，配合独立的核心目录、`--bin-dir` 与 `--no-scheduler`。例如在 Ubuntu/Linux 中运行下面的命令。
+- **自定义 Paseo 数据目录。** CLI 访问 Paseo 元数据（如 `agents/` 会话索引和插件运行数据）时遵循环境变量 `PASEO_HOME`；同一变量也决定 Paseo 自己的主目录，默认是 `~/.paseo`。只在 CLI 进程里设置它即可，无需改动 Paseo 安装或本机配置文件。
 
 ```bash
 sandbox_dir="$(mktemp -d)"
