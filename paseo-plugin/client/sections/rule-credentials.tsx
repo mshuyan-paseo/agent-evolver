@@ -1,8 +1,8 @@
-import { useRpc } from "@getpaseo/plugin/client";
+import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { SettingsRow } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { Linking, Text } from "react-native";
+import { Text } from "react-native";
 import { evolverConfigSaveRpc, evolverCredentialsRpc, evolverHttpsCredentialWriteRpc, type EvolverConfig } from "../../shared/contracts.ts";
 import { ActionRow, Confirm, InputRow, queryRoot, Result, SelectRow, useAction, type Theme } from "./common.tsx";
 
@@ -89,8 +89,8 @@ function SshCredentials({ host, source, disabled, theme }: { host: string; sourc
       <SettingsRow label="本机公钥" hint="只复制公钥。请将它添加到账户的 SSH Keys，不要上传私钥。" />
       <Text selectable style={{ color: theme.colors.foreground, paddingHorizontal: 16, paddingVertical: 6 }}>{own.publicKey}</Text>
       <SettingsRow label="本机公钥指纹" hint={own.fingerprint} />
-      <ActionRow label="GitHub 账户 SSH Keys" actionLabel="打开" theme={theme} onPress={() => { void Linking.openURL("https://github.com/settings/keys").catch(() => {}); }} />
-      <ActionRow label="GitLab 账户 SSH Keys" actionLabel="打开" theme={theme} onPress={() => { void Linking.openURL("https://gitlab.com/-/user_settings/ssh_keys").catch(() => {}); }} />
+      <ActionRow label="GitHub 账户 SSH Keys" actionLabel="打开" theme={theme} onPress={() => { void openExternalUrl("https://github.com/settings/keys").catch(() => {}); }} />
+      <ActionRow label="GitLab 账户 SSH Keys" actionLabel="打开" theme={theme} onPress={() => { void openExternalUrl("https://gitlab.com/-/user_settings/ssh_keys").catch(() => {}); }} />
     </>}
     <ActionRow label="生成本机专用密钥" hint="生成用于无人值守同步的 ed25519 密钥，不修改现有 SSH 设置"
       actionLabel="生成" theme={theme} disabled={busy} onPress={() => keyAction.mutate({ action: "ssh-generate" })} />
