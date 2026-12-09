@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isWindows, resolveWindowsLocalAppData } from "./utils/platform.js";
+import { isSamePath, isWindows, resolveWindowsLocalAppData } from "./utils/platform.js";
 import type { RuntimeMetadata } from "./types.js";
 import { writeJsonAtomic } from "./utils/fs.js";
 
@@ -78,6 +78,23 @@ export function resolveStatePaths(opts?: ResolvePathsOptions): Pick<EvolverPaths
   return { homeDir, evolverHome, privateDir, logsDir, runsLogFile: path.join(logsDir, "runs.jsonl") };
 }
 
+/**
+ * Paseo itself resolves `PASEO_HOME` (default `~/.paseo`) as the metadata root,
+ * expanding a leading `~` before resolving. Read the same value here so a CLI
+ * run against a non-default Paseo instance inspects that instance's data.
+ *
+ * A sandboxed home (`AGENT_EVOLVER_TEST_HOME` or an explicit `homeDir`) must not
+ * reach the real user's Paseo directory, so the override only applies when the
+ * resolved home is the actual user home.
+ */
+export function resolvePaseoDir(homeDir: string): string {
+  const override = process.env.PASEO_HOME?.trim();
+  const resolvedHome = path.resolve(homeDir);
+  const realHome = path.resolve(os.homedir());
+  if (!override || !isSamePath(resolvedHome, realHome)) return path.join(homeDir, ".paseo");
+  return path.resolve(expandTilde(override, homeDir));
+}
+
 export function resolvePaths(opts?: ResolvePathsOptions): EvolverPaths {
   const state = resolveStatePaths(opts);
   const { homeDir, evolverHome, privateDir } = state;
@@ -94,7 +111,7 @@ export function resolvePaths(opts?: ResolvePathsOptions): EvolverPaths {
   }
   const codexDir = path.join(homeDir, ".codex");
   const sharedAgentsDir = path.join(homeDir, ".agents");
-  const paseoDir = path.join(homeDir, ".paseo");
+  const paseoDir = resolvePaseoDir(homeDir);
 
   return {
     ...state,
