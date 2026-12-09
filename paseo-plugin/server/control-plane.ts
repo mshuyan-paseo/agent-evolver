@@ -65,21 +65,40 @@ const providersByAdapter: Partial<Record<RunnerAdapter, readonly string[]>> = {
 const mappedProviders = new Set(Object.values(providersByAdapter).flat());
 const providerDiscoveryTimeoutMs = 2_500;
 
+const workspacePageLimit = 200;
+/** Bound the walk so a misbehaving host cannot stall config loading forever. */
+const workspacePageCap = 50;
+
 async function listWorkspaces(paseo?: ConfigSdk | null): Promise<ConfigGet["workspaces"]> {
   try {
-    const page = await paseo?.workspaces?.list();
-    if (!page) return [];
-    return page.entries.flatMap((item) => {
-      const workspace = record(item);
-      if (!workspace) return [];
-      const cwd = str(workspace.workspaceDirectory) ?? str(workspace.cwd) ?? str(workspace.projectRootPath);
-      const result = workspaceSchema.safeParse({
-        workspaceId: workspace.workspaceId ?? workspace.id,
-        title: str(workspace.title) ?? str(workspace.name) ?? cwd,
-        cwd,
+    const workspaces = paseo?.workspaces;
+    if (!workspaces) return [];
+    const result: ConfigGet["workspaces"] = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < workspacePageCap; page += 1) {
+      const response = await workspaces.list({
+        page: { limit: workspacePageLimit, ...(cursor ? { cursor } : {}) },
       });
-      return result.success ? [result.data] : [];
-    });
+      if (!response) return result;
+      for (const item of response.entries) {
+        const workspace = record(item);
+        if (!workspace) continue;
+        const cwd = str(workspace.workspaceDirectory) ?? str(workspace.cwd) ?? str(workspace.projectRootPath);
+        const parsed = workspaceSchema.safeParse({
+          workspaceId: workspace.workspaceId ?? workspace.id,
+          title: str(workspace.title) ?? str(workspace.name) ?? cwd,
+          cwd,
+        });
+        if (!parsed.success || seen.has(parsed.data.workspaceId)) continue;
+        seen.add(parsed.data.workspaceId);
+        result.push(parsed.data);
+      }
+      const info = response.pageInfo;
+      if (!info?.hasMore || !info.nextCursor || info.nextCursor === cursor) break;
+      cursor = info.nextCursor;
+    }
+    return result;
   } catch {
     return [];
   }
