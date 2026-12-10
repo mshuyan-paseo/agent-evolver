@@ -1,5 +1,11 @@
 # 更新日志
 
+## v0.11.10
+
+- 安装器端到端测试改为在 `npm test` 的串行分组中单独运行，不再与其余测试并行争抢 CPU；机器负载较高时不再把正常的安装耗时误报为超时。
+- 插件发现供应商时不再把已退役的 `antigravity-forms` 当作 `antigravity-cli` 的候选，只使用 `antigravity`。
+- 删除插件内没有任何调用方的旧版订阅桥接 `subscribeEvolverPack` 及其专用契约。
+
 ## v0.11.9
 
 - Paseo 插件 SDK 升到 `0.20.3`，插件要求 Paseo `0.20.3` 或更新版本。
