@@ -75,6 +75,10 @@ async function listWorkspaces(paseo?: ConfigSdk | null): Promise<ConfigGet["work
     if (!workspaces) return [];
     const result: ConfigGet["workspaces"] = [];
     const seen = new Set<string>();
+    // Cursors already requested: a host that serves any of them again is cycling
+    // (possibly with a period > 1), not paging. Same stop contract as cross-host's
+    // listAllActiveWorkspaces; an immediate-repeat check alone misses such cycles.
+    const requested = new Set<string>();
     let cursor: string | undefined;
     for (let page = 0; page < workspacePageCap; page += 1) {
       const response = await workspaces.list({
@@ -95,9 +99,15 @@ async function listWorkspaces(paseo?: ConfigSdk | null): Promise<ConfigGet["work
         result.push(parsed.data);
       }
       const info = response.pageInfo;
-      if (!info?.hasMore || !info.nextCursor || info.nextCursor === cursor) break;
+      if (!info?.hasMore || !info.nextCursor) return result;
+      if (requested.has(info.nextCursor)) {
+        console.warn(`[agent-evolver] 工作区列表在第 ${page + 1} 页后返回了重复的分页游标，已停止翻页，列表可能不完整。`);
+        return result;
+      }
+      requested.add(info.nextCursor);
       cursor = info.nextCursor;
     }
+    console.warn(`[agent-evolver] 工作区列表超过 ${workspacePageCap} 页仍未结束，已停止翻页，列表可能不完整。`);
     return result;
   } catch {
     return [];
