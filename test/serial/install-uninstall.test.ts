@@ -7,17 +7,25 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { lintPack } from "../dist/pack/lint.js";
-import { resolvePaths } from "../dist/paths.js";
-import { resolveStarterPackDir, seedStarterPackIfMissing } from "../dist/pack/starter-pack.js";
+// Installer end-to-end tests. Each install from this checkout runs a full TypeScript build of
+// src, so `npm test` runs this directory alone with --test-concurrency=1 after the parallel group.
+import { lintPack } from "../../dist/pack/lint.js";
+import { resolvePaths } from "../../dist/paths.js";
+import { resolveStarterPackDir, seedStarterPackIfMissing } from "../../dist/pack/starter-pack.js";
 
-const repo = path.resolve(import.meta.dirname, "..");
+const repo = path.resolve(import.meta.dirname, "..", "..");
 const cli = path.join(repo, "dist", "cli.js");
 const scripts = path.join(repo, "scripts");
 const bundled = path.join(repo, "assets", "starter-pack");
 const windows = process.platform === "win32";
 const shimName = windows ? "agent-evolver.cmd" : "agent-evolver";
 const execFileAsync = promisify(execFile);
+/**
+ * Budget for one installer or CLI child process. An install from this checkout compiles all of
+ * src with TypeScript: about 7s on an idle machine and 11-20s while other work saturates the
+ * CPU, so the former 30s turned ordinary load into false ETIMEDOUT failures.
+ */
+const spawnTimeoutMs = 60_000;
 
 function readJson(file: string) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -47,7 +55,7 @@ function fixture(t: TestContext) {
   };
   const execAt = (targetHome: string, entry: string, ...args: string[]) => spawnSync(process.execPath,
     [entry, ...args, "--evolver-home", targetHome],
-    { env: { ...env, AGENT_EVOLVER_HOME: targetHome }, cwd: root, encoding: "utf8", windowsHide: true, timeout: 30_000 });
+    { env: { ...env, AGENT_EVOLVER_HOME: targetHome }, cwd: root, encoding: "utf8", windowsHide: true, timeout: spawnTimeoutMs });
   const exec = (entry: string, ...args: string[]) => execAt(evolverHome, entry, ...args);
   const run = (...args: string[]) => exec(cli, ...args);
   const scriptAt = (targetHome: string, action: "install" | "uninstall", ...args: string[]) =>
@@ -55,7 +63,7 @@ function fixture(t: TestContext) {
   const script = (action: "install" | "uninstall", ...args: string[]) => scriptAt(evolverHome, action, ...args);
   const scriptAsync = (action: "install" | "uninstall", ...args: string[]) => execFileAsync(process.execPath,
     [path.join(scripts, action + ".mjs"), "--json", "--evolver-home", evolverHome, ...args],
-    { env, cwd: root, windowsHide: true, timeout: 30_000 });
+    { env, cwd: root, windowsHide: true, timeout: spawnTimeoutMs });
   function git(...args: string[]) {
     return spawnSync("git", args, { cwd: pack, env, encoding: "utf8", windowsHide: true, timeout: 10_000 });
   }
@@ -373,7 +381,7 @@ test("native wrapper forwards paths with spaces and completes an isolated instal
     const executable = windows ? "powershell.exe" : "/bin/sh";
     const prefix = windows ? ["-NoProfile", "-File", file, "-NoPath"] : [file];
     return spawnSync(executable, [...prefix, "--json", "--evolver-home", f.evolverHome, ...args],
-      { cwd: f.root, env: f.env, encoding: "utf8", windowsHide: true, timeout: 30_000 });
+      { cwd: f.root, env: f.env, encoding: "utf8", windowsHide: true, timeout: spawnTimeoutMs });
   }
   const installed = json(wrapper("install", "--source", source, "--no-scheduler", "--no-shim"));
   assert.equal(installed.init.starterPack.seeded, true);
@@ -411,7 +419,7 @@ test("--with-paseo uses the requested source and checks install, reload and remo
   const exec = (action: "install" | "uninstall", candidatePath: string, ...args: string[]) => spawnSync(process.execPath, [
     path.join(scripts, action + ".mjs"), "--json", "--with-paseo", "--evolver-home", f.evolverHome, ...args,
   ], { cwd: f.root, env: { ...env, PATH: candidatePath, INSTALL_TEST_PASEO_LOG: commandLog },
-    encoding: "utf8", windowsHide: true, timeout: 30_000 });
+    encoding: "utf8", windowsHide: true, timeout: spawnTimeoutMs });
 
   const missing = json(exec("install", f.root, "--source", source, "--no-scheduler"), 1);
   assert.match(missing.error, /requires the paseo executable on PATH/);
@@ -937,7 +945,7 @@ test("starter seeding checks a linked temp root outside macOS and links below it
   const linkedEvolverHome = path.join(linkedHome, ".agent-evolver");
   const result = spawnSync(process.execPath, [cli, "init", "--seed-pack", "--no-sync", "--no-scheduler",
     "--evolver-home", linkedEvolverHome], {
-    cwd: f.root, encoding: "utf8", windowsHide: true, timeout: 30_000,
+    cwd: f.root, encoding: "utf8", windowsHide: true, timeout: spawnTimeoutMs,
     env: { ...f.env, TEMP: tmpRoot, TMP: tmpRoot, TMPDIR: tmpRoot, AGENT_EVOLVER_TEST_HOME: linkedHome },
   });
   assert.equal(result.status, 1);
@@ -1034,7 +1042,7 @@ test("Electron-hosted installer repairs managed Node records and fails closed wi
   const fromElectron = (pathValue: string, ...args: string[]) => spawnSync(process.execPath,
     ["--import", pathToFileURL(preload).href, path.join(scripts, "install.mjs"), "--source", offlineSource, ...flags, ...args], {
       env: { ...f.env, [pathKey]: pathValue, ELECTRON_RUN_AS_NODE: "1" }, cwd: f.root,
-      encoding: "utf8", windowsHide: true, timeout: 30_000,
+      encoding: "utf8", windowsHide: true, timeout: spawnTimeoutMs,
     });
   const missing = json(fromElectron(f.root), 1);
   assert.match(missing.error, /No standalone Node\.js.*Electron mode off/);
