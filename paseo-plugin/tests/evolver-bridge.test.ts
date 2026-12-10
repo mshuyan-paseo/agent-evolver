@@ -29,7 +29,6 @@ import {
   installOrUpdateCore,
   uninstallCoreFromPlugin,
   applyEvolverGlobalReview,
-  subscribeEvolverPack,
   runEvolverEvolve,
   runEvolverRollback,
   runEvolverDoctor,
@@ -846,7 +845,6 @@ test("bridges nine Wave 5A RPCs and accepts structured nonzero JSON", async (t) 
   const saved = await saveEvolverConfig({ patch: { publish: { autoGitPush: false } }, reloadScheduler: true }, opts);
   assert.deepEqual(saved.config?.patch, { publish: { autoGitPush: false } });
   assert.equal(saved.config?.reload, true);
-  assert.equal((await subscribeEvolverPack({ remoteUrl: "https://example.invalid/pack", installScheduler: false }, opts)).result?.scheduler, "skipped");
   const evolved = await runEvolverEvolve({ mode:"daily", scope:"global", dryRun:true, force:true }, opts);
   assert.equal(evolved.ok, false);
   assert.equal(evolved.action, "lint_rejected");
@@ -1005,6 +1003,7 @@ test("discovers provider models and exact thinking options with populated adapte
     snapshot: async () => providersSnapshot(
       provider("claude", { models: [providerModel("claude", "fixture-claude")] }),
       provider("antigravity", { models: [providerModel("antigravity", "fixture-standard")] }),
+      // The retired antigravity-forms provider stays ignored even when it is ready with models.
       provider("antigravity-forms", { models: [providerModel("antigravity-forms", "fixture-forms")] }),
       provider("codex", { models: [codex] }),
       provider("opencode", { status: "unavailable" }),
@@ -1021,7 +1020,7 @@ test("discovers provider models and exact thinking options with populated adapte
     defaultThinkingOptionId: "minimal",
   }] });
   assert.deepEqual(catalog["claude-cli"]?.models, [{ id: "fixture-claude", label: "fixture-claude", thinkingOptions: [] }]);
-  assert.equal(catalog["antigravity-cli"]?.providerId, "antigravity-forms");
+  assert.equal(catalog["antigravity-cli"]?.providerId, "antigravity");
   assert.equal(catalog["dsh-cli"]?.providerId, "dsh-managed");
   assert.deepEqual(catalog["opencode-cli"], { available: false, providerId: "opencode", models: [] });
   assert.equal(catalog["openai-compatible"], undefined);
@@ -1038,7 +1037,6 @@ test("waits for relevant loading providers, lists missing models, and uses popul
       calls.push("wait");
       return providersSnapshot(
         provider("codex"),
-        provider("antigravity-forms", { models: [] }),
         provider("antigravity", { models: [providerModel("antigravity", "fixture-standard")] }),
         provider("dsh-managed", { enabled: false, models: [providerModel("dsh-managed", "fixture-off")] }),
         provider("dsh", { models: [providerModel("dsh", "fixture-dsh")] }),

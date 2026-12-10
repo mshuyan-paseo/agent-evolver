@@ -7,7 +7,7 @@ import {
   evolverPushCheckRpc, pushCheckSchema,
   evolverReviewApplyRpc, evolverRollbackRpc, inspectCliResultSchema, reviewApplyCliResultSchema, runnerAdapterSchema,
   evolverSchedulerRpc, projectDetailsSchema, scheduleSchema, schedulerHealthSchema,
-  runLogEntrySchema, subscribeResultSchema, workspaceSchema, type EvolverInspectResult, type ProviderCatalog,
+  runLogEntrySchema, workspaceSchema, type EvolverInspectResult, type ProviderCatalog,
 } from "../shared/contracts.ts";
 import { cliFlag, resolveDataHome, runCliJson } from "./cli-process.ts";
 import { cleanDetail } from "./core-lifecycle.ts";
@@ -57,7 +57,7 @@ type ProviderEntry = Snapshot["entries"][number];
 type RunnerAdapter = z.infer<typeof runnerAdapterSchema>;
 const providersByAdapter: Partial<Record<RunnerAdapter, readonly string[]>> = {
   "claude-cli": ["claude"],
-  "antigravity-cli": ["antigravity-forms", "antigravity"],
+  "antigravity-cli": ["antigravity"],
   "codex-cli": ["codex"],
   "opencode-cli": ["opencode"],
   "dsh-cli": ["dsh-managed", "dsh"],
@@ -310,21 +310,6 @@ export async function applyEvolverGlobalReview(
     return { ok: true, appliedVersion, reviewArtifactPath, summary: "已批准并同步全局版本 " + appliedVersion, error: null };
   } catch (error) {
     return { ok: false, summary: "未确认全局版本已发布并同步，请先刷新状态", error: msg(error) };
-  }
-}
-
-/** Legacy CLI bridge retained for compatibility tests; no Paseo route calls it. */
-export async function subscribeEvolverPack(input: { remoteUrl: string; installScheduler?: boolean }, opts: EvolverBridgeOptions = {}) {
-  try {
-    if (input.remoteUrl.startsWith("-")) throw new Error("订阅地址不能以连字符开头。本机相对目录可用 ./ 前缀。");
-    const args = ["subscribe"];
-    if (input.installScheduler === false) args.push("--no-scheduler");
-    // End option parsing so a local path is always a positional argument.
-    args.push("--", input.remoteUrl);
-    const result = subscribeResultSchema.parse(await cliRecord(args, opts));
-    return { ok: true, result, error: null };
-  } catch (error) {
-    return { ok: false, result: null, error: msg(error) };
   }
 }
 

@@ -131,10 +131,6 @@ export const evolverConfigSchema = z.looseObject({
 });
 
 export const workspaceSchema = z.object({ workspaceId: text, title: z.string(), cwd: text });
-export const subscribeResultSchema = z.looseObject({
-  skipped: z.boolean(), reason: z.string().optional(), pulled: z.boolean(), version: z.string().nullable(),
-  syncedTargets: z.array(z.string()), scheduler: z.union([z.string(), record]), warnings: z.array(z.string()).optional(),
-});
 export const doctorCheckSchema = z.object({ name: z.string(), status: z.enum(["ok", "warn", "fail", "info"]), detail: z.string() });
 export const runCommands = ["sync", "collect", "eval", "evolve", "rollback", "subscribe", "scheduler", "project", "review"] as const;
 export const runStatuses = ["ok", "warn", "error", "skipped"] as const;
