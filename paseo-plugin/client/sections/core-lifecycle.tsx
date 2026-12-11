@@ -3,7 +3,7 @@ import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@get
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import {
-  evolverCoreInstallRpc, evolverCoreUninstallRpc, evolverDoctorRpc, type EvolverCoreInstallResult, type EvolverStatusResult,
+  evolverCoreInstallRpc, evolverCoreUninstallRpc, evolverDoctorRpc, type EvolverStatusResult,
 } from "../../shared/contracts.ts";
 import { compareSemver, isOlderSemver, pluginVersion } from "../../shared/version.ts";
 import { ActionButton, ButtonRow, checkStatusLabels, Confirm, message, queryRoot, Result, useAction, type Theme } from "./common.tsx";
@@ -34,14 +34,6 @@ export function installModeFor(status?: EvolverStatusResult): InstallMode {
 
 const installTitles: Record<InstallMode, string> = { setup: "安装核心", upgrade: "升级核心", reinstall: "重新安装核心" };
 
-/** U2: dialog switches are a custom component's root return, not children embedded in Confirm. */
-function InstallSchedulerSwitch({ value, disabled, onValueChange }: {
-  value: boolean; disabled: boolean; onValueChange(value: boolean): void;
-}) {
-  return <SettingsSwitch label="启用定时任务" hint="按计划自动进化和同步规则，之后可在「核心与维护」暂停"
-    value={value} onValueChange={onValueChange} disabled={disabled} />;
-}
-
 function InstallDialog({ mode, evolverHome, busy, theme, onClose, onConfirm }: {
   mode: InstallMode; evolverHome?: string; busy: boolean; theme: Theme;
   onClose(): void; onConfirm(input: { installScheduler?: boolean }): void;
@@ -55,26 +47,15 @@ function InstallDialog({ mode, evolverHome, busy, theme, onClose, onConfirm }: {
     busy={busy}
     onClose={onClose}
     onConfirm={() => onConfirm(mode === "setup" ? { installScheduler } : {})}>
-    {mode === "setup" && <InstallSchedulerSwitch value={installScheduler} disabled={busy} onValueChange={setInstallScheduler} />}
+    {mode === "setup" && <SettingsCard>
+      <SettingsSwitch label="启用定时任务" hint="按计划自动进化和同步规则，之后可在「核心与维护」暂停"
+        value={installScheduler} onValueChange={setInstallScheduler} disabled={busy} />
+    </SettingsCard>}
   </Confirm>;
 }
 
-function InstallResult({ data, error, theme }: { data?: EvolverCoreInstallResult; error: unknown; theme: Theme }) {
-  if (!data && !error) return null;
-  const failed = data?.doctor?.checks.filter((check) => check.status === "fail" || check.status === "warn") ?? [];
-  return <>
-    <Result
-      label={data?.ok ? "安装完成" : "安装未完成"}
-      hint={data?.ok ? "核心 " + (data.installedVersion ?? "?") + " · 规则 " + (data.packVersion ?? "?") +
-        " · 部署到 " + data.syncedTargets.length + " 个工具" : undefined}
-      error={data?.error ?? (error ? message(error) : null)} />
-    {data?.warnings.map((warning, index) => <SettingsRow key={"warn-" + index} label="提示" hint={warning} />)}
-    {failed.map((check, index) => <SettingsRow key={"check-" + index} label={checkStatusLabels[check.status] + " · " + check.name} hint={check.detail}
-      error={check.status === "fail" ? "需要处理" : undefined} />)}
-  </>;
-}
-
-/** Install / upgrade entry used where the core is missing or outdated (overview). */
+/** Install / upgrade entry used where the core is missing or outdated (overview).
+ * Renders a whole SettingsCard so every result row is a direct card child (U5). */
 export function CoreInstallPrompt({ host, status, disabled, theme }: {
   host: string; status?: EvolverStatusResult; disabled?: boolean; theme: Theme;
 }) {
@@ -82,36 +63,34 @@ export function CoreInstallPrompt({ host, status, disabled, theme }: {
   const install = useCoreLifecycleMutation(host, useRpc(evolverCoreInstallRpc));
   const busy = useCoreLifecycleBusy(host);
   const mode = installModeFor(status);
+  const data = install.data;
+  const failed = data?.doctor?.checks.filter((check) => check.status === "fail" || check.status === "warn") ?? [];
   return <>
-    <ButtonRow>
-      <ActionButton flex variant="primary" label={install.isPending ? "安装中…" : installTitles[mode]}
-        disabled={disabled || busy} onPress={() => { install.reset(); setOpen(true); }} theme={theme} />
-    </ButtonRow>
-    {install.isPending && <SettingsRow label="正在安装并检查环境…" />}
-    {(install.data || install.error) && <InstallResult data={install.data} error={install.error} theme={theme} />}
+    <SettingsCard>
+      <ButtonRow>
+        <ActionButton flex variant="primary" label={install.isPending ? "安装中…" : installTitles[mode]}
+          disabled={disabled || busy} onPress={() => { install.reset(); setOpen(true); }} theme={theme} />
+      </ButtonRow>
+      {install.isPending && <SettingsRow label="正在安装并检查环境…" />}
+      {(data || install.error) && <Result
+        label={data?.ok ? "安装完成" : "安装未完成"}
+        hint={data?.ok ? "核心 " + (data.installedVersion ?? "?") + " · 规则 " + (data.packVersion ?? "?") +
+          " · 部署到 " + data.syncedTargets.length + " 个工具" : undefined}
+        error={data?.error ?? (install.error ? message(install.error) : null)} />}
+      {data?.warnings.map((warning, index) => <SettingsRow key={"warn-" + index} label="提示" hint={warning} />)}
+      {failed.map((check, index) => <SettingsRow key={"check-" + index} label={checkStatusLabels[check.status] + " · " + check.name} hint={check.detail}
+        error={check.status === "fail" ? "需要处理" : undefined} />)}
+    </SettingsCard>
     {open && <InstallDialog mode={mode} evolverHome={status?.evolverHome} busy={install.isPending} theme={theme}
       onClose={() => setOpen(false)} onConfirm={(input) => { install.mutate(input); setOpen(false); }} />}
   </>;
 }
 
-/** U2: the uninstall dialog's switches are a custom component's root return. */
-function UninstallOptions({ deleteConfig, deleteData, busy, onConfig, onData }: {
-  deleteConfig: boolean; deleteData: boolean; busy: boolean;
-  onConfig(value: boolean): void; onData(value: boolean): void;
-}) {
-  return <>
-    <SettingsSwitch label="同时删除设置" hint="保留则重装后无需重新设置"
-      value={deleteConfig} onValueChange={onConfig} disabled={busy} />
-    <SettingsSwitch label="同时删除数据" hint="历史记录、快照和本地规则，删除后无法恢复"
-      value={deleteData} onValueChange={onData} disabled={busy} />
-  </>;
-}
-
 /** The core's whole lifecycle in one place: version, location, install/upgrade, health check, uninstall. */
-export function CoreSection({ host, status, disabled, theme, saveAction, children }: {
+export function CoreSection({ host, status, disabled, theme, saveAction, dataLocationHint, children }: {
   host: string; status?: EvolverStatusResult; disabled?: boolean; theme: Theme;
   /** Path settings of the plugin, shown under the location with their save action in the card body. */
-  saveAction?: ReactNode; children?: ReactNode;
+  saveAction?: ReactNode; dataLocationHint?: string; children?: ReactNode;
 }) {
   const [installOpen, setInstallOpen] = useState(false);
   const [uninstallOpen, setUninstallOpen] = useState(false);
@@ -136,6 +115,7 @@ export function CoreSection({ host, status, disabled, theme, saveAction, childre
     <SettingsCard>
       <SettingsRow label="核心版本" hint={versionText} error={status?.error} />
       {installed && <SettingsRow label="位置" hint={status?.cliPath ?? undefined} />}
+      {dataLocationHint !== undefined && <SettingsRow label="数据目录" hint={dataLocationHint} />}
       {children}
       {saveAction}
       <ButtonRow>
@@ -149,14 +129,20 @@ export function CoreSection({ host, status, disabled, theme, saveAction, childre
       </ButtonRow>
 
       {install.isPending && <SettingsRow label="正在安装并检查环境…" />}
-      {(install.data || install.error) && <InstallResult data={install.data} error={install.error} theme={theme} />}
+      {(install.data || install.error) && <Result
+        label={install.data?.ok ? "安装完成" : "安装未完成"}
+        hint={install.data?.ok ? "核心 " + (install.data.installedVersion ?? "?") + " · 规则 " + (install.data.packVersion ?? "?") +
+          " · 部署到 " + install.data.syncedTargets.length + " 个工具" : undefined}
+        error={install.data?.error ?? (install.error ? message(install.error) : null)} />}
+      {install.data?.warnings.map((warning, index) => <SettingsRow key={"warn-" + index} label="提示" hint={warning} />)}
+      {(install.data?.doctor?.checks.filter((check) => check.status === "fail" || check.status === "warn") ?? []).map((check, index) =>
+        <SettingsRow key={"check-" + index} label={checkStatusLabels[check.status] + " · " + check.name} hint={check.detail}
+          error={check.status === "fail" ? "需要处理" : undefined} />)}
 
-      {doctor.data && <>
-        <Result label={doctor.data.ok && doctor.data.reportOk ? "体检通过" : "发现问题"} error={doctor.data.error} />
-        {doctor.data.checks.filter((check) => check.status !== "ok").map((check, i) =>
-          <SettingsRow key={i} label={checkStatusLabels[check.status] + " · " + check.name} hint={check.detail}
-            error={check.status === "fail" ? "需要处理" : undefined} />)}
-      </>}
+      {doctor.data && <Result label={doctor.data.ok && doctor.data.reportOk ? "体检通过" : "发现问题"} error={doctor.data.error} />}
+      {doctor.data?.checks.filter((check) => check.status !== "ok").map((check, i) =>
+        <SettingsRow key={i} label={checkStatusLabels[check.status] + " · " + check.name} hint={check.detail}
+          error={check.status === "fail" ? "需要处理" : undefined} />)}
 
       {uninstall.isPending && <SettingsRow label="正在卸载…" />}
       {(removed || uninstall.error) && <Result
@@ -178,8 +164,12 @@ export function CoreSection({ host, status, disabled, theme, saveAction, childre
       busy={uninstall.isPending}
       onClose={() => setUninstallOpen(false)}
       onConfirm={() => { uninstall.mutate({ deleteConfig, deleteData }); setUninstallOpen(false); }}>
-      <UninstallOptions deleteConfig={deleteConfig} deleteData={deleteData} busy={uninstall.isPending}
-        onConfig={setDeleteConfig} onData={setDeleteData} />
+      <SettingsCard>
+        <SettingsSwitch label="同时删除设置" hint="保留则重装后无需重新设置"
+          value={deleteConfig} onValueChange={setDeleteConfig} disabled={uninstall.isPending} />
+        <SettingsSwitch label="同时删除数据" hint="历史记录、快照和本地规则，删除后无法恢复"
+          value={deleteData} onValueChange={setDeleteData} disabled={uninstall.isPending} />
+      </SettingsCard>
     </Confirm>}
   </SettingsSection>;
 }

@@ -102,10 +102,6 @@ export function SubscriptionTab({ host, theme, status, config, roles, configErro
 }
 
 /** U2: rows passed into CoreSection are a custom component's root return. */
-function CoreDataLocation({ status }: { status?: EvolverStatusResult }) {
-  return <SettingsRow label="数据目录" hint={status?.evolverHome ?? "未知"} />;
-}
-
 /** 核心 with the plugin's path overrides: where the core is found and where its data lives. */
 function CoreWithPaths({ host, status, coreDisabled, values, disabled, theme, save }: {
   host: string; status?: EvolverStatusResult; coreDisabled: boolean; values: EvolverSettingsValues; disabled: boolean; theme: Theme;
@@ -113,18 +109,19 @@ function CoreWithPaths({ host, status, coreDisabled, values, disabled, theme, sa
 }) {
   const [cliPath, setCliPath] = useState(values.cliPath);
   const [evolverHome, setHome] = useState(values.evolverHome);
+  const [pathsOpen, setPathsOpen] = useState(Boolean(values.cliPath || values.evolverHome));
   const custom = Boolean(values.cliPath || values.evolverHome);
   const dirty = cliPath.trim() !== values.cliPath || evolverHome.trim() !== values.evolverHome;
   return <CoreSection host={host} status={status} disabled={coreDisabled} theme={theme}
+    dataLocationHint={status?.evolverHome ?? "未知"}
     saveAction={<SaveButton dirty={dirty} busy={false} disabled={disabled} theme={theme}
       onSave={() => save({ cliPath: cliPath.trim(), evolverHome: evolverHome.trim() })} />}>
-    <CoreDataLocation status={status} />
-    <MoreOptions title="自定义路径" summary={custom ? "已自定义" : "自动查找"} defaultOpen={custom} theme={theme}>
-      <InputRow label="核心命令路径" hint="留空自动查找" initialValue={values.cliPath} onChangeText={setCliPath} disabled={disabled} theme={theme} stacked />
-      <InputRow label="数据目录" hint="留空使用默认目录" initialValue={values.evolverHome} onChangeText={setHome} disabled={disabled} theme={theme} stacked />
-      {custom && <ActionRow label="恢复自动查找" actionLabel="恢复" disabled={disabled}
-        onPress={() => save({ cliPath: "", evolverHome: "" })} theme={theme} />}
-    </MoreOptions>
+    <MoreOptions title="自定义路径" summary={custom ? "已自定义" : "自动查找"}
+      open={pathsOpen} onToggle={() => setPathsOpen((old) => !old)} theme={theme} />
+    {pathsOpen && <InputRow label="核心命令路径" hint="留空自动查找" initialValue={values.cliPath} onChangeText={setCliPath} disabled={disabled} theme={theme} stacked />}
+    {pathsOpen && <InputRow label="数据目录" hint="留空使用默认目录" initialValue={values.evolverHome} onChangeText={setHome} disabled={disabled} theme={theme} stacked />}
+    {pathsOpen && custom && <ActionRow label="恢复自动查找" actionLabel="恢复" disabled={disabled}
+      onPress={() => save({ cliPath: "", evolverHome: "" })} theme={theme} />}
   </CoreSection>;
 }
 

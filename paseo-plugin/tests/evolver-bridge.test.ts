@@ -2437,14 +2437,19 @@ test("guided lifecycle and stage-based UI places action options inside confirmat
     }
   }
   assert.doesNotMatch(common, /AdvancedCollapsible|SaveBar/);
-  // Folding a single setting only adds a click, so MoreOptions shows a lone row in place.
-  assert.match(common, /if \(count <= 1\) return <>\{children\}<\/>;/);
+  // U5: MoreOptions is a single controlled toggle row; the caller renders the grouped rows as
+  // direct card children, so it must not take children or hide rows inside itself.
+  const moreOptionsBody = /export function MoreOptions\([\s\S]*?\n}\n/.exec(common)?.[0] ?? "";
+  assert.match(moreOptionsBody, /return <ActionRow/);
+  assert.doesNotMatch(moreOptionsBody, /children|rowCount|defaultOpen/, "MoreOptions must not wrap rows");
   // The rules repository is edited in 核心与维护; status and rollback don't repeat it with a jump button.
   assert.doesNotMatch(overview + ruleActions, /label="(当前)?来源"|前往核心/);
 
-  // Confirm dialogs: fields in a card, buttons in their own row outside the card.
+  // Confirm dialogs: the caller passes an explicit SettingsCard of rows; Confirm renders children
+  // then its button row, and must not wrap children in a card itself (U5/U4).
   const confirmBody = /export function Confirm\([\s\S]*?\n}\n/.exec(common)?.[0] ?? "";
-  assert.ok(confirmBody.indexOf("</SettingsCard>}") > 0 && confirmBody.indexOf('label="取消"') > confirmBody.indexOf("</SettingsCard>}"));
+  assert.ok(confirmBody.indexOf("{children}") > 0 && confirmBody.indexOf('label="取消"') > confirmBody.indexOf("{children}"));
+  assert.doesNotMatch(confirmBody, /<SettingsCard/, "Confirm must not wrap children in a card; callers pass an explicit SettingsCard");
 
   // Project card: the four actions share one row; the add entry is the first card's first action row.
   const projectCards = /projects\.data\.map\(\(project\) => \([\s\S]*?\n    \)\)\}/.exec(projects)?.[0] ?? "";
@@ -2467,22 +2472,18 @@ test("guided lifecycle and stage-based UI places action options inside confirmat
   assert.match(coreRow, /体检/);
   assert.match(coreRow, /卸载/);
 
-  // One-off action options live only inside their confirmation dialogs (U2: as root-returning components).
+  // One-off action options live only inside their confirmation dialogs, as direct children of an
+  // explicit SettingsCard (U5: no Fragment-wrapper components hiding rows).
   const uninstallConfirm = /\{uninstallOpen && <Confirm\b[\s\S]*?<\/Confirm>\}/.exec(controls)?.[0];
   assert.ok(uninstallConfirm, "uninstall switches must live inside Confirm");
-  assert.match(uninstallConfirm, /<UninstallOptions deleteConfig=\{deleteConfig\} deleteData=\{deleteData\}/);
-  const uninstallOptions = /function UninstallOptions\([\s\S]*?\n}\n/.exec(controls)?.[0] ?? "";
-  assert.match(uninstallOptions, /value=\{deleteConfig\}/);
-  assert.match(uninstallOptions, /value=\{deleteData\}/);
-  assert.doesNotMatch(controls.replace(uninstallConfirm, "").replace(uninstallOptions, ""), /value=\{delete(?:Config|Data)\}/);
+  assert.match(uninstallConfirm, /<SettingsCard>\s*<SettingsSwitch label="同时删除设置"[\s\S]*?value=\{deleteConfig\}/);
+  assert.match(uninstallConfirm, /<SettingsSwitch label="同时删除数据"[\s\S]*?value=\{deleteData\}/);
+  assert.doesNotMatch(controls.replace(uninstallConfirm, ""), /value=\{delete(?:Config|Data)\}/);
   assert.match(controls, /\[deleteConfig, setDeleteConfig\] = useState\(false\)/);
   assert.match(controls, /\[deleteData, setDeleteData\] = useState\(false\)/);
   const installDialog = /function InstallDialog\([\s\S]*?<\/Confirm>;/.exec(controls)?.[0] ?? "";
-  assert.match(installDialog, /<InstallSchedulerSwitch value=\{installScheduler\}/);
-  const installSwitch = /function InstallSchedulerSwitch\([\s\S]*?\n}\n/.exec(controls)?.[0] ?? "";
-  assert.match(installSwitch, /label="启用定时任务"/);
-  assert.doesNotMatch(controls.replace(installDialog, "").replace(installSwitch, ""), /value=\{installScheduler\}/);
-  assert.match(installDialog, /mode === "setup" && <InstallSchedulerSwitch/);
+  assert.match(installDialog, /mode === "setup" && <SettingsCard>\s*<SettingsSwitch label="启用定时任务"[\s\S]*?value=\{installScheduler\}/);
+  assert.doesNotMatch(controls.replace(installDialog, ""), /value=\{installScheduler\}/);
   assert.match(installDialog, /onConfirm\(mode === "setup" \? \{[^}]*installScheduler \} : \{\}\)/);
 
   assert.match(overview, /if \(!cliReady\)/);
@@ -2534,11 +2535,36 @@ test("guided lifecycle and stage-based UI places action options inside confirmat
   assert.match(settings, /function CoreWithPaths[\s\S]*?<CoreSection[\s\S]*?saveAction=\{<SaveButton[\s\S]*?title="自定义路径"[\s\S]*?<\/CoreSection>/);
   assert.doesNotMatch(settings, /PathsSection/);
   assert.doesNotMatch(controls, /自动升级来源/);
-  assert.match(controls, /<SettingsSection title="核心">[\s\S]*?label="位置"[^\n]*\n\s*\{children\}\n\s*\{saveAction\}/);
+  assert.match(controls, /<SettingsSection title="核心">[\s\S]*?label="位置"[^\n]*\n\s*\{dataLocationHint !== undefined && <SettingsRow label="数据目录"[^\n]*\n\s*\{children\}\n\s*\{saveAction\}/);
   assert.doesNotMatch(maintenance + ruleSettings, /<SyncRoleControl\b|<SubscriptionSettings\b/);
-  assert.match(ruleSettings, /title="规则仓库"[\s\S]*?<SettingsCard>[\s\S]*?label="仓库地址"[\s\S]*?label="仓库分支"[\s\S]*?<RepositoryCredentials[\s\S]*?<\/SettingsCard>/);
-  assert.doesNotMatch(ruleCredentials, /<SettingsSection\b|<SettingsCard\b/);
-  assert.match(ruleCredentials, /managedSsh \? <SshCredentials[\s\S]*?\/> : <>[\s\S]*?<ActionRow label="仓库访问"/);
+  assert.match(ruleSettings, /title="规则仓库"[\s\S]*?<SettingsCard>[\s\S]*?label="仓库地址"[\s\S]*?label="仓库分支"[\s\S]*?<\/SettingsCard>\s*<RepositoryCredentials/);
+  // U5: credential components render whole sibling cards (dividers between rows) but no section of their own.
+  assert.doesNotMatch(ruleCredentials, /<SettingsSection\b/);
+  assert.match(ruleCredentials, /<SettingsCard>/);
+  // Cross-component card nesting guard (U4 cannot see across files): every usage of a
+  // card-rendering credential component must sit OUTSIDE any SettingsCard JSX ancestor.
+  const cardRenderers = new Set(["RepositoryCredentials", "SshCredentials", "HttpsCredentials"]);
+  const nestingViolations: string[] = [];
+  for (const source of clientSources) {
+    const ast = ts.createSourceFile("client.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const stack: string[] = [];
+    const walk = (node: ts.Node): void => {
+      const isElement = ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node);
+      const tag = isElement
+        ? (ts.isJsxElement(node) ? node.openingElement.tagName : node.tagName).getText(ast)
+        : null;
+      if (tag && cardRenderers.has(tag) && stack.includes("SettingsCard")) {
+        nestingViolations.push(tag + " nested in SettingsCard");
+      }
+      if (tag) stack.push(tag);
+      ts.forEachChild(node, walk);
+      if (tag) stack.pop();
+    };
+    walk(ast);
+  }
+  assert.deepEqual(nestingViolations, [], "card-rendering credential components must not be used inside a SettingsCard");
+  assert.match(ruleCredentials, /managedSsh && <SshCredentials/);
+  assert.match(ruleCredentials, /!managedSsh && <ActionRow label="仓库访问"/);
   assert.match(ruleCredentials, /const secret = token\.current;[\s\S]*?close\(\);[\s\S]*?await write\(\{ source, username: username\.trim\(\), token: secret \}\)/);
   assert.doesNotMatch(ruleCredentials, /useAction\(write\b/);
   assert.match(syncRoles, /const plan = planSyncSwitch[\s\S]*?plan.kind === "save"\) submit[\s\S]*?plan.kind === "choose-generation"\) setGeneration/);

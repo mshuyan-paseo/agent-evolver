@@ -29,16 +29,6 @@ const reviewActions = {
 
 const targetName = (target: string) => toolLabels[target as keyof typeof toolLabels] ?? target;
 
-/** U2: the run dialog's switches are a custom component's root return. */
-function EvolveRunOptions({ dryRun, force, onDryRun, onForce }: {
-  dryRun: boolean; force: boolean; onDryRun(value: boolean): void; onForce(value: boolean): void;
-}) {
-  return <>
-    <SettingsSwitch label="只试运行" hint="只分析，不发布" value={dryRun} onValueChange={onDryRun} />
-    <SettingsSwitch label="跳过前置检查" hint="证据不足时也强制运行" value={force} onValueChange={onForce} />
-  </>;
-}
-
 export function Overview({ host, active, status, theme, loading, error, refresh, openTab, openReport, syncModel }: {
   host: string; active: boolean; status?: EvolverStatusResult; theme: Theme; loading: boolean; error?: string;
   syncModel?: SyncModel;
@@ -117,9 +107,9 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
       <SettingsCard>
         <SettingsRow label={loading ? "正在查找核心…" : "安装核心后即可使用"}
           hint="自带一套默认规则，装好就能用。" error={error ?? status?.error} />
-        <CoreInstallPrompt host={host} status={status} disabled={!status?.ok} theme={theme} />
         <ActionRow label="已经装过？" hint="在「核心与维护」里指定安装路径" actionLabel="前往" onPress={() => openTab("maintenance")} theme={theme} />
       </SettingsCard>
+      <CoreInstallPrompt host={host} status={status} disabled={!status?.ok} theme={theme} />
     </SettingsSection>;
   }
 
@@ -204,14 +194,17 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
         evolve.mutate({ mode, scope, ...(scope !== "global" && selectedProject ? { projectDir: selectedProject } : {}), dryRun, force, background: true });
         setEvolveOpen(false);
       }}>
-      <SelectRow<RunMode> label="类型" value={mode} options={[{ label: "日常（近一天）", value: "daily" }, { label: "每周（近一周）", value: "weekly" }]}
-        onValueChange={setMode} theme={theme} />
-      <SelectRow<RunScope> label="范围" value={scope} options={scopes} onValueChange={setScope} theme={theme} />
-      {scope !== "global" && <SelectRow label="项目" value={selectedProject} options={[
-        { value: "", label: scope === "all" ? "全部启用的项目" : "请选择" },
-        ...projects.map((item) => ({ value: item.rootPath, label: item.name })),
-      ]} onValueChange={setProject} disabled={!projects.length} theme={theme} />}
-      <EvolveRunOptions dryRun={dryRun} force={force} onDryRun={setDryRun} onForce={setForce} />
+      <SettingsCard>
+        <SelectRow<RunMode> label="类型" value={mode} options={[{ label: "日常（近一天）", value: "daily" }, { label: "每周（近一周）", value: "weekly" }]}
+          onValueChange={setMode} theme={theme} />
+        <SelectRow<RunScope> label="范围" value={scope} options={scopes} onValueChange={setScope} theme={theme} />
+        {scope !== "global" && <SelectRow label="项目" value={selectedProject} options={[
+          { value: "", label: scope === "all" ? "全部启用的项目" : "请选择" },
+          ...projects.map((item) => ({ value: item.rootPath, label: item.name })),
+        ]} onValueChange={setProject} disabled={!projects.length} theme={theme} />}
+        <SettingsSwitch label="只试运行" hint="只分析，不发布" value={dryRun} onValueChange={setDryRun} />
+        <SettingsSwitch label="跳过前置检查" hint="证据不足时也强制运行" value={force} onValueChange={setForce} />
+      </SettingsCard>
     </Confirm>}
 
     {selectedReview && <Confirm title="批准在本机生效"
@@ -225,7 +218,9 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
         if (!reviewCurrent || !selectedReview.contentSha256) return;
         approve.mutate({ reviewPath: selectedReview.reviewArtifactPath, expectedDigest: selectedReview.contentSha256 });
       }}>
-      {(approve.data?.error || approve.error) && <Result label="发布失败" error={approve.data?.error ?? message(approve.error)} />}
+      {(approve.data?.error || approve.error) && <SettingsCard>
+        <Result label="发布失败" error={approve.data?.error ?? message(approve.error)} />
+      </SettingsCard>}
     </Confirm>}
 
     {showRaw && <Modal title="进化详情" open onOpenChange={setShowRaw}>

@@ -129,15 +129,13 @@ export function ReportModal({ host, id, sourceHost, currentHostname, canRetry, c
         {data ? <View style={{ padding: 16 }}><Markdown>{data.markdown}</Markdown></View>
           : <SettingsRow label={error ? "无法打开报告" : "读取中…"} hint={hostHint} error={error && !hostHint ? message(error) : undefined} />}
         {error && !hostHint && <ActionRow label="可选操作" actionLabel="重新加载" disabled={isPending} onPress={() => mutate(id)} theme={theme} />}
-        {data?.report.outcome === "failed" && showRetry && retryMode && <>
-          <ActionRow label="主动重跑"
-            hint={retryMode === "weekly" ? "排查问题后可立即重跑周度进化，也可等待下次定时任务自动执行" : "排查问题后可立即重跑日常进化，也可等待下次定时任务自动执行"}
-            actionLabel={retrying ? "进化中…" : retryMode === "weekly" ? "重跑周度进化" : "重跑日常进化"}
-            disabled={retrying}
-            onPress={() => retryEvolve.mutate({ mode: retryMode, scope: data.report.scope, background: true })}
-            theme={theme} />
-          {run?.runId && <Result label={run.pending ? "正在后台进化…" : run.ok ? "重跑完成" : "重跑未全部完成"} hint={run.summary} error={run.error} />}
-        </>}
+        {data?.report.outcome === "failed" && showRetry && retryMode && <ActionRow label="主动重跑"
+          hint={retryMode === "weekly" ? "排查问题后可立即重跑周度进化，也可等待下次定时任务自动执行" : "排查问题后可立即重跑日常进化，也可等待下次定时任务自动执行"}
+          actionLabel={retrying ? "进化中…" : retryMode === "weekly" ? "重跑周度进化" : "重跑日常进化"}
+          disabled={retrying}
+          onPress={() => retryEvolve.mutate({ mode: retryMode, scope: data.report.scope, background: true })}
+          theme={theme} />}
+        {data?.report.outcome === "failed" && showRetry && retryMode && run?.runId && <Result label={run.pending ? "正在后台进化…" : run.ok ? "重跑完成" : "重跑未全部完成"} hint={run.summary} error={run.error} />}
       </SettingsCard>
     </Modal.Content>
   </Modal>;

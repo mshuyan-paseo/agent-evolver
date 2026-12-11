@@ -137,21 +137,14 @@ function GenerationDialog({ generation, roles, theme }: { generation: Generation
   return <Confirm title="开启生成" note="当前已开启订阅。请选择共享进化，或关闭订阅后只在本机进化。" theme={theme}
     busy={roles.busy} disabled={!choice} onClose={roles.dismiss}
     onConfirm={() => { if (choice) roles.chooseGeneration(choice); }}>
-    <SelectRow<"" | "shared" | "local"> label="进化方式" value={choice} theme={theme} disabled={roles.busy}
-      options={[{ value: "", label: "请选择" },
-        ...(generation.shared ? [{ value: "shared" as const, label: "同时开启推送（共享进化）" }] : []),
-        { value: "local", label: "关闭订阅（只在本机进化）" }]} onValueChange={setChoice} />
-    {roles.error && <Result label="生成未开启" error={roles.error} />}
+    <SettingsCard>
+      <SelectRow<"" | "shared" | "local"> label="进化方式" value={choice} theme={theme} disabled={roles.busy}
+        options={[{ value: "", label: "请选择" },
+          ...(generation.shared ? [{ value: "shared" as const, label: "同时开启推送（共享进化）" }] : []),
+          { value: "local", label: "关闭订阅（只在本机进化）" }]} onValueChange={setChoice} />
+      {roles.error && <Result label="生成未开启" error={roles.error} />}
+    </SettingsCard>
   </Confirm>;
-}
-
-/** U2: the preview dialog's summary rows are a custom component's root return. */
-function RolePreviewSummary({ data }: { data: RolePreview }) {
-  return <>
-    <SettingsRow label="本机生成内容" hint={data.localGeneration.commits + " 个提交 · " + data.localGeneration.reviews + " 个待审批" +
-      (data.localGeneration.worktree ? " · 有工作树改动" : "") + (data.localGeneration.pendingPublication ? " · 有待同步内容" : "")} />
-    <SettingsRow label="远端提交" hint={data.incoming?.slice(0, 12) ?? "未取得有效提交，不能覆盖"} />
-  </>;
 }
 
 function RolePreviewDialog({ preview, roles, theme }: { preview: NonNullable<Roles["preview"]>; roles: Roles; theme: Theme }) {
@@ -161,11 +154,15 @@ function RolePreviewDialog({ preview, roles, theme }: { preview: NonNullable<Rol
   return <Confirm title="转为只订阅" note={note} theme={theme} busy={roles.busy} disabled={!choice}
     danger={choice === "overwrite"} confirmLabel={choice === "overwrite" ? "确认备份并覆盖" : "确认保留并合并"}
     onClose={roles.dismiss} onConfirm={() => { if (choice) roles.confirmPreview(choice); }}>
-    <RolePreviewSummary data={data} />
-    <SelectRow<"" | RoleChoice> label="处理方式" value={choice} theme={theme} disabled={roles.busy}
-      options={[{ value: "", label: "请选择" }, ...data.choices.map(value => ({ value,
-        label: value === "keep" ? "保留本机内容，之后继续合并更新" : "先验证本机备份，再覆盖为预览的远端内容" }))]}
-      onValueChange={setChoice} />
-    {roles.error && <Result label="规则开关未保存" error={roles.error} />}
+    <SettingsCard>
+      <SettingsRow label="本机生成内容" hint={data.localGeneration.commits + " 个提交 · " + data.localGeneration.reviews + " 个待审批" +
+        (data.localGeneration.worktree ? " · 有工作树改动" : "") + (data.localGeneration.pendingPublication ? " · 有待同步内容" : "")} />
+      <SettingsRow label="远端提交" hint={data.incoming?.slice(0, 12) ?? "未取得有效提交，不能覆盖"} />
+      <SelectRow<"" | RoleChoice> label="处理方式" value={choice} theme={theme} disabled={roles.busy}
+        options={[{ value: "", label: "请选择" }, ...data.choices.map(value => ({ value,
+          label: value === "keep" ? "保留本机内容，之后继续合并更新" : "先验证本机备份，再覆盖为预览的远端内容" }))]}
+        onValueChange={setChoice} />
+      {roles.error && <Result label="规则开关未保存" error={roles.error} />}
+    </SettingsCard>
   </Confirm>;
 }

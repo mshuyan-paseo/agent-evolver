@@ -264,21 +264,14 @@ export function ActionRow({ label, hint, error, actionLabel, onPress, disabled, 
   </FieldRow>;
 }
 
-/** Collapsible group of rows inside a card, drawn like any other settings row.
- * `rowCount` overrides the visible-row count when children are wrapped in a
- * root-returning component (the static row count cannot see through it). */
-export function MoreOptions({ title = "高级选项", summary, defaultOpen = false, rowCount, theme, children }: {
-  title?: string; summary?: string; defaultOpen?: boolean; rowCount?: number; theme: Theme; children: ReactNode;
+/** Controlled collapse toggle rendered as ONE settings row. The caller renders the
+ * grouped rows as direct SettingsCard children gated by the same open state, so the
+ * host card draws a divider between every row (U5: no Fragment/component hiding). */
+export function MoreOptions({ title = "高级选项", summary, open, onToggle, theme }: {
+  title?: string; summary?: string; open: boolean; onToggle(): void; theme: Theme;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const count = rowCount ?? settingRows(children).length;
-  // Folding a single setting only adds a click; show it in place instead.
-  if (count <= 1) return <>{children}</>;
-  return <>
-    <ActionRow label={title} hint={open ? undefined : summary} actionLabel={open ? "收起" : "展开"}
-      theme={theme} onPress={() => setOpen((old) => !old)} />
-    {open && children}
-  </>;
+  return <ActionRow label={title} hint={open ? undefined : summary} actionLabel={open ? "收起" : "展开"}
+    theme={theme} onPress={onToggle} />;
 }
 
 export function Pill({ label, tone, theme }: { label: string; tone: "success" | "warning" | "danger" | "muted"; theme: Theme }) {
@@ -300,7 +293,9 @@ export function Confirm({
     <Modal title={title} open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <Modal.Content>
         {note ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14, lineHeight: 21 }}>{note}</Text> : null}
-        {children && <SettingsCard>{children}</SettingsCard>}
+        {/* U5: callers pass an explicit card whose direct children are the dialog rows,
+            so the host card draws a divider between each row. Confirm never wraps children. */}
+        {children}
         <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
           <ActionButton label="取消" onPress={onClose} disabled={busy} theme={theme} />
           <ActionButton variant={danger ? "danger" : "primary"} label={busy ? "处理中…" : confirmLabel}

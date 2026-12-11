@@ -156,14 +156,15 @@ test("ui-contract: ③ compliant compositions produce no false positives", async
     "function CustomAction() {",
     '  return <SettingsAction label="root action" actionLabel="go" onPress={() => {}} />;',
     "}",
-    "function ConditionalRows({ items }: { items: string[] }) {",
+    "function WholeCard() {",
     "  return (",
-    "    <>",
-    '      {items.map((item) => <SettingsRow key={item} label={item} />)}',
-    "    </>",
+    "    <SettingsCard>",
+    '      <SettingsRow label="card row a" />',
+    '      <SettingsRow label="card row b" />',
+    "    </SettingsCard>",
     "  );",
     "}",
-    "export default function Fixture({ cond }: { cond: boolean }) {",
+    "export default function Fixture({ cond, items }: { cond: boolean; items: string[] }) {",
     "  return (",
     '    <SettingsSection title="t">',
     "      <SettingsCard>",
@@ -171,9 +172,13 @@ test("ui-contract: ③ compliant compositions produce no false positives", async
     '          {cond && <SettingsSwitch label="x" value={cond} onValueChange={() => {}} />}',
     "        </Fragment>",
     '        {cond ? <SettingsRow label="yes" /> : <SettingsRow label="no" />}',
+    '        {cond && <SettingsRow label="per-row conditional a" />}',
+    '        {cond && <SettingsRow label="per-row conditional b" />}',
+    '        {cond && [<SettingsRow key="a" label="keyed a" />, <SettingsRow key="b" label="keyed b" />]}',
+    '        {items.map((item) => <SettingsRow key={item} label={item} />)}',
     "        <CustomAction />",
-    "        <ConditionalRows items={['a', 'b']} />",
     "      </SettingsCard>",
+    "      <WholeCard />",
     '      <SidebarRow icon="Plus" trailing={<Icon name="ChevronRight" />} onPress={() => {}} />',
     "    </SettingsSection>",
     "  );",
@@ -183,6 +188,102 @@ test("ui-contract: ③ compliant compositions produce no false positives", async
   const dir = await makeFixture(t, { "index.client.tsx": source });
   const result = checkUiContract(dir);
   assert.deepEqual(result.violations, []);
+});
+
+test("ui-contract: U5a — a Fragment carrying two rows in a SettingsCard child slot is caught", async (t) => {
+  const source = [
+    'import { SettingsCard, SettingsRow } from "@getpaseo/plugin/client/ui";',
+    "export default function Fixture({ cond }: { cond: boolean }) {",
+    "  return (",
+    "    <SettingsCard>",
+    "      {cond && <>",
+    '        <SettingsRow label="a" />',
+    '        <SettingsRow label="b" />',
+    "      </>}",
+    "    </SettingsCard>",
+    "  );",
+    "}",
+    "",
+  ].join("\n");
+  const dir = await makeFixture(t, { "index.client.tsx": source });
+  const result = checkUiContract(dir);
+  assert.equal(result.violations.length, 1);
+  assert.equal(result.violations[0]!.rule, "U5");
+  assert.equal(result.violations[0]!.line, lineOf(source, "{cond && <>"));
+});
+
+test("ui-contract: U5a — a .map callback returning a Fragment with two rows is caught", async (t) => {
+  const source = [
+    'import { Fragment } from "react";',
+    'import { SettingsCard, SettingsRow } from "@getpaseo/plugin/client/ui";',
+    "export default function Fixture({ items }: { items: string[] }) {",
+    "  return (",
+    "    <SettingsCard>",
+    "      {items.map((item) => (",
+    '        <Fragment key={item}>',
+    '          <SettingsRow label={item} />',
+    '          <SettingsRow label={item + " detail"} />',
+    "        </Fragment>",
+    "      ))}",
+    "    </SettingsCard>",
+    "  );",
+    "}",
+    "",
+  ].join("\n");
+  const dir = await makeFixture(t, { "index.client.tsx": source });
+  const result = checkUiContract(dir);
+  assert.equal(result.violations.length, 1);
+  assert.equal(result.violations[0]!.rule, "U5");
+  assert.equal(result.violations[0]!.line, lineOf(source, "<Fragment key={item}>"));
+});
+
+test("ui-contract: U5b — a component root-returning a Fragment with two settings rows is caught", async (t) => {
+  const source = [
+    'import { SettingsCard, SettingsRow } from "@getpaseo/plugin/client/ui";',
+    "function TwoRows() {",
+    "  return (",
+    "    <>",
+    '      <SettingsRow label="a" />',
+    '      <SettingsRow label="b" />',
+    "    </>",
+    "  );",
+    "}",
+    "export default function Fixture() {",
+    "  return (",
+    "    <SettingsCard>",
+    "      <TwoRows />",
+    "    </SettingsCard>",
+    "  );",
+    "}",
+    "",
+  ].join("\n");
+  const dir = await makeFixture(t, { "index.client.tsx": source });
+  const result = checkUiContract(dir);
+  assert.equal(result.violations.length, 1);
+  assert.equal(result.violations[0]!.rule, "U5");
+  assert.equal(result.violations[0]!.line, lineOf(source, "    <>"));
+});
+
+test("ui-contract: U5b — a concise-arrow component returning <>{items.map(...)}</> is caught", async (t) => {
+  const source = [
+    'import { SettingsCard, SettingsRow } from "@getpaseo/plugin/client/ui";',
+    "const ManyRows = ({ items }: { items: string[] }) => (",
+    "  <>{items.map((item) => <SettingsRow key={item} label={item} />)}</>",
+    ");",
+    "export default function Fixture({ items }: { items: string[] }) {",
+    "  return (",
+    "    <SettingsCard>",
+    "      <ManyRows items={items} />",
+    "    </SettingsCard>",
+    "  );",
+    "}",
+    "",
+  ].join("\n");
+  const dir = await makeFixture(t, { "index.client.tsx": source });
+  const result = checkUiContract(dir);
+  assert.equal(result.violations.length, 1);
+  assert.equal(result.violations[0]!.rule, "U5");
+  assert.equal(result.violations[0]!.line, lineOf(source, "<>{items.map"));
 });
 
 test("ui-contract: rows reachable through local modules are scanned; server-only files are not", async (t) => {

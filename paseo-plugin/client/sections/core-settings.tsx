@@ -170,6 +170,7 @@ function CollectForm({ config, host, theme }: { config: EvolverConfig; host: str
     !same(denylistPatterns, config.redaction.denylistPatterns) ||
     !same(globalDenylistPatterns, config.redaction.globalDenylistPatterns);
   const ruleCount = config.redaction.denylistPatterns.length + config.redaction.globalDenylistPatterns.length;
+  const [denylistOpen, setDenylistOpen] = useState(!valid);
 
   return <SettingsSection title="采集">
     <SettingsCard>
@@ -181,14 +182,14 @@ function CollectForm({ config, host, theme }: { config: EvolverConfig; host: str
         onValueChange={(enabled) => setSources((old) => sourceNames.filter((entry) => entry === item ? enabled : old.includes(entry)))} />)}
       <SelectRow<EvolutionScope> label="进化范围" value={scope}
         options={scopeOptions} onValueChange={setScope} disabled={busy} theme={theme} />
-      <MoreOptions title="脱敏词" summary={ruleCount ? ruleCount + " 条，仅存本机" : "未设置"} defaultOpen={!valid} theme={theme}>
-        <InputRow label="通用脱敏词" hint="全局和项目都过滤，如姓名、主机名；用逗号分隔"
-          initialValue={denylist} onChangeText={setDenylist} disabled={busy}
-          error={denylistPatterns ? null : "格式错误：需为字符串数组"} theme={theme} stacked />
-        <InputRow label="全局脱敏词" hint="只过滤全局规则，如公司业务词；用逗号分隔"
-          initialValue={globalDenylist} onChangeText={setGlobalDenylist} disabled={busy}
-          error={globalDenylistPatterns ? null : "格式错误：需为字符串数组"} theme={theme} stacked />
-      </MoreOptions>
+      <MoreOptions title="脱敏词" summary={ruleCount ? ruleCount + " 条，仅存本机" : "未设置"}
+        open={denylistOpen} onToggle={() => setDenylistOpen((old) => !old)} theme={theme} />
+      {denylistOpen && <InputRow label="通用脱敏词" hint="全局和项目都过滤，如姓名、主机名；用逗号分隔"
+        initialValue={denylist} onChangeText={setDenylist} disabled={busy}
+        error={denylistPatterns ? null : "格式错误：需为字符串数组"} theme={theme} stacked />}
+      {denylistOpen && <InputRow label="全局脱敏词" hint="只过滤全局规则，如公司业务词；用逗号分隔"
+        initialValue={globalDenylist} onChangeText={setGlobalDenylist} disabled={busy}
+        error={globalDenylistPatterns ? null : "格式错误：需为字符串数组"} theme={theme} stacked />}
       <ActionRow label="预览可采集的会话" hint="只统计，不写入" actionLabel={preview.isPending ? "统计中…" : "预览"}
         disabled={preview.isPending} onPress={() => preview.mutate({})} theme={theme} />
       {preview.data && <Result label="可采集"
@@ -230,18 +231,18 @@ function ModelForm({ config, host, providerCatalog, theme }: {
   });
   const summary = "超时 " + (primary.timeoutSeconds.trim() || "?") + " 秒 · 备用" + (fallback ? adapterLabels[fallback.adapter] : "无") +
     " · 复核" + (reviewer ? adapterLabels[reviewer.adapter] : "无");
+  const [advancedOpen, setAdvancedOpen] = useState(!(Number.isFinite(timeout) && timeout > 0));
 
   return <SettingsSection title="分析模型">
     <SettingsCard>
       <RunnerEditor prefix="" value={primary} disabled={busy} providerCatalog={providerCatalog}
         onChange={(value) => { if (value) setPrimary(value); }} theme={theme} />
-      <MoreOptions summary={summary} defaultOpen={!(Number.isFinite(timeout) && timeout > 0)} theme={theme}>
-        <InputRow label="超时（秒）" initialValue={primary.timeoutSeconds} disabled={busy}
-          error={Number.isFinite(timeout) && timeout > 0 ? null : "请输入大于 0 的数字"}
-          onChangeText={(timeoutSeconds) => setPrimary((old) => ({ ...old, timeoutSeconds }))} theme={theme} inputWidth={92} />
-        <RunnerEditor prefix="备用" value={fallback} optional disabled={busy} providerCatalog={providerCatalog} onChange={setFallback} theme={theme} />
-        <RunnerEditor prefix="复核" value={reviewer} optional disabled={busy} providerCatalog={providerCatalog} onChange={setReviewer} theme={theme} />
-      </MoreOptions>
+      <MoreOptions summary={summary} open={advancedOpen} onToggle={() => setAdvancedOpen((old) => !old)} theme={theme} />
+      {advancedOpen && <InputRow label="超时（秒）" initialValue={primary.timeoutSeconds} disabled={busy}
+        error={Number.isFinite(timeout) && timeout > 0 ? null : "请输入大于 0 的数字"}
+        onChangeText={(timeoutSeconds) => setPrimary((old) => ({ ...old, timeoutSeconds }))} theme={theme} inputWidth={92} />}
+      {advancedOpen && <RunnerEditor prefix="备用" value={fallback} optional disabled={busy} providerCatalog={providerCatalog} onChange={setFallback} theme={theme} />}
+      {advancedOpen && <RunnerEditor prefix="复核" value={reviewer} optional disabled={busy} providerCatalog={providerCatalog} onChange={setReviewer} theme={theme} />}
       {save.data?.error && <Result label="保存失败" error={save.data.error} />}
       <SaveButton dirty={dirty} busy={busy} disabled={!valid} theme={theme} onSave={() => save.mutate({ patch: { runner } })} />
     </SettingsCard>

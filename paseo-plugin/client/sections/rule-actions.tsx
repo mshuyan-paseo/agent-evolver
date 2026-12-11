@@ -6,23 +6,6 @@ import type { SyncModel } from "../../shared/sync-model.ts";
 import { ActionRow, choice, Confirm, describeCron, InputRow, Result, SaveButton, SelectRow, useAction, type Theme } from "./common.tsx";
 import { syncFeedback } from "../sync-navigation.ts";
 
-/** U2: the restore preview's rows and switch are a custom component's root return. */
-function RollbackPreview({ preview, accepted, busy, onAccepted }: {
-  preview: { target: string; releases: string[] }; accepted: boolean; busy: boolean; onAccepted(value: boolean): void;
-}) {
-  return <>
-    <SettingsRow label="恢复到" hint={preview.target} />
-    <SettingsRow label="将撤销的发布" hint={preview.releases.length ? preview.releases.length + " 次发布" : "核心未发现目标之后的发布标签"} />
-    {preview.releases.map(tag => <SettingsRow key={tag} label={tag} />)}
-    <SettingsSwitch label="我已核对受影响的发布，确定要整体恢复" value={accepted} disabled={busy} onValueChange={onAccepted} />
-  </>;
-}
-
-/** U2: rollback warning rows are a custom component's root return. */
-function RollbackWarnings({ warnings }: { warnings: string[] }) {
-  return <>{warnings.map((warning, ix) => <SettingsRow key={ix} label="提示" hint={warning} />)}</>;
-}
-
 export function RollbackDialog({ advanced, tags, host, theme, remotePush, projectId, onClose }: {
   advanced: boolean; tags: string[]; host: string; theme: Theme; remotePush: boolean; projectId?: string; onClose(): void;
 }) {
@@ -52,17 +35,22 @@ export function RollbackDialog({ advanced, tags, host, theme, remotePush, projec
     danger={!settled && (!advanced || Boolean(preview))} theme={theme} busy={busy} onClose={onClose}
     confirmLabel={settled ? "关闭" : !advanced ? "确认撤销这一次" : preview ? "确认整体恢复" : "预览受影响发布"}
     disabled={!settled && (!selected || ((!advanced || preview) && !reason.trim()) || Boolean(preview && !accepted))} onConfirm={action}>
-    {!preview && !settled && (tags.length > 0 && !manual ? <SelectRow label={advanced ? "恢复到" : "要撤销的发布"} value={selected}
-      options={[{ label: "请选择版本", value: "" }, ...choice(tags), { value: "__manual__", label: "手动输入版本…" }]}
-      theme={theme} disabled={busy} onValueChange={(value) => { if (value === "__manual__") { setManual(true); setTag(""); } else setTag(value); }} />
-      : <InputRow label={advanced ? "目标版本" : "发布标签或版本"} onChangeText={setTag} disabled={busy} theme={theme} stacked />)}
-    {preview && !settled && <RollbackPreview preview={preview} accepted={accepted} busy={busy} onAccepted={setAccepted} />}
-    {(!advanced || preview) && !settled && <InputRow label="原因" hint="必填，会记录在回滚历史中" onChangeText={setReason} disabled={busy} theme={theme} stacked />}
-    {rollback.data?.summary && <Result label={rollback.data.summary} error={rollback.data.error} />}
-    {rollback.data?.warnings && <RollbackWarnings warnings={rollback.data.warnings} />}
-    {previewAction.data?.error && <Result label="未取得发布预览" error={previewAction.data.error} />}
-    {advanced && preview && !settled && rollback.data?.error && <ActionRow label="重新核对发布清单" actionLabel="重新预览" theme={theme}
-      disabled={busy} onPress={() => { setAccepted(false); rollback.reset(); previewAction.mutate({ operation: "preview", toTag: selected, projectId }); }} />}
+    <SettingsCard>
+      {!preview && !settled && (tags.length > 0 && !manual ? <SelectRow label={advanced ? "恢复到" : "要撤销的发布"} value={selected}
+        options={[{ label: "请选择版本", value: "" }, ...choice(tags), { value: "__manual__", label: "手动输入版本…" }]}
+        theme={theme} disabled={busy} onValueChange={(value) => { if (value === "__manual__") { setManual(true); setTag(""); } else setTag(value); }} />
+        : <InputRow label={advanced ? "目标版本" : "发布标签或版本"} onChangeText={setTag} disabled={busy} theme={theme} stacked />)}
+      {preview && !settled && <SettingsRow label="恢复到" hint={preview.target} />}
+      {preview && !settled && <SettingsRow label="将撤销的发布" hint={preview.releases.length ? preview.releases.length + " 次发布" : "核心未发现目标之后的发布标签"} />}
+      {preview && !settled && preview.releases.map(tag => <SettingsRow key={tag} label={tag} />)}
+      {preview && !settled && <SettingsSwitch label="我已核对受影响的发布，确定要整体恢复" value={accepted} disabled={busy} onValueChange={setAccepted} />}
+      {(!advanced || preview) && !settled && <InputRow label="原因" hint="必填，会记录在回滚历史中" onChangeText={setReason} disabled={busy} theme={theme} stacked />}
+      {rollback.data?.summary && <Result label={rollback.data.summary} error={rollback.data.error} />}
+      {rollback.data?.warnings?.map((warning, ix) => <SettingsRow key={ix} label="提示" hint={warning} />)}
+      {previewAction.data?.error && <Result label="未取得发布预览" error={previewAction.data.error} />}
+      {advanced && preview && !settled && rollback.data?.error && <ActionRow label="重新核对发布清单" actionLabel="重新预览" theme={theme}
+        disabled={busy} onPress={() => { setAccepted(false); rollback.reset(); previewAction.mutate({ operation: "preview", toTag: selected, projectId }); }} />}
+    </SettingsCard>
   </Confirm>;
 }
 
@@ -109,11 +97,9 @@ export function RuleActions({ config, status, model, host, disabled, theme }: {
       {status?.publicationState && <SettingsRow label="发布状态" hint={status.publicationState === "tag-pending" ? "分支已确认，标签待补发"
         : status.publicationState === "deployment-pending" ? "本机部署尚未确认" : "已生效内容待推送"} />}
       {config && !model && <SettingsRow label="当前核心未声明支持新版规则同步" hint="升级后可在本页订阅和撤销发布。" />}
-      {model && <>
-        <ActionRow label="撤销一次发布" actionLabel="选择版本" disabled={disabled} onPress={() => setDialog("revert")} theme={theme} />
-        <ActionRow label="整体恢复" hint="先预览将被撤销的发布，核对后才能执行" actionLabel="选择版本"
-          disabled={disabled} onPress={() => setDialog("restore")} theme={theme} />
-      </>}
+      {model && <ActionRow label="撤销一次发布" actionLabel="选择版本" disabled={disabled} onPress={() => setDialog("revert")} theme={theme} />}
+      {model && <ActionRow label="整体恢复" hint="先预览将被撤销的发布，核对后才能执行" actionLabel="选择版本"
+        disabled={disabled} onPress={() => setDialog("restore")} theme={theme} />}
     </SettingsCard>
     {dialog && model && <RollbackDialog key={dialog} advanced={dialog === "restore"} tags={status?.rollbackTags ?? []}
       host={host} theme={theme} remotePush={model.push.enabled} onClose={() => setDialog(undefined)} />}

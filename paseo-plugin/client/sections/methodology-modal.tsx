@@ -11,17 +11,6 @@ const tabs = [
   { id: "history", title: "历史" },
 ] as const;
 
-type Candidate = EvolverInspectResult["candidates"][number];
-
-/** U2: one candidate's rows are a custom component's root return inside the card. */
-function CandidateRows({ item }: { item: Candidate }) {
-  return <>
-    <SettingsRow label={item.mistakeClass} hint={[item.status, "出现 " + item.occurrences + " 次", item.proposedDomain].join(" · ")} />
-    {item.summary && <SettingsRow label="候选摘要" hint={item.summary} />}
-    {item.l3RootCause && <SettingsRow label="L3 认知根因" hint={item.l3RootCause} />}
-  </>;
-}
-
 function Document({ label, hint, markdown, theme }: {
   label: string; hint?: string; markdown: string | null; theme: Theme;
 }) {
@@ -67,7 +56,11 @@ export function MethodologyModal({ data, loading, error, theme, onClose, refresh
         {tab === "candidates" && <>
           <SettingsSection title="原则候选">
             <SettingsCard>
-              {data.candidates.map((item) => <CandidateRows key={item.mistakeClass} item={item} />)}
+              {data.candidates.flatMap((item) => [
+                <SettingsRow key={item.mistakeClass} label={item.mistakeClass} hint={[item.status, "出现 " + item.occurrences + " 次", item.proposedDomain].join(" · ")} />,
+                ...(item.summary ? [<SettingsRow key={item.mistakeClass + "-summary"} label="候选摘要" hint={item.summary} />] : []),
+                ...(item.l3RootCause ? [<SettingsRow key={item.mistakeClass + "-l3"} label="L3 认知根因" hint={item.l3RootCause} />] : []),
+              ])}
               {!data.candidates.length && <SettingsRow label="暂无原则候选" />}
             </SettingsCard>
           </SettingsSection>
