@@ -7,6 +7,8 @@ interface ExecutableOptions {
   pathEnv?: string;
   platform?: NodeJS.Platform;
   pathExt?: string;
+  /** Effective environment for PATH/PATHEXT and %VAR% expansion; defaults to process.env. */
+  env?: NodeJS.ProcessEnv;
 }
 
 const BATCH_EXTENSION = /\.(?:cmd|bat)$/i;
@@ -25,8 +27,9 @@ export function findExecutable(cmd: string, opts?: ExecutableOptions): string | 
   if (!cmd) return null;
   const platform = opts?.platform ?? process.platform;
   const windows = isWindows(platform);
+  const env = opts?.env ?? process.env;
   const extensions = windows
-    ? (opts?.pathExt ?? getEnvCaseInsensitive(process.env, "PATHEXT", platform) ?? ".COM;.EXE;.BAT;.CMD")
+    ? (opts?.pathExt ?? getEnvCaseInsensitive(env, "PATHEXT", platform) ?? ".COM;.EXE;.BAT;.CMD")
       .split(";").map((ext) => ext.trim()).filter(Boolean)
     : [];
   const hasExtension = extensions.some((ext) => cmd.toLowerCase().endsWith(ext.toLowerCase()));
@@ -35,12 +38,17 @@ export function findExecutable(cmd: string, opts?: ExecutableOptions): string | 
     ? extensions.flatMap((ext) => isWindows() ? [ext] : [ext, ext.toLowerCase()])
     : [];
   const suffixes = direct ? ["", ...variants] : [...variants, ""];
-  const pathEnv = opts?.pathEnv ?? getEnvCaseInsensitive(process.env, "PATH", platform);
+  const pathEnv = opts?.pathEnv ?? getEnvCaseInsensitive(env, "PATH", platform);
   // Accept a Windows PATH on non-Windows hosts when testing lookup.
   const delimiter = windows && pathEnv?.includes(";") ? ";" : path.delimiter;
   const directories = direct ? [""] : pathEnv?.split(delimiter) ?? [];
   for (const dir of directories) {
-    const base = path.resolve(dir.replace(/^"(.*)"$/, "$1"), cmd);
+    // A REG_SZ user Path can reach scheduled tasks with literal %VAR% entries.
+    // Expand once against the effective env; never recurse into expanded values.
+    const expanded = windows
+      ? dir.replace(/%([^%]+)%/g, (match, name: string) => getEnvCaseInsensitive(env, name, platform) ?? match)
+      : dir;
+    const base = path.resolve(expanded.replace(/^"(.*)"$/, "$1"), cmd);
     for (const ext of suffixes) {
       const candidate = base + ext;
       if (isFile(candidate, !windows && !direct)) return candidate;
@@ -141,6 +149,7 @@ export function execCliSync(cmd: string, args: string[], opts?: ExecCliSyncOptio
   const env = execOpts.env ?? process.env;
   const executable = findExecutable(cmd, {
     platform,
+    env,
     pathEnv: pathEnv ?? getEnvCaseInsensitive(env, "PATH", platform),
     pathExt: pathExt ?? getEnvCaseInsensitive(env, "PATHEXT", platform),
   });
