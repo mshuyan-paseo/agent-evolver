@@ -77,6 +77,33 @@ const ERRNO_CODE_DETAIL = /^E[A-Z0-9]{2,12}$/;
 // ("spawn agy") and must never be echoed.
 const SAFE_SYSCALL_DETAIL = /^[a-z][a-z0-9_]{0,23}$/i;
 
+/** Per-node extraction: only structured fields and our own fixed formats. */
+function safeDetailFrom(node: unknown): string | undefined {
+  if (node instanceof Error) {
+    const runner = RUNNER_FAILURE_DETAIL.exec(node.message);
+    if (runner) return runner[0];
+  }
+  const code = (node as NodeJS.ErrnoException | null)?.code;
+  if (typeof code === "string" && ERRNO_CODE_DETAIL.test(code)) {
+    const syscall = (node as NodeJS.ErrnoException).syscall;
+    return typeof syscall === "string" && SAFE_SYSCALL_DETAIL.test(syscall)
+      ? syscall + " (" + code + ")"
+      : "系统错误 (" + code + ")";
+  }
+  const message = node instanceof Error ? node.message : "";
+  const http = /^Runner HTTP (\d{3})\b/.exec(message);
+  if (http) return "HTTP " + http[1];
+  if (isQuotaRunnerError(node)) return "quota exhausted";
+  return undefined;
+}
+
+// Wrapped errors (writeFileAtomic/copyDirAtomic AggregateError, Error.cause
+// chains) must not lose the structured summary. Traversal is bounded in depth
+// and total nodes, and cycle-safe; every node reuses the same whitelist
+// extractor, so raw messages are never copied at any level.
+const DETAIL_MAX_DEPTH = 3; // inspected levels: root + two wrapper levels
+const DETAIL_MAX_NODES = 16; // total inspected errors, bounds AggregateError fan-out
+
 /**
  * Redacted error summary for the technical-details block. Only structured
  * error fields and our own fixed diagnostic formats are surfaced; raw messages
@@ -84,22 +111,27 @@ const SAFE_SYSCALL_DETAIL = /^[a-z][a-z0-9_]{0,23}$/i;
  * copied. Returns undefined when nothing provably safe can be extracted.
  */
 function failureTechnicalDetail(error: unknown): string | undefined {
-  if (error instanceof Error) {
-    const runner = RUNNER_FAILURE_DETAIL.exec(error.message);
-    if (runner) return runner[0];
-  }
-  const code = (error as NodeJS.ErrnoException | null)?.code;
-  if (typeof code === "string" && ERRNO_CODE_DETAIL.test(code)) {
-    const syscall = (error as NodeJS.ErrnoException).syscall;
-    return typeof syscall === "string" && SAFE_SYSCALL_DETAIL.test(syscall)
-      ? syscall + " (" + code + ")"
-      : "系统错误 (" + code + ")";
-  }
-  const message = error instanceof Error ? error.message : "";
-  const http = /^Runner HTTP (\d{3})\b/.exec(message);
-  if (http) return "HTTP " + http[1];
-  if (isQuotaRunnerError(error)) return "quota exhausted";
-  return undefined;
+  const seen = new Set<object>();
+  let visited = 0;
+  const visit = (node: unknown, depth: number): string | undefined => {
+    if (node === null || typeof node !== "object" || depth >= DETAIL_MAX_DEPTH ||
+        visited >= DETAIL_MAX_NODES || seen.has(node)) return undefined;
+    seen.add(node);
+    visited++;
+    const direct = safeDetailFrom(node);
+    if (direct !== undefined) return direct;
+    const fromCause = visit((node as { cause?: unknown }).cause, depth + 1);
+    if (fromCause !== undefined) return fromCause;
+    const errors = (node as { errors?: unknown }).errors;
+    if (Array.isArray(errors)) {
+      for (const inner of errors) {
+        const found = visit(inner, depth + 1);
+        if (found !== undefined) return found;
+      }
+    }
+    return undefined;
+  };
+  return visit(error, 0);
 }
 
 export function describeEvolutionFailure(error: unknown): NonNullable<ReportRun["failure"]> {
