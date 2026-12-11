@@ -563,3 +563,75 @@ test("F3: when every scoped and legacy task is confirmed removed, all wrappers a
   for (const kind of KINDS) assert.ok(!fs.existsSync(wrapperPath(paths, kind)), "wrapper must be cleaned: " + kind);
   assert.ok(!removed.warnings || removed.warnings.length === 0, "no warning when everything is confirmed gone");
 });
+
+// ---------------------------------------------------------------------------
+// fix-r5 R3-S1 / R3-O1 (pre-release follow-up to F3, per R3-review.md §4.2/§4.3):
+// R3-S1: the legacy ownership probe must use the SAME strict confirmation as the
+//   post-delete check. Non-strict snapshotWindowsTask folds "both /XML and plain
+//   /Query failed" into undefined (== absent), so a still-present legacy task
+//   whose queries are denied bypassed `failed` and its wrapper was deleted
+//   silently. uninstall now probes with strict=true: denied/CSV-visible/
+//   non-not-found failures enter `failed` -> `unconfirmed`; an explicit
+//   not-found (with no CSV match) is still absence with zero extra warnings.
+// R3-O1: the "could not confirm removal" warning must not be bound to wrapper
+//   existence. A kind with an unconfirmable legacy task but no generated wrapper
+//   (direct fallback) still reports it instead of staying silent.
+// Platform-injected (win32 + schtasksExec + wshEnabledRead); path.win32 hashes;
+// no real task/registry touched. Runs identically on POSIX (cage Linux rerun).
+// ---------------------------------------------------------------------------
+
+test("R3-S1: legacy probes denied on both /XML and plain /Query fail closed (strict), keeping wrappers and reporting each task", (t) => {
+  const { paths, config, cliEntryPath } = legacyHomeFixture(t);
+  const { tasks, exec } = schtasksFixture();
+  installScheduler(config, paths, { platform: "win32", cliEntryPath, schtasksExec: exec, wshEnabledRead: WSH_AVAILABLE });
+  seedOwnedLegacyTasks(tasks, paths);
+  const scopedNames = customHomeNames(paths.evolverHome);
+  // Both per-task queries are denied for every legacy name; the CSV listing
+  // still shows them, so strict confirmation must NOT fold this into absence.
+  const denied = (args: string[]): string => {
+    const tn = args.includes("/TN") ? args[args.indexOf("/TN") + 1] : undefined;
+    if (args[0] === "/Query" && tn !== undefined && LEGACY_NAMES.includes(tn)) throw new Error("schtasks: access is denied");
+    if (args[0] === "/Query" && !args.includes("/TN")) return LEGACY_NAMES.map((n) => `"${n}","N/A","Ready"`).join("\n");
+    return exec(args);
+  };
+  const removed = uninstallScheduler(paths, { platform: "win32", schtasksExec: denied });
+  for (const [i, kind] of KINDS.entries()) {
+    assert.ok(fs.existsSync(wrapperPath(paths, kind)), "wrapper must be kept when both legacy queries are denied: " + kind);
+    assert.ok(tasks.has(LEGACY_NAMES[i]!), "the unconfirmable legacy task must stay registered: " + LEGACY_NAMES[i]);
+    assert.ok(!removed.removedTasks.includes(LEGACY_NAMES[i]!));
+  }
+  for (const name of scopedNames) assert.ok(removed.removedTasks.includes(name), "scoped task must still be removed: " + name);
+  assert.equal(removed.warnings?.length, 3, "one warning per unconfirmable legacy kind");
+  const joined = removed.warnings!.join("\n");
+  for (const name of LEGACY_NAMES) assert.ok(joined.includes(name), "warning must name " + name);
+  assert.match(joined, /legacy discovery failed/);
+  assert.match(joined, /access is denied/);
+});
+
+test("R3-S1 contrast: a genuinely absent legacy task (not-found, no CSV match) still cleans every wrapper with no warning", (t) => {
+  const { paths, config, cliEntryPath } = legacyHomeFixture(t);
+  const { tasks, exec } = schtasksFixture();
+  installScheduler(config, paths, { platform: "win32", cliEntryPath, schtasksExec: exec, wshEnabledRead: WSH_AVAILABLE });
+  // No legacy task is seeded: every legacy probe reports not-found ("missing task").
+  const scopedNames = customHomeNames(paths.evolverHome);
+  const removed = uninstallScheduler(paths, { platform: "win32", schtasksExec: exec });
+  assert.deepEqual(removed.removedTasks, scopedNames);
+  for (const kind of KINDS) assert.ok(!fs.existsSync(wrapperPath(paths, kind)), "absent legacy must not block wrapper cleanup: " + kind);
+  assert.ok(!removed.warnings || removed.warnings.length === 0, "no warning for a confirmed-absent legacy task");
+  assert.equal(tasks.size, 0);
+});
+
+test("R3-O1: an unconfirmable legacy task is reported even when its kind has no generated wrapper (direct fallback)", (t) => {
+  const { paths, config, cliEntryPath } = legacyHomeFixture(t);
+  const { tasks, exec } = schtasksFixture();
+  // Direct fallback install: WSH disabled -> no wrapper files are generated.
+  installScheduler(config, paths, { platform: "win32", cliEntryPath, schtasksExec: exec, wshEnabledRead: WSH_DISABLED });
+  for (const kind of KINDS) assert.ok(!fs.existsSync(wrapperPath(paths, kind)), "direct fallback must not generate wrappers: " + kind);
+  // The legacy Sync XML export returns non-task content -> discovery throws.
+  tasks.set(LEGACY_NAMES[0]!, "Invalid XML snapshot");
+  const removed = uninstallScheduler(paths, { platform: "win32", schtasksExec: exec });
+  for (const kind of KINDS) assert.ok(!fs.existsSync(wrapperPath(paths, kind)));
+  assert.ok(removed.warnings && removed.warnings.length >= 1, "an unconfirmable legacy task must be reported even without a wrapper");
+  assert.ok(removed.warnings!.join("\n").includes(LEGACY_NAMES[0]!), "warning must name the unconfirmable legacy task");
+  assert.match(removed.warnings!.join("\n"), /Could not confirm removal/);
+});

@@ -341,9 +341,11 @@ interface LegacyWindowsTaskInspection {
  * in `failed` (with its kind) instead of aborting the remaining labels, so a
  * caller can fail closed on exactly the affected kinds while still acting on
  * the labels that probed cleanly. `matches` holds the legacy tasks confirmed to
- * belong to this evolver home.
+ * belong to this evolver home. `strict` is forwarded to snapshotWindowsTask:
+ * uninstall passes true so a denied/unconfirmable probe is never folded into
+ * absence (it enters `failed`); install/inspect keep the default false.
  */
-function inspectLegacyWindowsTasks(paths: EvolverPaths, schtasks: SchtasksExec): LegacyWindowsTaskInspection {
+function inspectLegacyWindowsTasks(paths: EvolverPaths, schtasks: SchtasksExec, strict = false): LegacyWindowsTaskInspection {
   const home = windowsEvolverHome(paths);
   const matches = new Map<string, string>();
   const failed: LegacyWindowsTaskInspection["failed"] = [];
@@ -353,7 +355,7 @@ function inspectLegacyWindowsTasks(paths: EvolverPaths, schtasks: SchtasksExec):
     const kind = SCHEDULER_TASK_KINDS[i]!;
     let xml: string | undefined;
     try {
-      xml = snapshotWindowsTask(schtasks, name);
+      xml = snapshotWindowsTask(schtasks, name, strict);
     } catch (error) {
       failed.push({ name, kind, error: errMessage(error) });
       continue;
@@ -757,7 +759,10 @@ export const windowsAdapter = {
       // failed delete with the task still present (or unconfirmable) keeps the
       // wrapper so the surviving task keeps working, and reports it.
       const unconfirmed = new Map<SchedulerTaskKind, string[]>();
-      const legacy = inspectLegacyWindowsTasks(paths, schtasks);
+      // Strict probe: align with the post-delete confirmation below so a legacy
+      // task whose queries are denied (or stays CSV-visible) is unconfirmable,
+      // never folded into absence; an explicit not-found is still absence.
+      const legacy = inspectLegacyWindowsTasks(paths, schtasks, true);
       for (const legacyName of legacy.matches.keys()) {
         names.push(legacyName);
         const label = legacyName.split("\\").pop() as typeof WINDOWS_TASK_LABELS[number];
@@ -795,13 +800,17 @@ export const windowsAdapter = {
       for (const kind of SCHEDULER_TASK_KINDS) {
         const file = windowsWrapperPath(paths, kind);
         // Only generated wrappers carry the marker; user files stay untouched.
-        if (readSchedulerWrapper(file) === undefined) continue;
+        const hasWrapper = readSchedulerWrapper(file) !== undefined;
         const blocked = unconfirmed.get(kind);
         if (blocked) {
-          (result.warnings ??= []).push("Could not confirm removal of " + blocked.join(", ") +
-            "; kept the generated wrapper " + file + " so the surviving task keeps working. Delete the task manually and rerun uninstall.");
+          // Report an unconfirmable task even when this kind has no generated
+          // wrapper (e.g. direct fallback): silence would hide the leftover task.
+          (result.warnings ??= []).push(hasWrapper
+            ? "Could not confirm removal of " + blocked.join(", ") + "; kept the generated wrapper " + file + " so the surviving task keeps working. Delete the task manually and rerun uninstall."
+            : "Could not confirm removal of " + blocked.join(", ") + ". Delete the task manually and rerun uninstall.");
           continue;
         }
+        if (!hasWrapper) continue;
         try { fs.rmSync(file, { force: true }); } catch { /* best effort */ }
       }
     }
