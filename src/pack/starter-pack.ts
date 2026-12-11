@@ -4,6 +4,7 @@ import path from "node:path";
 import { getGlobalDenylistPatterns } from "../config.js";
 import { expandTilde, type EvolverPaths } from "../paths.js";
 import type { EvolverConfig } from "../types.js";
+import { renameSyncWithRetry } from "../utils/fs.js";
 import { runGit } from "../utils/git.js";
 import { lintPack } from "./lint.js";
 import { readManifest } from "./manifest.js";
@@ -107,7 +108,7 @@ export function seedStarterPackIfMissing(
 
     assertNoSymlinkChain(localRepo, ownershipError);
     if (fs.lstatSync(localRepo, { throwIfNoEntry: false })) throw ownershipError();
-    fs.renameSync(staging, localRepo);
+    renameSyncWithRetry(staging, localRepo);
     return { seeded: true, localRepo, version: VERSION };
   } finally {
     try { fs.rmSync(staging, { recursive: true, force: true }); }

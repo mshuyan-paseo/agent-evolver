@@ -1,9 +1,42 @@
 import crypto from "node:crypto";
-import { applyPosixModeIfSupported, createPortableSymlink } from "./platform.js";
+import { applyPosixModeIfSupported, createPortableSymlink, isWindows } from "./platform.js";
 import fs from "node:fs";
 import path from "node:path";
 
 const DEFAULT_MANAGED_MARKER = "AGENT-METHODOLOGY";
+
+export interface RenameSyncRetryOptions {
+  platform?: NodeJS.Platform;
+  renameFn?: (src: string, dest: string) => void;
+  sleepFn?: (ms: number) => void;
+}
+
+const RENAME_RETRY_BACKOFF_MS = [20, 40, 80, 120, 160];
+const TRANSIENT_RENAME_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+/**
+ * Windows can briefly hold a rename target (antivirus, indexer, a concurrent
+ * reader), surfacing as EPERM/EACCES/EBUSY. Retry only those transient lock
+ * codes on Windows with a short synchronous backoff; every other error and
+ * every non-Windows platform rethrows immediately without waiting.
+ */
+export function renameSyncWithRetry(src: string, dest: string, opts?: RenameSyncRetryOptions): void {
+  const windows = isWindows(opts?.platform ?? process.platform);
+  const rename = opts?.renameFn ?? fs.renameSync;
+  const sleep = opts?.sleepFn ?? ((ms: number) => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rename(src, dest);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (!windows || attempt >= RENAME_RETRY_BACKOFF_MS.length || !TRANSIENT_RENAME_CODES.has(code ?? "")) throw error;
+      sleep(RENAME_RETRY_BACKOFF_MS[attempt]!);
+    }
+  }
+}
 
 function escapeMarkerRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -22,7 +55,7 @@ export function writeFileAtomic(filePath: string, content: string | Buffer, mode
   );
   try {
     fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode });
-    fs.renameSync(tmpPath, filePath);
+    renameSyncWithRetry(tmpPath, filePath);
   } catch (error) {
     try { fs.rmSync(tmpPath, { force: true }); }
     catch (cleanupError) {
@@ -141,14 +174,14 @@ export function copyDirAtomic(srcDir: string, destDir: string, opts?: { preserve
     if (opts?.preserveSymlinks === false) fs.cpSync(srcDir, tmpDir, { recursive: true, dereference: true });
     else copyTreePreservingLinks(srcDir, tmpDir);
     if (fs.lstatSync(destDir, { throwIfNoEntry: false })) {
-      fs.renameSync(destDir, bakDir);
+      renameSyncWithRetry(destDir, bakDir);
       hadDest = true;
     }
-    fs.renameSync(tmpDir, destDir);
+    renameSyncWithRetry(tmpDir, destDir);
   } catch (err) {
     const errors = [err];
     if (hadDest) {
-      try { fs.renameSync(bakDir, destDir); } catch (restoreError) { errors.push(restoreError); }
+      try { renameSyncWithRetry(bakDir, destDir); } catch (restoreError) { errors.push(restoreError); }
     }
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (cleanupError) { errors.push(cleanupError); }
     if (errors.length > 1) throw new AggregateError(errors, "Directory swap and recovery failed: " + destDir);

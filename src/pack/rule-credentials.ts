@@ -5,7 +5,7 @@ import https from "node:https";
 import { isIP } from "node:net";
 import path from "node:path";
 import type { EvolverPaths } from "../paths.js";
-import { writeFileAtomic } from "../utils/fs.js";
+import { renameSyncWithRetry, writeFileAtomic } from "../utils/fs.js";
 import { runGit } from "../utils/git.js";
 import { detectRemoteProtocol } from "./push-check.js";
 
@@ -366,7 +366,7 @@ export function generateRuleSshKey(paths: EvolverPaths, runtime?: RuleCredential
     try {
       sshCommand("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "agent-evolver-rules", "-f", key], runtime);
       if (!identityStatus(key).publicKey.startsWith("ssh-ed25519 ")) throw new Error();
-      try { fs.renameSync(tmp, generated); }
+      try { renameSyncWithRetry(tmp, generated); }
       catch (error) { if (!checkDirectory(generated, true)) throw error; }
     } catch { throw new Error("Cannot generate the dedicated rule repository SSH key"); }
     finally {

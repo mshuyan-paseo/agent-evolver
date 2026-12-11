@@ -7,6 +7,7 @@ import {
   type ReportMetadata, type ReportState,
 } from "../shared/reports.ts";
 import { cliFlag, detectCoreVersion, resolveDataHome, runCliJson } from "./cli-process.ts";
+import { renameSyncWithRetry } from "./bridge-fs.ts";
 import { REPORTS_MIN_CORE, supportsReports } from "../shared/version.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
@@ -85,7 +86,7 @@ export function advanceReportState(opts: EvolverBridgeOptions, patch: Partial<Re
   const temp = file + "." + randomUUID() + ".tmp";
   try {
     fs.writeFileSync(temp, JSON.stringify(next, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-    fs.renameSync(temp, file);
+    renameSyncWithRetry(temp, file);
   } finally {
     try { fs.unlinkSync(temp); } catch { /* Nothing to clean after successful rename. */ }
   }

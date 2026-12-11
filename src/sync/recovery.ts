@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { writeJsonAtomic } from "../utils/fs.js";
+import { renameSyncWithRetry, writeJsonAtomic } from "../utils/fs.js";
 import { gitCurrentBranch, gitHeadHash, gitIdentityArgs, gitLsTrackedFiles, runGit } from "../utils/git.js";
 
 const REF = "refs/agent-evolver/recovery/";
@@ -263,7 +263,7 @@ export function withQuarantine<T>(cwd: string, blockers: string[], action: () =>
     for (const [index, file] of blockers.entries()) {
       const old = path.join(cwd, file);
       const temporary = path.join(holding, String(index));
-      fs.renameSync(old, temporary);
+      renameSyncWithRetry(old, temporary);
       moves.push({ old, temporary });
     }
     return action();
@@ -273,7 +273,7 @@ export function withQuarantine<T>(cwd: string, blockers: string[], action: () =>
       try {
         if (fs.lstatSync(old, { throwIfNoEntry: false })) throw new Error("Cannot restore a quarantined path over another file");
         fs.mkdirSync(path.dirname(old), { recursive: true });
-        fs.renameSync(temporary, old);
+        renameSyncWithRetry(temporary, old);
       } catch (undo) { failures.push(undo); }
     }
     if (failures.length > 1) {

@@ -42,6 +42,39 @@ export function isFile(candidate: string): boolean {
   }
 }
 
+export interface RenameSyncRetryOptions {
+  platform?: NodeJS.Platform;
+  renameFn?: (src: string, dest: string) => void;
+  sleepFn?: (ms: number) => void;
+}
+
+const RENAME_RETRY_BACKOFF_MS = [20, 40, 80, 120, 160];
+const TRANSIENT_RENAME_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+/**
+ * Mirror of the core `src/utils/fs.ts` renameSyncWithRetry contract (the
+ * plugin package stays self-contained). Windows can briefly hold a rename
+ * target; retry only EPERM/EACCES/EBUSY on Windows with a short synchronous
+ * backoff. Every other error and every non-Windows platform rethrows at once.
+ */
+export function renameSyncWithRetry(src: string, dest: string, opts?: RenameSyncRetryOptions): void {
+  const windows = (opts?.platform ?? process.platform) === "win32";
+  const rename = opts?.renameFn ?? fs.renameSync;
+  const sleep = opts?.sleepFn ?? ((ms: number) => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rename(src, dest);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (!windows || attempt >= RENAME_RETRY_BACKOFF_MS.length || !TRANSIENT_RENAME_CODES.has(code ?? "")) throw error;
+      sleep(RENAME_RETRY_BACKOFF_MS[attempt]!);
+    }
+  }
+}
+
 export interface LooseConfig {
   schemaVersion?: unknown;
   syncModel?: unknown;
