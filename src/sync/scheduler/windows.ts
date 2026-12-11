@@ -331,13 +331,33 @@ function decodeTaskXml(value: string): string {
   });
 }
 
-function legacyWindowsTasks(paths: EvolverPaths, schtasks: SchtasksExec): Map<string, string> {
+interface LegacyWindowsTaskInspection {
+  matches: Map<string, string>;
+  failed: Array<{ name: string; kind: SchedulerTaskKind; error: string }>;
+}
+
+/**
+ * Per-label legacy ownership probe. A label whose snapshot throws is recorded
+ * in `failed` (with its kind) instead of aborting the remaining labels, so a
+ * caller can fail closed on exactly the affected kinds while still acting on
+ * the labels that probed cleanly. `matches` holds the legacy tasks confirmed to
+ * belong to this evolver home.
+ */
+function inspectLegacyWindowsTasks(paths: EvolverPaths, schtasks: SchtasksExec): LegacyWindowsTaskInspection {
   const home = windowsEvolverHome(paths);
   const matches = new Map<string, string>();
-  if (home === null) return matches;
-  for (const label of WINDOWS_TASK_LABELS) {
+  const failed: LegacyWindowsTaskInspection["failed"] = [];
+  if (home === null) return { matches, failed };
+  for (const [i, label] of WINDOWS_TASK_LABELS.entries()) {
     const name = "\\AgentEvolver\\" + label;
-    const xml = snapshotWindowsTask(schtasks, name);
+    const kind = SCHEDULER_TASK_KINDS[i]!;
+    let xml: string | undefined;
+    try {
+      xml = snapshotWindowsTask(schtasks, name);
+    } catch (error) {
+      failed.push({ name, kind, error: errMessage(error) });
+      continue;
+    }
     if (!xml) continue;
     for (const [, exec] of xml.matchAll(/<Exec(?:\s[^>]*)?>([\s\S]*?)<\/Exec>/gi)) {
       const argumentText = /<Arguments>([\s\S]*?)<\/Arguments>/i.exec(exec!)?.[1];
@@ -347,9 +367,9 @@ function legacyWindowsTasks(paths: EvolverPaths, schtasks: SchtasksExec): Map<st
       const words = [...decodeTaskXml(argumentText ?? commandText ?? "")
         .matchAll(/(?:[^\s"]+|"[^"]*")+/g)].map(([word]) => word.replaceAll('"', ""));
       let value: string | undefined;
-      for (let i = 0; i < words.length; i++) {
-        const word = words[i]!;
-        if (word === "--evolver-home") value = words[i + 1];
+      for (let j = 0; j < words.length; j++) {
+        const word = words[j]!;
+        if (word === "--evolver-home") value = words[j + 1];
         else if (word.startsWith("--evolver-home=")) value = word.slice("--evolver-home=".length);
       }
       if (value && path.win32.isAbsolute(value) && normalizeWindowsPath(value) === home) {
@@ -369,6 +389,18 @@ function legacyWindowsTasks(paths: EvolverPaths, schtasks: SchtasksExec): Map<st
       }
     }
   }
+  return { matches, failed };
+}
+
+/**
+ * Legacy ownership map for install/inspect callers. Preserves the original
+ * contract: if any label's probe failed, throw the first failure in label order
+ * (matching the previous immediate-throw behavior) rather than silently
+ * treating an unprobeable task as absent.
+ */
+function legacyWindowsTasks(paths: EvolverPaths, schtasks: SchtasksExec): Map<string, string> {
+  const { matches, failed } = inspectLegacyWindowsTasks(paths, schtasks);
+  if (failed.length > 0) throw new Error(failed[0]!.error);
   return matches;
 }
 
@@ -721,18 +753,26 @@ export const windowsAdapter = {
     if ((isWindows(platform) || Boolean(opts?.schtasksExec)) && schtasks) {
       const names = windowsTaskNames(paths);
       const kindByName = new Map<string, SchedulerTaskKind>(names.map((name, i) => [name, SCHEDULER_TASK_KINDS[i]!]));
-      try {
-        for (const legacyName of legacyWindowsTasks(paths, schtasks).keys()) {
-          names.push(legacyName);
-          const label = legacyName.split("\\").pop() as typeof WINDOWS_TASK_LABELS[number];
-          const index = WINDOWS_TASK_LABELS.indexOf(label);
-          if (index >= 0) kindByName.set(legacyName, SCHEDULER_TASK_KINDS[index]!);
-        }
-      } catch { /* Unknown legacy ownership: leave those tasks untouched. */ }
       // A wrapper may be removed only after its task is confirmed gone. A
       // failed delete with the task still present (or unconfirmable) keeps the
       // wrapper so the surviving task keeps working, and reports it.
       const unconfirmed = new Map<SchedulerTaskKind, string[]>();
+      const legacy = inspectLegacyWindowsTasks(paths, schtasks);
+      for (const legacyName of legacy.matches.keys()) {
+        names.push(legacyName);
+        const label = legacyName.split("\\").pop() as typeof WINDOWS_TASK_LABELS[number];
+        const index = WINDOWS_TASK_LABELS.indexOf(label);
+        if (index >= 0) kindByName.set(legacyName, SCHEDULER_TASK_KINDS[index]!);
+      }
+      // A legacy label whose ownership probe failed is unconfirmable: the task
+      // may still exist and reference this kind's wrapper. Fail closed through
+      // the same `unconfirmed` guard the delete loop uses, so the affected
+      // kind's wrapper is kept and reported instead of silently deleted.
+      for (const { name, kind, error } of legacy.failed) {
+        const list = unconfirmed.get(kind) ?? [];
+        list.push(name + " (legacy discovery failed: " + error + ")");
+        unconfirmed.set(kind, list);
+      }
       for (const name of names) {
         let gone = false;
         try {

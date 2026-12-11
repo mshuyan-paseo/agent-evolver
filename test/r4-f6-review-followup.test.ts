@@ -460,3 +460,106 @@ test("review-3: a failed delete confirmed absent still cleans the wrapper; an un
   assert.equal(removedB.warnings?.length, 3);
   assert.match(removedB.warnings!.join("\n"), /access is denied/);
 });
+
+// ---------------------------------------------------------------------------
+// fix-r5 F3: the uninstall wrapper safety net must fail closed when a legacy
+// ownership probe itself throws. Previously `try { legacyWindowsTasks(...) }
+// catch {}` swallowed the probe error, so the unprobeable legacy task was never
+// delete-attempted, its kind never entered `unconfirmed`, and the wrapper it
+// still references was deleted with no warning. Now a failed probe is recorded
+// per label/kind and merged into the same `unconfirmed` guard, keeping exactly
+// the affected kind's wrapper while unaffected kinds uninstall normally.
+// Platform-injected (win32 + schtasksExec); hashes use path.win32 so the suite
+// is identical on POSIX hosts (cage Linux rerun). No real task is touched.
+// ---------------------------------------------------------------------------
+
+const LEGACY_NAMES = ["\\AgentEvolver\\Sync", "\\AgentEvolver\\EvolveDaily", "\\AgentEvolver\\EvolveWeekly"];
+
+function legacyHomeFixture(t: TestContext) {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "evolver-f3-legacy-"));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const evolverHome = path.join(homeDir, "Custom Home");
+  const paths = resolvePaths({ homeDir, evolverHome });
+  const config = createDefaultConfig(paths, { detectRunner: false });
+  const cliEntryPath = path.join(homeDir, "core", "cli.js");
+  return { homeDir, evolverHome, paths, config, cliEntryPath };
+}
+
+function seedOwnedLegacyTasks(tasks: Map<string, string>, paths: EvolverPaths) {
+  for (const [i, kind] of KINDS.entries()) {
+    tasks.set(LEGACY_NAMES[i]!, taskXml(wscriptPath(), '//B //E:JScript "' + wrapperPath(paths, kind) + '"'));
+  }
+}
+
+test("F3: a failed legacy ownership probe keeps that kind's wrapper fail-closed while other kinds uninstall normally", (t) => {
+  const { paths, config, cliEntryPath } = legacyHomeFixture(t);
+  const { tasks, exec } = schtasksFixture();
+  installScheduler(config, paths, { platform: "win32", cliEntryPath, schtasksExec: exec, wshEnabledRead: WSH_AVAILABLE });
+  seedOwnedLegacyTasks(tasks, paths);
+  const scopedNames = customHomeNames(paths.evolverHome);
+  // The legacy Sync XML export returns non-task content, so snapshotWindowsTask
+  // throws "Invalid XML snapshot" and its ownership is unconfirmable. Daily and
+  // Weekly legacy probes succeed; every scoped task deletes normally.
+  const failingDiscovery = (args: string[]): string => {
+    if (args[0] === "/Query" && args.includes("/XML") && args[args.indexOf("/TN") + 1] === LEGACY_NAMES[0]) {
+      return "Invalid XML snapshot";
+    }
+    return exec(args);
+  };
+  const removed = uninstallScheduler(paths, { platform: "win32", schtasksExec: failingDiscovery });
+  // The unconfirmable legacy Sync task is left untouched (never delete-attempted).
+  assert.ok(tasks.has(LEGACY_NAMES[0]!), "the unprobeable legacy task must stay registered");
+  assert.ok(!removed.removedTasks.includes(LEGACY_NAMES[0]!));
+  // Its kind's wrapper is kept so the surviving legacy task keeps working.
+  assert.ok(fs.existsSync(wrapperPath(paths, "sync")), "sync wrapper must be kept when legacy discovery failed");
+  // Unaffected kinds uninstall normally: scoped + legacy daily/weekly removed.
+  assert.ok(!fs.existsSync(wrapperPath(paths, "daily")), "daily wrapper must still be removed");
+  assert.ok(!fs.existsSync(wrapperPath(paths, "weekly")), "weekly wrapper must still be removed");
+  for (const name of [...scopedNames, LEGACY_NAMES[1]!, LEGACY_NAMES[2]!]) {
+    assert.ok(removed.removedTasks.includes(name), "expected removal of " + name);
+    assert.ok(!tasks.has(name), "task must be gone: " + name);
+  }
+  // The warning names the affected legacy task and the discovery failure reason.
+  assert.ok(removed.warnings && removed.warnings.length >= 1, "the retained wrapper must be reported");
+  const joined = removed.warnings!.join("\n");
+  assert.match(joined, /\\AgentEvolver\\Sync/);
+  assert.match(joined, /legacy discovery failed/);
+  assert.match(joined, /Invalid XML snapshot/);
+  assert.match(joined, /wrapper/i);
+});
+
+test("F3: legacy discovery succeeds but /Delete fails with the task confirmed present keeps the wrapper (existing GREEN guard)", (t) => {
+  const { paths, config, cliEntryPath } = legacyHomeFixture(t);
+  const { tasks, exec } = schtasksFixture();
+  installScheduler(config, paths, { platform: "win32", cliEntryPath, schtasksExec: exec, wshEnabledRead: WSH_AVAILABLE });
+  // Only the legacy Sync task is owned; daily/weekly legacy are absent.
+  tasks.set(LEGACY_NAMES[0]!, taskXml(wscriptPath(), '//B //E:JScript "' + wrapperPath(paths, "sync") + '"'));
+  const failingDelete = (args: string[]): string => {
+    if (args[0] === "/Delete" && args[args.indexOf("/TN") + 1] === LEGACY_NAMES[0]) throw new Error("schtasks: access is denied");
+    return exec(args);
+  };
+  const removed = uninstallScheduler(paths, { platform: "win32", schtasksExec: failingDelete });
+  assert.ok(tasks.has(LEGACY_NAMES[0]!), "the surviving legacy task must stay registered");
+  assert.ok(!removed.removedTasks.includes(LEGACY_NAMES[0]!));
+  assert.ok(fs.existsSync(wrapperPath(paths, "sync")), "wrapper of the surviving legacy task must be kept");
+  assert.ok(!fs.existsSync(wrapperPath(paths, "daily")));
+  assert.ok(!fs.existsSync(wrapperPath(paths, "weekly")));
+  assert.ok(removed.warnings && removed.warnings.length >= 1);
+  assert.match(removed.warnings!.join("\n"), /\\AgentEvolver\\Sync[\s\S]*access is denied/);
+  assert.match(removed.warnings!.join("\n"), /wrapper/i);
+});
+
+test("F3: when every scoped and legacy task is confirmed removed, all wrappers are cleaned and warnings stay empty", (t) => {
+  const { paths, config, cliEntryPath } = legacyHomeFixture(t);
+  const { tasks, exec } = schtasksFixture();
+  installScheduler(config, paths, { platform: "win32", cliEntryPath, schtasksExec: exec, wshEnabledRead: WSH_AVAILABLE });
+  seedOwnedLegacyTasks(tasks, paths);
+  const scopedNames = customHomeNames(paths.evolverHome);
+  const removed = uninstallScheduler(paths, { platform: "win32", schtasksExec: exec });
+  for (const name of [...scopedNames, ...LEGACY_NAMES]) {
+    assert.ok(removed.removedTasks.includes(name), "expected removal of " + name);
+    assert.ok(!tasks.has(name), "task must be gone: " + name);
+  }
+  for (const kind of KINDS) assert.ok(!fs.existsSync(wrapperPath(paths, kind)), "wrapper must be cleaned: " + kind);
+  assert.ok(!removed.warnings || removed.warnings.length === 0, "no warning when everything is confirmed gone");
+});
