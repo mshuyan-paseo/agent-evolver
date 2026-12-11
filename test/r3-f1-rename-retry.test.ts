@@ -32,6 +32,7 @@ function requireHelper(): (src: string, dest: string, opts?: {
   platform?: NodeJS.Platform;
   renameFn?: (src: string, dest: string) => void;
   sleepFn?: (ms: number) => void;
+  jitterFn?: () => number;
 }) => void {
   assert.equal(typeof fsUtils.renameSyncWithRetry, "function", "renameSyncWithRetry must be exported");
   return fsUtils.renameSyncWithRetry as never;
@@ -45,9 +46,10 @@ test("renameSyncWithRetry retries transient Windows EPERM twice then succeeds wi
     platform: "win32",
     renameFn: (src, dest) => { calls.push([src, dest]); if (calls.length <= 2) throw errno("EPERM"); },
     sleepFn: (ms) => sleeps.push(ms),
+    jitterFn: () => 0,
   });
   assert.deepEqual(calls, [["a", "b"], ["a", "b"], ["a", "b"]]);
-  assert.deepEqual(sleeps, [20, 40]);
+  assert.deepEqual(sleeps, [150, 250]);
 });
 
 test("renameSyncWithRetry retries EACCES and EBUSY on Windows but never other codes", () => {
@@ -59,9 +61,10 @@ test("renameSyncWithRetry retries EACCES and EBUSY on Windows but never other co
       platform: "win32",
       renameFn: () => { if (++calls === 1) throw errno(code); },
       sleepFn: (ms) => sleeps.push(ms),
+      jitterFn: () => 0,
     });
     assert.equal(calls, 2);
-    assert.deepEqual(sleeps, [20]);
+    assert.deepEqual(sleeps, [150]);
   }
   for (const code of ["ENOENT", "ENOTDIR", "EEXIST", "EXDEV"]) {
     let calls = 0;
@@ -70,6 +73,7 @@ test("renameSyncWithRetry retries EACCES and EBUSY on Windows but never other co
       platform: "win32",
       renameFn: () => { calls++; throw errno(code); },
       sleepFn: (ms) => sleeps.push(ms),
+      jitterFn: () => 0,
     }), (error) => (error as NodeJS.ErrnoException).code === code);
     assert.equal(calls, 1, code + " must not be retried");
     assert.deepEqual(sleeps, []);
@@ -84,9 +88,25 @@ test("renameSyncWithRetry exhausts five retries then rethrows the last error", (
     platform: "win32",
     renameFn: () => { calls++; throw errno("EPERM"); },
     sleepFn: (ms) => sleeps.push(ms),
+    jitterFn: () => 0,
   }), (error) => (error as NodeJS.ErrnoException).code === "EPERM");
   assert.equal(calls, 6);
-  assert.deepEqual(sleeps, [20, 40, 80, 120, 160]);
+  assert.deepEqual(sleeps, [150, 250, 350, 350, 400]);
+});
+
+test("P8 item 4: backoff adds jitter and the total budget stays within ~1.5-2s", () => {
+  const rename = requireHelper();
+  const sleeps: number[] = [];
+  assert.throws(() => rename("a", "b", {
+    platform: "win32",
+    renameFn: () => { throw errno("EPERM"); },
+    sleepFn: (ms) => sleeps.push(ms),
+    jitterFn: () => 0.5,
+  }), (error) => (error as NodeJS.ErrnoException).code === "EPERM");
+  // base [150,250,350,350,400] + floor(0.5*100)=50 each
+  assert.deepEqual(sleeps, [200, 300, 400, 400, 450]);
+  const total = sleeps.reduce((a, b) => a + b, 0);
+  assert.ok(total >= 1500 && total <= 2000, "total backoff budget ~1.5-2s, got " + total);
 });
 
 test("renameSyncWithRetry never retries on non-Windows platforms", () => {

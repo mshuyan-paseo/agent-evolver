@@ -6,7 +6,8 @@ import { resolvePaths, type EvolverPaths } from "../paths.js";
 import { isManagedAntigravityHooksOnly } from "../sync/hooks.js";
 import type { EvolverConfig, ReviewerFeedback, RunnerSpec } from "../types.js";
 import { execCliSync } from "../utils/proc.js";
-import { isQuotaExhaustedText, isQuotaRunnerError, markQuotaRunnerError, runnerProcessError } from "./runner-diagnostics.js";
+import { resolveAgyAccount, resolveAgyCommand } from "../utils/agy-resolve.js";
+import { getRunnerFailureClassification, isQuotaExhaustedText, isQuotaRunnerError, markQuotaRunnerError, RUNNER_FAILURE_GUIDANCE, runnerProcessError, setRunnerFailureAccount } from "./runner-diagnostics.js";
 import { DEFAULT_QUOTA_RETRY_DELAY_MS, pokeAntigravityAccounts } from "./quota-retry.js";
 import { acceptLintRepair, buildLintRepairPrompt, buildReviewerRepairPrompt, LintRepairPromptError, parseEvolutionProposal, parseLintRepairPatch, parseReviewerFeedback, selectLintRepairTargets, type LintRepairContext, type ReviewerRepairContext } from "./prompts.js";
 
@@ -218,12 +219,17 @@ export async function invokeRunner(
   const cli = buildRunnerCliInvocation(spec, prompt, root, opts?.ignoreCodexUserConfig, opts?.ruleDecision);
   if (cli) {
     let cwd: string | undefined;
+    const startedAt = new Date();
     try {
       fs.mkdirSync(root, { recursive: true, mode: 0o700 });
       cwd = fs.mkdtempSync(path.join(root, "run-"));
       const invocation = buildRunnerCliInvocation(spec, prompt, cwd, opts?.ignoreCodexUserConfig, opts?.ruleDecision)!;
+      // P8 item 5: antigravity uses the resolved absolute agy path (PATH-independent).
+      const command = spec.adapter === "antigravity-cli"
+        ? resolveAgyCommand(opts?.paths ?? resolvePaths())
+        : invocation.command;
       const runnerEnv = runnerProcessEnv(opts ?? {});
-      return (opts?.execCli ?? execCliSync)(invocation.command, invocation.args, {
+      return (opts?.execCli ?? execCliSync)(command, invocation.args, {
         cwd,
         ...(runnerEnv ? { env: runnerEnv } : {}),
         stdio: ["pipe", "pipe", "pipe"],
@@ -232,7 +238,13 @@ export async function invokeRunner(
         windowsPrompt: invocation.windowsPrompt,
       });
     } catch (error) {
-      throw runnerProcessError(spec.adapter, error, prompt);
+      const wrapped = runnerProcessError(spec.adapter, error, prompt);
+      // P8 item 2: attribute the account for an antigravity eligibility failure.
+      const classification = getRunnerFailureClassification(wrapped);
+      if (classification?.category === "eligibility" && spec.adapter === "antigravity-cli") {
+        setRunnerFailureAccount(wrapped, resolveAgyAccount(opts?.paths ?? resolvePaths(), startedAt, classification.stderrTail));
+      }
+      throw wrapped;
     } finally {
       if (cwd) {
         try { fs.rmSync(cwd, { recursive: true, force: true }); }
@@ -381,6 +393,16 @@ export async function runWithOptionalFallback<T = unknown>(
   }
 
   if (!runnerConfig.fallback) {
+    if (primaryErr instanceof Error) {
+      failedFallbackAttempts.set(primaryErr, false);
+      if (parseFailures.has(primaryErr)) invalidRunnerOutput.add(primaryErr);
+    }
+    throw primaryErr;
+  }
+  // P8 item 3: fall back only for non-transient failures. Transient ones
+  // (network/timeout) auto-retry next run rather than switching runners.
+  const primaryClassification = getRunnerFailureClassification(primaryErr);
+  if (primaryClassification && RUNNER_FAILURE_GUIDANCE[primaryClassification.category].transient) {
     if (primaryErr instanceof Error) {
       failedFallbackAttempts.set(primaryErr, false);
       if (parseFailures.has(primaryErr)) invalidRunnerOutput.add(primaryErr);

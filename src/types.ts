@@ -51,6 +51,8 @@ export interface RuntimeMetadata {
   schemaVersion: 1;
   cliEntryPath: string;
   nodeExecPath: string;
+  /** P8 item 5: resolved absolute agy path (or wrapper script on Linux); null when not found. */
+  agyExecPath?: string | null;
   platform: NodeJS.Platform;
   packageVersion: string;
   updatedAt: string;

@@ -5,6 +5,7 @@ import { writeRuntimeMetadata, type EvolverPaths } from "../paths.js";
 import type { EvolverConfig, RunLogEntry, RunLogStatus, RunTrigger, RuntimeMetadata } from "../types.js";
 import { appendStoredRunLog, nonEmptyLines, readLogText, RUN_LOG_COMMANDS, RUN_TRIGGERS } from "./run-log-storage.js";
 import { resolveStandaloneNode } from "./standalone-node.mjs";
+import { resolveAgyExecutable } from "./agy-resolve.js";
 
 const STATUSES = ["ok", "warn", "error", "skipped"] as const satisfies readonly RunLogStatus[];
 
@@ -23,6 +24,7 @@ export function recordRuntimeMetadata(
     schemaVersion: 1,
     cliEntryPath: path.resolve(opts.cliEntryPath),
     nodeExecPath: resolveStandaloneNode(paths.evolverHome),
+    agyExecPath: resolveAgyExecutable(paths),
     platform: process.platform,
     packageVersion: opts.packageVersion,
     updatedAt: new Date().toISOString(),

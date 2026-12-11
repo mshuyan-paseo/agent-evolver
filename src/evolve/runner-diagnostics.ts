@@ -89,5 +89,83 @@ export function runnerProcessError(runner: RunnerAdapterName, error: unknown, pr
   if (isQuotaExhaustedText(rawStderr) || isQuotaExhaustedText(rawStdout)) {
     markQuotaRunnerError(wrapped);
   }
+  // P8 item 1: centralized classification attached to the wrapped error so CLI,
+  // report, journal and notifications all derive guidance from one source.
+  const category = classifyRunnerFailure(failure);
+  runnerFailureClassifications.set(wrapped, { category, stderrTail: failure.stderrTail });
   return wrapped;
+}
+
+// ---------------------------------------------------------------------------
+// P8 item 1: centralized runner-failure classification (single source of truth)
+// ---------------------------------------------------------------------------
+
+export type RunnerFailureCategory =
+  | "command_not_found" | "permission" | "eligibility" | "auth"
+  | "quota" | "network" | "timeout" | "unknown";
+
+export interface RunnerFailureGuidance {
+  /** Whether waiting and retrying the same runner can succeed. */
+  retryUseful: boolean;
+  /** Transient failures auto-retry next run; non-transient need user action. */
+  transient: boolean;
+  /** Whether switching to runner.fallback is a sensible remedy. */
+  fallbackSuitable: boolean;
+  /** Concrete Chinese user action (eligibility account is filled by the report). */
+  userAction: string;
+}
+
+const ELIGIBILITY_RE = /Eligibility check failed|Account ineligible/i;
+
+/** Pure classification from structured failure fields + stderr features. */
+export function classifyRunnerFailure(failure: Pick<RunnerFailure, "code" | "exitCode" | "signal" | "stderrTail">): RunnerFailureCategory {
+  const stderr = failure.stderrTail ?? "";
+  const code = failure.code ?? "";
+  if (code === "ENOENT" || /not found|not recognized|No such file or directory|command not found/i.test(stderr)) return "command_not_found";
+  if (code === "EPERM" || code === "EACCES") return "permission";
+  if (ELIGIBILITY_RE.test(stderr)) return "eligibility";
+  if (isQuotaExhaustedText(stderr) || /\b429\b|rate.?limit|too many requests/i.test(stderr)) return "quota";
+  if (/not logged in|login expired|login required|re-?authenticate|sign in again|authentication failed|unauthorized|未登录|登录.{0,6}(?:失效|过期| required)/i.test(stderr)) return "auth";
+  if (code === "ETIMEDOUT" || failure.signal === "SIGTERM" || failure.signal === "SIGKILL" || /timed out|timeout|ETIMEDOUT/i.test(stderr)) return "timeout";
+  if (/ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EPIPE|network|connection (?:reset|refused|closed)|socket hang up|\b50[0-9]\b/i.test(stderr)) return "network";
+  return "unknown";
+}
+
+export const RUNNER_FAILURE_GUIDANCE: Record<RunnerFailureCategory, RunnerFailureGuidance> = {
+  command_not_found: { retryUseful: false, transient: false, fallbackSuitable: true,
+    userAction: "找不到执行器命令。请安装该执行器，或在 doctor/安装时解析其绝对路径（记入 runtime.json 的 agyExecPath）；也可配置备用执行器 runner.fallback。" },
+  permission: { retryUseful: false, transient: false, fallbackSuitable: true,
+    userAction: "权限不足（EPERM/EACCES）。请检查相关文件/目录权限，或排除杀毒软件/索引服务占用；也可配置备用执行器 runner.fallback。" },
+  eligibility: { retryUseful: false, transient: false, fallbackSuitable: true,
+    userAction: "agy 命令行打印模式的资格检查未通过（账号 {account}）。同一账号在 Paseo 会话中可能仍可正常使用。处理办法：在 Antigravity 账号插件中把本机 agy 换到其他账号后补跑；或配置备用执行器 runner.fallback。" },
+  auth: { retryUseful: false, transient: false, fallbackSuitable: true,
+    userAction: "执行器需要登录或登录已失效。请重新登录后补跑；也可配置备用执行器 runner.fallback。" },
+  quota: { retryUseful: true, transient: false, fallbackSuitable: true,
+    userAction: "额度用尽或被限流。请等待额度重置后补跑；也可配置备用执行器 runner.fallback。" },
+  network: { retryUseful: true, transient: true, fallbackSuitable: false,
+    userAction: "网络或瞬时错误，下次运行会自动重试。" },
+  timeout: { retryUseful: true, transient: true, fallbackSuitable: false,
+    userAction: "执行超时，下次运行会自动重试。" },
+  unknown: { retryUseful: false, transient: false, fallbackSuitable: true,
+    userAction: "请展开技术细节排查原因；也可配置备用执行器 runner.fallback。" },
+};
+
+export interface RunnerFailureClassification { category: RunnerFailureCategory; stderrTail: string; account?: string; }
+const runnerFailureClassifications = new WeakMap<Error, RunnerFailureClassification>();
+
+export function getRunnerFailureClassification(error: unknown): RunnerFailureClassification | undefined {
+  return error instanceof Error ? runnerFailureClassifications.get(error) : undefined;
+}
+
+/** Attach the resolved account (P8 item 2) to an already-classified failure error. */
+export function setRunnerFailureAccount(error: unknown, account: string): void {
+  if (!(error instanceof Error)) return;
+  const existing = runnerFailureClassifications.get(error);
+  if (existing) runnerFailureClassifications.set(error, { ...existing, account });
+}
+
+/** True when the failure is transient (network/timeout) and may auto-retry. */
+export function isTransientRunnerFailure(error: unknown): boolean {
+  const c = getRunnerFailureClassification(error);
+  return c ? RUNNER_FAILURE_GUIDANCE[c.category].transient : false;
 }

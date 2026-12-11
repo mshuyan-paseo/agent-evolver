@@ -292,10 +292,14 @@ function json<T>(result: ReturnType<typeof runCli>): T {
 
 function checkRuntime(paths: ReturnType<typeof resolvePaths>) {
   const metadata = JSON.parse(fs.readFileSync(paths.runtimeFile, "utf8")) as RuntimeMetadata;
-  assert.deepEqual({ ...metadata, updatedAt: null }, {
+  // P8 item 5 adds agyExecPath (resolved absolute agy path or null); assert the
+  // original fields unchanged and validate the new field's type separately.
+  const { agyExecPath, ...rest } = metadata;
+  assert.deepEqual({ ...rest, updatedAt: null }, {
     schemaVersion: 1, cliEntryPath: CLI, nodeExecPath: process.execPath,
     platform: process.platform, packageVersion: PKG_VERSION, updatedAt: null,
   });
+  assert.ok(agyExecPath === null || typeof agyExecPath === "string", "agyExecPath must be string|null");
   assert.ok(Number.isFinite(Date.parse(metadata.updatedAt)));
 }
 

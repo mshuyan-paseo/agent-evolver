@@ -1,7 +1,7 @@
 import type { EvolveResult, ScopedEvolveResult, ScopedEvolveUnit } from "./evolver.js";
 import type { ProjectEvolveResult } from "./project-evolver.js";
 import type { ReportContent, ReportMetadata, ReportOutcome } from "./reports.js";
-import { isQuotaRunnerError } from "./runner-diagnostics.js";
+import { isQuotaRunnerError, getRunnerFailureClassification, RUNNER_FAILURE_GUIDANCE, type RunnerFailureCategory } from "./runner-diagnostics.js";
 import { fallbackAttemptedOnFailure } from "./runners.js";
 
 type Result = EvolveResult | ProjectEvolveResult;
@@ -18,7 +18,7 @@ export interface ReportRun {
   units?: ScopedEvolveUnit[];
   scopedStatus?: ScopedEvolveResult["status"];
   push?: EvolveResult["push"];
-  failure?: { reason: string; autoHandling: string; optionalHint?: string; technicalDetail?: string };
+  failure?: { reason: string; autoHandling: string; optionalHint?: string; technicalDetail?: string; needsAction?: string };
 }
 
 const labels: Record<ReportOutcome, { icon: string; title: string }> = {
@@ -134,12 +134,51 @@ function failureTechnicalDetail(error: unknown): string | undefined {
   return visit(error, 0);
 }
 
+const CATEGORY_REASON: Record<RunnerFailureCategory, string> = {
+  command_not_found: "找不到执行器命令",
+  permission: "执行器权限不足",
+  eligibility: "agy 打印模式资格检查未通过",
+  auth: "执行器需要登录",
+  quota: "执行器额度用尽或限流",
+  network: "执行器网络瞬时错误",
+  timeout: "执行器超时",
+  unknown: "执行器未能完成进化",
+};
+
+/** Find the centralized classification, traversing wrapper cause/errors chains. */
+function findRunnerClassification(error: unknown): ReturnType<typeof getRunnerFailureClassification> {
+  const seen = new Set<object>();
+  const visit = (node: unknown, depth: number): ReturnType<typeof getRunnerFailureClassification> => {
+    if (node === null || typeof node !== "object" || depth >= 4 || seen.has(node)) return undefined;
+    seen.add(node);
+    const direct = getRunnerFailureClassification(node);
+    if (direct) return direct;
+    const fromCause = visit((node as { cause?: unknown }).cause, depth + 1);
+    if (fromCause) return fromCause;
+    const errors = (node as { errors?: unknown }).errors;
+    if (Array.isArray(errors)) for (const inner of errors) { const found = visit(inner, depth + 1); if (found) return found; }
+    return undefined;
+  };
+  return visit(error, 0);
+}
+
 export function describeEvolutionFailure(error: unknown): NonNullable<ReportRun["failure"]> {
   const message = error instanceof Error ? error.message : String(error);
   const attempted = fallbackAttemptedOnFailure(error);
   const technicalDetail = failureTechnicalDetail(error);
-  const withDetail = (failure: { reason: string; autoHandling: string; optionalHint?: string }) =>
+  const withDetail = (failure: { reason: string; autoHandling: string; optionalHint?: string; needsAction?: string }) =>
     technicalDetail ? { ...failure, technicalDetail } : failure;
+  // P8 items 1-2: centralized classification drives reason, handling and the
+  // concrete user action. Non-transient failures never promise auto-retry.
+  const classification = findRunnerClassification(error);
+  if (classification) {
+    const guidance = RUNNER_FAILURE_GUIDANCE[classification.category];
+    const account = classification.account ?? "当前账号";
+    const needsAction = guidance.userAction.replaceAll("{account}", account);
+    const fallbackNote = attempted === true ? "本次已尝试备用执行器。" : attempted === false ? "本次未配置备用执行器。" : "";
+    const autoHandling = (guidance.transient ? "现有规则照常生效；下次运行会自动重试。" : "现有规则照常生效。") + fallbackNote;
+    return withDetail({ reason: CATEGORY_REASON[classification.category], autoHandling, needsAction });
+  }
   // Do not copy raw process arguments, paths, or model output into a user-facing report.
   if (/automatic rollback failed/i.test(message)) return withDetail({
     reason: "发布后的自动恢复未完成", autoHandling: "本机规则与部署状态尚未确认；下次同步会重新检查。",
@@ -213,7 +252,7 @@ export function renderEvolutionReport(run: ReportRun): ReportContent {
     : results.length <= 1 ? run.version : null;
   const headline = failure ? (run.scopedStatus === "partial_failure" ? "进化部分失败" : labels.failed.title) + "：" + line(failure.reason)
     : labels[outcome].title + ((outcome === "published" || outcome === "rolled_back") && version ? " " + line(version) : "");
-  const needsAction = pending ? "有 " + pending + " 个版本等你审批。" : null;
+  const needsAction = failure?.needsAction ?? (pending ? "有 " + pending + " 个版本等你审批。" : null);
   const push = run.global?.push ?? run.push;
   const pushFailed = push && !push.pushed && push.reason !== "no-remote" &&
     (push.warnings.length > 0 || push.status === "failed" || push.status === "diverged-unrelated");

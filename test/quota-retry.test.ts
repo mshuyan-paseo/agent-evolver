@@ -160,7 +160,9 @@ test("runWithOptionalFallback pokes, waits, retries once on quota exhaustion, an
   assert.equal(waitCount, 1);
   assert.deepEqual(sequence, ["agy", "agy", "codex"]);
 
-  // Case 3: Non-quota failure does NOT wait or retry primary -> goes straight to fallback.
+  // Case 3: Non-quota NON-transient failure does NOT wait or retry primary ->
+  // goes straight to fallback. (P8 item 3: a transient 5xx/overload would instead
+  // auto-retry without switching runners, so use a non-transient eligibility error.)
   const nonQuotaSeq: string[] = [];
   let nonQuotaWaits = 0;
   const straightFallback = await runWithOptionalFallback(
@@ -176,7 +178,7 @@ test("runWithOptionalFallback pokes, waits, retries once on quota exhaustion, an
       execCli: (cmd) => {
         nonQuotaSeq.push(cmd);
         if (cmd === "agy") {
-          throw Object.assign(new Error("exit 1"), { status: 1, stderr: "503 overloaded_error" });
+          throw Object.assign(new Error("exit 1"), { status: 1, stderr: "Eligibility check failed: not available in your location" });
         }
         return "fallback-direct";
       },

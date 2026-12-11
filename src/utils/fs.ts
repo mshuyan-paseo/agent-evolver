@@ -9,16 +9,22 @@ export interface RenameSyncRetryOptions {
   platform?: NodeJS.Platform;
   renameFn?: (src: string, dest: string) => void;
   sleepFn?: (ms: number) => void;
+  /** Returns a value in [0,1); injectable for deterministic tests. Default Math.random. */
+  jitterFn?: () => number;
 }
 
-const RENAME_RETRY_BACKOFF_MS = [20, 40, 80, 120, 160];
+// P8 item 4: total backoff budget ~1.5–2s. Base delays sum to 1500ms; each adds
+// random jitter in [0,100)ms so the worst case stays under ~2s. Antivirus/indexer
+// holds on Windows can outlast the old ~420ms budget.
+const RENAME_RETRY_BACKOFF_MS = [150, 250, 350, 350, 400];
+const RENAME_RETRY_JITTER_MS = 100;
 const TRANSIENT_RENAME_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
 
 /**
  * Windows can briefly hold a rename target (antivirus, indexer, a concurrent
  * reader), surfacing as EPERM/EACCES/EBUSY. Retry only those transient lock
- * codes on Windows with a short synchronous backoff; every other error and
- * every non-Windows platform rethrows immediately without waiting.
+ * codes on Windows with a short synchronous backoff plus jitter; every other
+ * error and every non-Windows platform rethrows immediately without waiting.
  */
 export function renameSyncWithRetry(src: string, dest: string, opts?: RenameSyncRetryOptions): void {
   const windows = isWindows(opts?.platform ?? process.platform);
@@ -26,6 +32,7 @@ export function renameSyncWithRetry(src: string, dest: string, opts?: RenameSync
   const sleep = opts?.sleepFn ?? ((ms: number) => {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   });
+  const jitter = opts?.jitterFn ?? Math.random;
   for (let attempt = 0; ; attempt++) {
     try {
       rename(src, dest);
@@ -33,7 +40,7 @@ export function renameSyncWithRetry(src: string, dest: string, opts?: RenameSync
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (!windows || attempt >= RENAME_RETRY_BACKOFF_MS.length || !TRANSIENT_RENAME_CODES.has(code ?? "")) throw error;
-      sleep(RENAME_RETRY_BACKOFF_MS[attempt]!);
+      sleep(RENAME_RETRY_BACKOFF_MS[attempt]! + Math.floor(jitter() * RENAME_RETRY_JITTER_MS));
     }
   }
 }

@@ -67,9 +67,12 @@ test("a recovered child failure keeps null exit and a structured spawn code", as
   const context = createCliContext("evolve", { positional: ["evolve"], flags: { "evolver-home": root } },
     path.resolve(import.meta.dirname, "../dist/cli.js"));
   await context.logRun("evolve", {}, async () => {
+    // P8 item 3: fallback fires only for NON-transient failures. ENOENT
+    // (command_not_found) is non-transient, so the mock fallback recovers; a
+    // transient timeout would instead auto-retry without switching runners.
     const result = await runWithOptionalFallback({ primary: spec, fallback: { ...spec, adapter: "mock" } }, "fixture", {
       paths: context.paths, mockHandler: () => "fallback",
-      execCli() { throw Object.assign(new Error("untrusted command"), { code: "ETIMEDOUT", signal: "SIGTERM", status: null }); },
+      execCli() { throw Object.assign(new Error("untrusted command"), { code: "ENOENT", status: null }); },
     });
     assert.equal(result.usedFallback, true);
     assert.equal(result.output, "fallback");
@@ -77,7 +80,7 @@ test("a recovered child failure keeps null exit and a structured spawn code", as
   const entry = readRunLogs(context.paths).entries[0];
   assert.equal(entry?.status, "ok");
   assert.deepEqual(entry?.runnerFailure, {
-    runner: "codex-cli", code: "ETIMEDOUT", signal: "SIGTERM", exitCode: null, stderrTail: "",
+    runner: "codex-cli", code: "ENOENT", exitCode: null, stderrTail: "",
   });
   const cwd = path.join(root, "isolated");
   const inv = buildRunnerCliInvocation(spec, "fixture", cwd, true);

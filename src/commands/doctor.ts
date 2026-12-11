@@ -11,6 +11,7 @@ import { lintProjectPack } from "../pack/project-pack.js";
 import { checkPackPushReadiness, DEFAULT_PUSH_PROBE_TIMEOUT_MS } from "../pack/push-check.js";
 import type { EvolverPaths } from "../paths.js";
 import { expandTilde, resolveProjectRepoPaths } from "../paths.js";
+import { resolveAgyExecutable } from "../utils/agy-resolve.js";
 import { checkSchedulerHealth, refreshSchedulerOnDrift, type SchedulerHealthOptions } from "../sync/scheduler.js";
 import { readAppliedRuleChange } from "../sync/rule-publication.js";
 import type { EvolverConfig, SyncState } from "../types.js";
@@ -404,6 +405,27 @@ export async function runDoctor(
       )
     );
   }
+
+  // P8 item 5: report the resolved absolute agy path (PATH-independent runtime).
+  if (config.runner.primary.adapter === "antigravity-cli") {
+    const agyPath = resolveAgyExecutable(paths);
+    checks.push({
+      name: "agy-path",
+      status: agyPath ? "ok" : "warn",
+      detail: agyPath
+        ? `agy absolute path resolved: ${agyPath} (recorded in runtime.json agyExecPath; used at runtime regardless of PATH)`
+        : "agy not found on PATH or well-known install locations; install agy or configure runner.fallback",
+    });
+  }
+
+  // P8 item 3: hint when no fallback runner is configured (never auto-write it).
+  checks.push({
+    name: "runner-fallback",
+    status: config.runner.fallback ? "ok" : "info",
+    detail: config.runner.fallback
+      ? `Fallback runner configured: ${config.runner.fallback.adapter}/${config.runner.fallback.model} (used when the primary fails non-transiently)`
+      : "未配置备用执行器。主执行器非瞬时失败（资格/登录/找不到命令/权限等）时不会自动改用其他执行器；如需自动重跑，请配置 runner.fallback（例如 setup --set-fallback）。",
+  });
 
   // 8. Optional Paseo enhancement probe (never blocks standalone operation)
   if (config.paseo.enabled !== "off") {
