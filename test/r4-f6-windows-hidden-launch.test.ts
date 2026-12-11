@@ -280,7 +280,9 @@ test("legacy-named tasks are recognized through a wrapper located inside this cu
   const cliEntryPath = path.join(homeDir, "core", "cli.js");
   const { tasks, exec } = schtasksFixture();
   const installed = installScheduler(config, paths, { platform: "win32", cliEntryPath, schtasksExec: exec });
-  const suffix = "\\AgentEvolver-" + createHash("sha256").update(evolverHome.toLowerCase()).digest("hex").slice(0, 12);
+  // Match the product's normalizeWindowsPath (path.win32.resolve + lowercase)
+  // so the hash is identical on POSIX hosts too (cage Linux rerun).
+  const suffix = "\\AgentEvolver-" + createHash("sha256").update(path.win32.resolve(evolverHome).toLowerCase()).digest("hex").slice(0, 12);
   assert.ok(installed.tasks!.every((name) => name.startsWith(suffix + "\\")));
   // A legacy-named task whose wrapper lives under this home belongs to this home.
   tasks.set("\\AgentEvolver\\Sync", taskXml(wscriptPath(), '//B //E:JScript "' + wrapperPath(paths, "sync") + '"'));

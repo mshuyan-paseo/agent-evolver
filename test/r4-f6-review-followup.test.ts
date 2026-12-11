@@ -120,7 +120,9 @@ function assertDirectInstall(
 }
 
 function customHomeNames(evolverHome: string): string[] {
-  const suffix = "\\AgentEvolver-" + createHash("sha256").update(evolverHome.toLowerCase()).digest("hex").slice(0, 12);
+  // Match the product's normalizeWindowsPath (path.win32.resolve + lowercase)
+  // so the hash is identical on POSIX hosts too (cage Linux rerun).
+  const suffix = "\\AgentEvolver-" + createHash("sha256").update(path.win32.resolve(evolverHome).toLowerCase()).digest("hex").slice(0, 12);
   return ["Sync", "EvolveDaily", "EvolveWeekly"].map((label) => suffix + "\\" + label);
 }
 
