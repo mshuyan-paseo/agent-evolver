@@ -1,6 +1,7 @@
 import type { EvolveResult, ScopedEvolveResult, ScopedEvolveUnit } from "./evolver.js";
 import type { ProjectEvolveResult } from "./project-evolver.js";
 import type { ReportContent, ReportMetadata, ReportOutcome } from "./reports.js";
+import { isQuotaRunnerError } from "./runner-diagnostics.js";
 import { fallbackAttemptedOnFailure } from "./runners.js";
 
 type Result = EvolveResult | ProjectEvolveResult;
@@ -17,7 +18,7 @@ export interface ReportRun {
   units?: ScopedEvolveUnit[];
   scopedStatus?: ScopedEvolveResult["status"];
   push?: EvolveResult["push"];
-  failure?: { reason: string; autoHandling: string; optionalHint?: string };
+  failure?: { reason: string; autoHandling: string; optionalHint?: string; technicalDetail?: string };
 }
 
 const labels: Record<ReportOutcome, { icon: string; title: string }> = {
@@ -67,33 +68,70 @@ function failureFromResult(result: Result): NonNullable<ReportRun["failure"]> {
     : { reason: "独立复核未通过", autoHandling: rejectionHandling };
 }
 
+// Fixed-format diagnostics produced by our own code (describeRunnerFailure).
+// The adapter whitelist and reason grammar keep arbitrary text out of reports.
+const RUNNER_FAILURE_DETAIL =
+  /^(claude-cli|antigravity-cli|opencode-cli|dsh-cli|codex-cli|openai-compatible|mock) failed(?: \((exit -?\d{1,10}|E[A-Z0-9]{1,12}|SIG[A-Z0-9]{1,12})\))?$/;
+const ERRNO_CODE_DETAIL = /^E[A-Z0-9]{2,12}$/;
+// Single-word fs syscalls only: child_process syscalls embed the command name
+// ("spawn agy") and must never be echoed.
+const SAFE_SYSCALL_DETAIL = /^[a-z][a-z0-9_]{0,23}$/i;
+
+/**
+ * Redacted error summary for the technical-details block. Only structured
+ * error fields and our own fixed diagnostic formats are surfaced; raw messages
+ * can carry paths, argv, prompts, model output, emails or keys and are never
+ * copied. Returns undefined when nothing provably safe can be extracted.
+ */
+function failureTechnicalDetail(error: unknown): string | undefined {
+  if (error instanceof Error) {
+    const runner = RUNNER_FAILURE_DETAIL.exec(error.message);
+    if (runner) return runner[0];
+  }
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (typeof code === "string" && ERRNO_CODE_DETAIL.test(code)) {
+    const syscall = (error as NodeJS.ErrnoException).syscall;
+    return typeof syscall === "string" && SAFE_SYSCALL_DETAIL.test(syscall)
+      ? syscall + " (" + code + ")"
+      : "系统错误 (" + code + ")";
+  }
+  const message = error instanceof Error ? error.message : "";
+  const http = /^Runner HTTP (\d{3})\b/.exec(message);
+  if (http) return "HTTP " + http[1];
+  if (isQuotaRunnerError(error)) return "quota exhausted";
+  return undefined;
+}
+
 export function describeEvolutionFailure(error: unknown): NonNullable<ReportRun["failure"]> {
   const message = error instanceof Error ? error.message : String(error);
   const attempted = fallbackAttemptedOnFailure(error);
+  const technicalDetail = failureTechnicalDetail(error);
+  const withDetail = (failure: { reason: string; autoHandling: string; optionalHint?: string }) =>
+    technicalDetail ? { ...failure, technicalDetail } : failure;
   // Do not copy raw process arguments, paths, or model output into a user-facing report.
-  if (/automatic rollback failed/i.test(message)) return {
+  if (/automatic rollback failed/i.test(message)) return withDetail({
     reason: "发布后的自动恢复未完成", autoHandling: "本机规则与部署状态尚未确认；下次同步会重新检查。",
-  };
-  if (/Failed to load agent-evolver config/i.test(message)) return {
+  });
+  if (/Failed to load agent-evolver config/i.test(message)) return withDetail({
     reason: "无法读取核心配置", autoHandling: unavailableHandling,
-  };
-  if (/Unsupported runner adapter|Invalid runner|Unknown runner/i.test(message)) return {
+  });
+  if (/Unsupported runner adapter|Invalid runner|Unknown runner/i.test(message)) return withDetail({
     reason: "执行器配置无效",
     autoHandling: runnerHandling + (attempted === true ? "本次已尝试备用执行器。" : "本次未尝试备用执行器。"),
-  };
-  if (/Methodology pack repo not found|Project directory does not exist|Project is not registered|Project evolution is disabled/i.test(message)) return {
+  });
+  if (/Methodology pack repo not found|Project directory does not exist|Project is not registered|Project evolution is disabled/i.test(message)) return withDetail({
     reason: "规则包或项目不可用", autoHandling: unavailableHandling,
-  };
-  if (/^Invalid (?:--|evolution (?:scope|date)|project evolution date)|^Missing value|^--[\w-]+ requires a value/i.test(message)) return {
+  });
+  if (/^Invalid (?:--|evolution (?:scope|date)|project evolution date)|^Missing value|^--[\w-]+ requires a value/i.test(message)) return withDetail({
     reason: "运行参数无效", autoHandling: "本次未运行，现有规则不受影响。",
-  };
-  if (attempted !== undefined || /runner|spawn|timed out|login|auth/i.test(message)) return {
+  });
+  if (attempted !== undefined || /runner|spawn|timed out|login|auth/i.test(message)) return withDetail({
     reason: "执行器未能完成进化",
     autoHandling: runnerHandling + (attempted === true ? "本次已尝试备用执行器。" : attempted === false ? "本次未配置备用执行器。" : ""),
     ...(/expired login|login expired|re-?authenticate|sign in again|重新登录|登录.{0,6}(?:失效|过期)/i.test(message)
       ? { optionalHint: "如果执行器登录已失效，重新登录后，系统会在后续运行中自动使用恢复的会话。" } : {}),
-  };
-  return { reason: "运行未能完成", autoHandling: "本次进化未完成；下次运行会自动重试。" };
+  });
+  return withDetail({ reason: "运行未能完成", autoHandling: "本次进化未完成；下次运行会自动重试。" });
 }
 
 function technical(result: Result): string[] {
@@ -221,6 +259,9 @@ export function renderEvolutionReport(run: ReportRun): ReportContent {
     [(unit.unit === "project" ? text(unit.projectName) : "全局") + "：" + unitFailures[unit.failure]] : []));
   const details = named.flatMap(({ projectName, result }) => technical(result).map((item) =>
     (named.length > 1 ? text(projectName) + " · " : "") + item));
+  if (failure?.technicalDetail && !manualIntervention.test(failure.technicalDetail)) {
+    details.unshift("错误摘要：" + text(failure.technicalDetail));
+  }
   if (details.length) lines.push("", "<details><summary>技术细节</summary>", "", ...details.map((item) => "- " + item), "", "</details>");
   return { metadata, markdown: lines.join("\n") + "\n" };
 }
