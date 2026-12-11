@@ -788,9 +788,13 @@ test("unwraps npm shim and runs a non-npm Windows batch wrapper", async (t) => {
   assert.deepEqual(await runCliJson(["rollback", "--reason", "fixture with spaces"], { cliPath: fallback }), {
     args: ["rollback", "--reason", "fixture with spaces"], trigger: "paseo",
   });
-  assert.deepEqual(await runCliJson(["config", "--patch", arg], { cliPath: fallback }), {
-    args: ["config", "--patch", arg], trigger: "paseo",
+  // P4-2: '!' cannot be passed safely through a batch wrapper — it is rejected,
+  // while non-'!' hostile arguments (quotes, %, &, spaces) still round-trip.
+  const noBang = JSON.stringify({ value: 'a & b "%PATH%" ^ ( ) , ;' });
+  assert.deepEqual(await runCliJson(["config", "--patch", noBang], { cliPath: fallback }), {
+    args: ["config", "--patch", noBang], trigger: "paseo",
   });
+  await assert.rejects(runCliJson(["config", "--patch", arg], { cliPath: fallback }), /不能包含 '!'/);
 });
 
 test("bridges nine Wave 5A RPCs and accepts structured nonzero JSON", async (t) => {
@@ -2541,20 +2545,79 @@ test("guided lifecycle and stage-based UI places action options inside confirmat
   // U5: credential components render whole sibling cards (dividers between rows) but no section of their own.
   assert.doesNotMatch(ruleCredentials, /<SettingsSection\b/);
   assert.match(ruleCredentials, /<SettingsCard>/);
-  // Cross-component card nesting guard (U4 cannot see across files): every usage of a
-  // card-rendering credential component must sit OUTSIDE any SettingsCard JSX ancestor.
-  const cardRenderers = new Set(["RepositoryCredentials", "SshCredentials", "HttpsCredentials"]);
+  // P4-4 (R1-O2): cross-file card nesting guard, auto-enumerated. Collect EVERY
+  // client .tsx, find every component whose root return carries a SettingsCard,
+  // then assert no usage of such a component sits inside a SettingsCard ancestor
+  // (same-file ancestors, plus one level of indirect wrapping via another
+  // whole-card component, which renders a card itself). U4 cannot see across files.
+  const clientRootDir = path.join(pluginRoot, "client");
+  const collectTsx = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    return entry.isDirectory() ? collectTsx(full) : /\.tsx$/.test(entry.name) ? [full] : [];
+  });
+  const clientFiles = collectTsx(clientRootDir);
+  assert.ok(clientFiles.length >= 12, "guard must cover the whole client tree");
+  const asts = new Map(clientFiles.map((file) => [file,
+    ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)]));
+  const tagOf = (node: ts.Node, ast: ts.SourceFile): string | null => {
+    if (ts.isJsxElement(node)) return node.openingElement.tagName.getText(ast);
+    if (ts.isJsxSelfClosingElement(node)) return node.tagName.getText(ast);
+    return null;
+  };
+  const childish = (n: ts.Node) => ts.isJsxElement(n) || ts.isJsxFragment(n) || ts.isJsxSelfClosingElement(n) || ts.isParenthesizedExpression(n);
+  const rootCarriesCard = (expr: ts.Node | undefined, ast: ts.SourceFile, depth = 0): boolean => {
+    if (!expr || depth > 6) return false;
+    if (ts.isParenthesizedExpression(expr)) return rootCarriesCard(expr.expression, ast, depth + 1);
+    if (ts.isJsxFragment(expr)) return expr.children.some((child) => childish(child) && rootCarriesCard(child, ast, depth + 1));
+    if (ts.isJsxElement(expr)) {
+      const tag = tagOf(expr, ast);
+      if (tag === "SettingsCard") return true;
+      if (tag === "SettingsSection" || tag === "Fragment" || tag === "React.Fragment") {
+        return expr.children.some((child) => childish(child) && rootCarriesCard(child, ast, depth + 1));
+      }
+      return false;
+    }
+    if (ts.isJsxSelfClosingElement(expr)) return tagOf(expr, ast) === "SettingsCard";
+    if (ts.isConditionalExpression(expr)) return rootCarriesCard(expr.whenTrue, ast, depth + 1) || rootCarriesCard(expr.whenFalse, ast, depth + 1);
+    if (ts.isBinaryExpression(expr)) return rootCarriesCard(expr.right, ast, depth + 1);
+    return false;
+  };
+  const returnsOf = (fn: ts.Node): ts.Expression[] => {
+    const out: ts.Expression[] = [];
+    const walk = (node: ts.Node) => {
+      if (ts.isFunctionLike(node) && node !== fn) return;
+      if (ts.isReturnStatement(node) && node.expression) out.push(node.expression);
+      ts.forEachChild(node, walk);
+    };
+    const body = (fn as ts.FunctionDeclaration).body;
+    if (body && ts.isBlock(body)) walk(body); else if (body) out.push(body as ts.Expression);
+    return out;
+  };
+  const cardComponents = new Set<string>();
+  for (const [, ast] of asts) {
+    const consider = (name: string | undefined, fn: ts.Node) => {
+      if (!name || !/^[A-Z]/.test(name)) return;
+      const rets = returnsOf(fn).filter((r) => r.kind !== ts.SyntaxKind.NullKeyword && r.kind !== ts.SyntaxKind.UndefinedKeyword);
+      if (rets.length && rets.every((r) => rootCarriesCard(r, ast))) cardComponents.add(name);
+    };
+    const walk = (node: ts.Node) => {
+      if (ts.isFunctionDeclaration(node) && node.name) consider(node.name.text, node);
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer &&
+          (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) consider(node.name.text, node.initializer);
+      ts.forEachChild(node, walk);
+    };
+    walk(ast);
+  }
+  assert.ok(cardComponents.has("RepositoryCredentials") && cardComponents.has("CoreInstallPrompt"),
+    "auto-enumeration must find the known whole-card components");
   const nestingViolations: string[] = [];
-  for (const source of clientSources) {
-    const ast = ts.createSourceFile("client.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  for (const [file, ast] of asts) {
     const stack: string[] = [];
     const walk = (node: ts.Node): void => {
-      const isElement = ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node);
-      const tag = isElement
-        ? (ts.isJsxElement(node) ? node.openingElement.tagName : node.tagName).getText(ast)
-        : null;
-      if (tag && cardRenderers.has(tag) && stack.includes("SettingsCard")) {
-        nestingViolations.push(tag + " nested in SettingsCard");
+      const tag = tagOf(node, ast);
+      if (tag && cardComponents.has(tag) && (stack.includes("SettingsCard") || stack.some((t) => cardComponents.has(t)))) {
+        nestingViolations.push(tag + " nested in a card at " + path.relative(pluginRoot, file) + ":" +
+          (ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1) + " stack=[" + stack.join(">") + "]");
       }
       if (tag) stack.push(tag);
       ts.forEachChild(node, walk);
@@ -2562,7 +2625,7 @@ test("guided lifecycle and stage-based UI places action options inside confirmat
     };
     walk(ast);
   }
-  assert.deepEqual(nestingViolations, [], "card-rendering credential components must not be used inside a SettingsCard");
+  assert.deepEqual(nestingViolations, [], "whole-card components must not be used inside a SettingsCard (directly or via another whole-card component)");
   assert.match(ruleCredentials, /managedSsh && <SshCredentials/);
   assert.match(ruleCredentials, /!managedSsh && <ActionRow label="仓库访问"/);
   assert.match(ruleCredentials, /const secret = token\.current;[\s\S]*?close\(\);[\s\S]*?await write\(\{ source, username: username\.trim\(\), token: secret \}\)/);

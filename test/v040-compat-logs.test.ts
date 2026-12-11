@@ -84,7 +84,7 @@ test("npm JS shims and a native Windows batch fallback transport arguments", (t)
     assert.deepEqual(unwrapWindowsCmdShim(shim), { command: process.execPath, prefixArgs: [js], viaShell: false });
   }
   assert.deepEqual(unwrapWindowsCmdShim(normal), {
-    command: process.env.ComSpec || "cmd.exe", prefixArgs: ["/d", "/s", "/c", normal], viaShell: true,
+    command: process.env.ComSpec || "cmd.exe", prefixArgs: ["/d", "/s", "/v:off", "/c", normal], viaShell: true,
   });
   assert.equal(unwrapWindowsCmdShim(missing).viaShell, true);
   assert.deepEqual(unwrapWindowsCmdShim(process.execPath), { command: process.execPath, prefixArgs: [], viaShell: false });
@@ -92,7 +92,10 @@ test("npm JS shims and a native Windows batch fallback transport arguments", (t)
   assert.deepEqual(JSON.parse(execCliSync(modern, argv)), argv);
   assert.deepEqual(JSON.parse(execCliSync(js, argv)), argv);
   if (process.platform === "win32") {
-    assert.deepEqual(JSON.parse(execCliSync(normal, argv)), argv);
+    // The batch wrapper path rejects '!' (P4-2); non-'!' hostile argv round-trips.
+    const noBang = ["plain", "two words", "", 'literal "quote"', "%PATH% ^ & | < >", "trailing \\", "示例"];
+    assert.deepEqual(JSON.parse(execCliSync(normal, noBang)), noBang);
+    assert.throws(() => execCliSync(normal, ["%PATH% ! ^ & | < >"]), /cannot contain '!'/);
     assert.throws(() => execCliSync(normal, ["x".repeat(8100)]), /batch command-line limit/);
   }
 });

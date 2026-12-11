@@ -89,16 +89,29 @@ export function xmlEscape(value: string): string {
 }
 
 /**
- * Escape a dynamic value for the quoted segments of systemd ExecStart= and
- * Environment= (systemd.syntax): a literal percent is %% (specifier escape),
- * and quoted segments honor the C-style escapes \" and \\. Backslashes are
- * doubled first so the escapes introduced for quotes are not doubled again.
+ * Escape a dynamic value for the quoted segments of systemd Environment=
+ * (systemd.syntax / systemd.exec): a literal percent is %% (specifier escape),
+ * and quoted segments honor the C-style escapes \" and \\. `$` has NO special
+ * meaning in Environment= (no variable expansion), so it stays literal.
+ * Newlines are refused to prevent unit-line injection. Backslashes are doubled
+ * first so the escapes introduced for quotes are not doubled again.
  */
 export function systemdUnitEscape(value: string): string {
+  if (/[\r\n]/.test(value)) throw new Error("A systemd unit value cannot contain line breaks");
   return value
     .replace(/\\/g, "\\\\")
     .replace(/"/g, '\\"')
     .replace(/%/g, "%%");
+}
+
+/**
+ * Escape a dynamic value for the quoted segments of systemd ExecStart=
+ * (systemd.service): everything systemdUnitEscape does, plus `$`→`$$` because
+ * ExecStart performs environment-variable substitution ($VAR / ${VAR}) and a
+ * literal dollar sign must be written $$. Newlines are refused likewise.
+ */
+export function systemdExecEscape(value: string): string {
+  return systemdUnitEscape(value).replace(/\$/g, "$$$$");
 }
 
 export function platformChain(platform: NodeJS.Platform): ActiveSchedulerBackend[] {

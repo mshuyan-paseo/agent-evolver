@@ -7,7 +7,7 @@ import type { EvolverPaths } from "../../paths.js";
 import type { EvolverConfig } from "../../types.js";
 import { ensureDir, writeFileAtomic } from "../../utils/fs.js";
 import { toPosixSlashes } from "../../utils/platform.js";
-import { DEFAULT_EXEC_TIMEOUT_MS, DOW_NAMES, SCHEDULER_TRIGGER, allowHostScheduler, errMessage, isValidIanaTimeZone, pad2, requireExecutor, restoreSchedulerFile, schedulerRollback, snapshotSchedulerFiles, systemdUnitEscape } from "./shared.js";
+import { DEFAULT_EXEC_TIMEOUT_MS, DOW_NAMES, SCHEDULER_TRIGGER, allowHostScheduler, errMessage, isValidIanaTimeZone, pad2, requireExecutor, restoreSchedulerFile, schedulerRollback, snapshotSchedulerFiles, systemdExecEscape, systemdUnitEscape } from "./shared.js";
 import { nativeScheduleExpressions, scheduleTimezone, selectedTask } from "./plan.js";
 import { SCHEDULER_TASK_KINDS, type SchedulerAdapter, type SchedulerOptions, type SchedulerResult, type SchedulerTaskKind } from "./types.js";
 
@@ -264,7 +264,7 @@ Description=${description}
 [Service]
 Type=oneshot
 ${envLines}
-ExecStart="${systemdUnitEscape(nodeExecPath)}" "${systemdUnitEscape(cliEntryPath)}" ${args} ${SCHEDULER_TRIGGER.join(" ")}
+ExecStart="${systemdExecEscape(nodeExecPath)}" "${systemdExecEscape(cliEntryPath)}" ${args} ${SCHEDULER_TRIGGER.join(" ")}
 `,
       timer: `[Unit]
 Description=Timer for ${description}

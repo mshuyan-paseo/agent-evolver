@@ -2,7 +2,7 @@ import { execFileSync, type ExecFileSyncOptions, type ExecFileSyncOptionsWithStr
 import { getEnvCaseInsensitive, isWindows } from "./platform.js";
 import fs from "node:fs";
 import path from "node:path";
-import { quoteWindowsNativeArg, windowsBatchLine } from "./windows-batch.mjs";
+import { quoteWindowsNativeArg, windowsCmdInvocation, CMD_SWITCHES } from "./windows-batch.mjs";
 
 export { quoteWindowsCmdArg } from "./windows-batch.mjs";
 
@@ -86,7 +86,7 @@ export function unwrapWindowsCmdShim(cmdPath: string): CliInvocation {
     }
     return {
       command: process.env.ComSpec || "cmd.exe",
-      prefixArgs: ["/d", "/s", "/c", cmdPath],
+      prefixArgs: [...CMD_SWITCHES, cmdPath],
       viaShell: true,
     };
   }
@@ -120,9 +120,12 @@ export function planCliInvocation(
   }
 
   if (viaShell) {
+    if (windowsPrompt && !windowsPrompt.stdinArgs) {
+      throw new Error("A prompt cannot be passed safely through a Windows batch wrapper; provide stdinArgs (stdin) or point directly at the .exe/.js entry");
+    }
     const script = prefixArgs.at(-1)!;
-    // Shared double-layer escape: cmd.exe /c and the batch wrapper's %* re-parse.
-    return { command, args: [...prefixArgs.slice(0, -1), windowsBatchLine(script, args)], viaShell, input };
+    // Shared cmd argv constructor: /d /s /v:off /c + double-layer escaped line.
+    return { command, args: windowsCmdInvocation(script, args), viaShell, input };
   }
   const fullArgs = [...prefixArgs, ...args];
   if (isWindows(platform) &&

@@ -7,7 +7,7 @@ import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setImmediate as yieldThread } from "node:timers/promises";
 import { resolveStandaloneNode, standaloneNodeEnvironment } from "../../src/utils/standalone-node.mjs";
-import { windowsBatchLine } from "../../src/utils/windows-batch.mjs";
+import { windowsCmdInvocation } from "../../src/utils/windows-batch.mjs";
 
 const REPOSITORY = "https://github.com/mshuyan-paseo/agent-evolver.git";
 const PLUGIN_ID = "agent-evolver";
@@ -250,9 +250,9 @@ function pathExecutable(name) {
 function spawn(command, args, cwd, env) {
   const options = { cwd, env, encoding: "utf8", windowsHide: true, timeout: 180_000, maxBuffer: 4 * 1024 * 1024 };
   if (IS_WINDOWS && /\.(?:cmd|bat)$/i.test(command)) {
-    // Shared double-layer escape (src/utils/windows-batch.mjs): protects argv
-    // from both cmd.exe /c and the batch wrapper's %* re-parse.
-    return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/v:off", "/s", "/c", windowsBatchLine(command, args)],
+    // Shared cmd argv constructor (src/utils/windows-batch.mjs): /d /s /v:off /c
+    // plus the double-layer escaped line; rejects '!' and over-long arguments.
+    return spawnSync(process.env.ComSpec || "cmd.exe", windowsCmdInvocation(command, args),
       { ...options, windowsVerbatimArguments: true });
   }
   return spawnSync(command, args, options);

@@ -217,6 +217,19 @@ function emitWarnings(warnings: string[], opts?: SyncNowOptions): void {
   }
 }
 
+/**
+ * Single activation gate (P4-1 / R1-B1): every "staging becomes the live pack"
+ * copy goes through here, in a fixed order — validate paths (lstat working tree,
+ * including untracked symlinks) → lint → atomic swap. No other function in this
+ * module may copyDirAtomic into a live pack; the structural test enforces this.
+ */
+function activatePack(staging: string, dest: string, config: EvolverConfig, lintLabel = "Staged pack failed lint check"): void {
+  validatePackPaths(collectStagingPackPaths(staging));
+  const errors = lintErrors(staging, config);
+  if (errors) throw new Error(lintLabel + ": " + errors);
+  copyDirAtomic(staging, dest);
+}
+
 function stageAndActivatePack(
   localRepo: string, config: EvolverConfig, prepare: (staging: string) => void,
 ): void {
@@ -231,12 +244,7 @@ function stageAndActivatePack(
   const staging = fs.mkdtempSync(path.join(parent, ".tmp-pack-"));
   try {
     prepare(staging);
-    // Same path safety contract as the v2 reconcile: refuse unsafe paths and
-    // critical symlinks before lint reads any content or the pack is activated.
-    validatePackPaths(collectStagingPackPaths(staging));
-    const errors = lintErrors(staging, config);
-    if (errors) throw new Error("Staged pack failed lint check: " + errors);
-    copyDirAtomic(staging, localRepo);
+    activatePack(staging, localRepo, config);
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }
@@ -418,8 +426,6 @@ export async function connectRuleSourceLocked(sourceLocation: string, paths: Evo
           ...(opts.persist === false && !authorizedTarget ? { transient: true } : {}) });
         return { status: "pending-conflict", local, incoming, recoveryId };
       }
-      const invalid = lintErrors(staging, runtime);
-      if (invalid) throw new Error("Incoming rules failed validation: " + invalid);
       configureOrigin(staging, source);
       if (next.syncModel.push.enabled && (sourceChanged || !view.syncModel.push.enabled)) {
         if (!checkPackPushReadiness({ ...runtime, pack: { ...runtime.pack, localRepo: staging } }, paths, { env }).ok) {
@@ -441,7 +447,7 @@ export async function connectRuleSourceLocked(sourceLocation: string, paths: Evo
         writeJsonAtomic(path.join(ruleDirectoryRecoveryRoot(paths), recoveryId, "publication.json"), publication);
       }
       const previousSkills = legacySkillSnapshot(localRepo, readJson<SyncStateExtended>(paths.syncStateFile, EMPTY_STATE));
-      copyDirAtomic(staging, localRepo);
+      activatePack(staging, localRepo, runtime, "Incoming rules failed validation");
       const connectedHead = gitHeadHash(localRepo);
       if (reconciliation.status === "merged") carryAppliedRuleChange(paths, localRepo, local, connectedHead, false);
       const outcome = { result: reconciliation, remote: { head: incoming, tag: null, source } };
@@ -541,8 +547,6 @@ export function applyPullOnlyOverwriteLocked(previous: EvolverConfig, next: Evol
     const candidate = path.join(temp, "pack");
     gitClone(source, candidate, next.pack.branch, env);
     const incoming = gitHeadHash(candidate);
-    const invalid = lintErrors(candidate, next);
-    if (invalid) throw new Error("Incoming rules failed validation: " + invalid);
     if (incoming !== confirmed.incoming || previewPullOnlyRole(previous, next, paths)?.confirmation !== confirmed.confirmation) {
       throw new Error("Pull-only preview changed; request a new preview");
     }
@@ -555,7 +559,7 @@ export function applyPullOnlyOverwriteLocked(previous: EvolverConfig, next: Evol
     const legacy = legacySkillSnapshot(local.cwd, readJson<SyncStateExtended>(paths.syncStateFile, EMPTY_STATE));
     const pending = readAppliedRuleChange(paths);
     if (pending) writeJsonAtomic(path.join(path.dirname(backup), "publication.json"), pending);
-    copyDirAtomic(candidate, local.cwd);
+    activatePack(candidate, local.cwd, next, "Incoming rules failed validation");
     const result = syncNowUnlocked(next, paths, { noPull: true, cliEntryPath, force: true }, {
       result: { status: "fast-forward", aiMergedFiles: [], autoMergedFiles: [], pushed: false, warnings: [] },
       remote: { head: confirmed.incoming, tag: null, source },
@@ -603,7 +607,7 @@ export function subscribePack(
       if (!recovery) {
         stageAndActivatePack(localRepo, config, (staging) => {
           if (gitSource) gitClone(resolvedSource, staging, config.pack.branch);
-          else copyDirAtomic(resolvedSource, staging);
+          else copyTreePreservingLinks(resolvedSource, staging);
         });
       }
     } else {
@@ -751,11 +755,9 @@ function bootstrapWithRecovery(localRepo: string, config: EvolverConfig, paths: 
   try {
     try { gitClone(source, staging, config.pack.branch); }
     catch { throw new Error("暂时无法拉取订阅规则包，下次检查将自动重试"); }
-    const lint = lintErrors(staging, config);
-    if (lint) throw new Error("Staged pack failed lint check: " + lint);
     copyTreePreservingLinks(absolute, path.join(backup, "pack"));
     writeJsonAtomic(path.join(backup, "snapshot.json"), { id, source: absolute, reason: "non-git-pack" });
-    copyDirAtomic(staging, absolute);
+    activatePack(staging, absolute, config);
     return "已自动初始化 Git 规则包，原目录已备份至 " + backup;
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
@@ -986,7 +988,7 @@ function syncNowUnlocked(
               if (!fs.lstatSync(path.join(localRepo, ".git")).isDirectory()) {
                 throw new Error("Cannot stage a pull from a linked Git working tree");
               }
-              copyDirAtomic(localRepo, staging);
+              copyTreePreservingLinks(localRepo, staging);
               fetchedHead = gitFetchAndPull(staging, branch, remoteUrl);
             }
             if (fetchedHead !== headHash) throw new Error("Remote branch changed during staging; retry sync");

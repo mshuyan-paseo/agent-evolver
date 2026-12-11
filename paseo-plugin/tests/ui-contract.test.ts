@@ -2,7 +2,7 @@
  * fix-r6-20261211 COMMON-R6 §3.2.4 / §4.1 — unit coverage for the canonical
  * host-settings UI layout contract gate (dsh-orchestrator@acd8102 reference
  * implementation, reused verbatim). Required scenarios: ① real plugin source
- * is clean; ② one violating fixture per rule U1-U4 is caught with the exact
+ * is clean; ② one violating fixture per rule U1-U5 is caught with the exact
  * line; ③ compliant compositions (SettingsCard > Fragment > conditional
  * SettingsSwitch, .map(() => SettingsRow), custom component root-returning
  * SettingsAction, SidebarRow trailing) produce no false positives.
@@ -34,7 +34,7 @@ function lineOf(source: string, marker: string): number {
   return index + 1;
 }
 
-test("ui-contract: ① real agent-evolver client source is U1-U4 clean", () => {
+test("ui-contract: ① real agent-evolver client source is U1-U5 clean", () => {
   const result = checkUiContract();
   assert.deepEqual(result.violations, []);
   assert.ok(result.scanned.length >= 3, "client entry graph must include the settings screens");

@@ -284,7 +284,9 @@ test("runner transport uses stdin consistently, retaining a native argv budget",
   const agy = buildRunnerCliInvocation({ adapter: "antigravity-cli", model: "default", timeoutSeconds: 5 },
     "x".repeat(MAX_EVOLUTION_PROMPT_CHARS), cwd)!;
   assert.equal(planCliInvocation("fixture.exe", agy.args, agy.windowsPrompt, "win32").viaShell, false);
-  assert.throws(() => planCliInvocation("fixture.cmd", agy.args, agy.windowsPrompt, "win32"), /batch command-line limit/);
+  // P4-2: agy has no compatible plain-text stdin, so the batch fallback refuses
+  // the prompt outright (fail-closed) rather than leaving it in argv.
+  assert.throws(() => planCliInvocation("fixture.cmd", agy.args, agy.windowsPrompt, "win32"), /cannot be passed safely through a Windows batch wrapper/);
 });
 
 test("audit CLI is read-only, builds all pack prompts, and fails on a real transport/pack invariant", async (t) => {

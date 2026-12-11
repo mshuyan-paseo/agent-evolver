@@ -200,11 +200,22 @@ export function batchLine(script: string, args: string[]): string {
   if ([script, ...args].some((arg) => /[\0\r\n]/.test(arg))) {
     throw new Error("Windows 批处理参数不能包含换行或空字符");
   }
+  if ([script, ...args].some((arg) => arg.includes("!"))) {
+    throw new Error("Windows 批处理参数不能包含 '!'（延迟展开会经批处理包装改写它）；请改用标准输入或直接指向 .exe/.js 入口");
+  }
   // Protect argv both from cmd.exe /c and from a batch wrapper forwarding %*.
   const escape = (arg: string) => arg.replace(CMD_META, "^$&");
   const line = [escape(script), ...args.map((arg) => escape(escape(quoteNative(arg))))].join(" ");
   if (line.length > 8000) throw new Error("Windows 批处理参数过长，请直接配置 JavaScript CLI 路径");
   return '"' + line + '"';
+}
+
+/** Single cmd.exe switch set, byte-identical to src/utils/windows-batch.mjs. */
+export const CMD_SWITCHES = ["/d", "/s", "/v:off", "/c"];
+
+/** Complete cmd.exe argv for a batch script + arguments (flags + escaped line). */
+export function cmdInvocation(script: string, args: string[]): string[] {
+  return [...CMD_SWITCHES, batchLine(script, args)];
 }
 
 export function resolveCliInvocation(args: string[], opts: EvolverBridgeOptions) {
@@ -217,7 +228,7 @@ export function resolveCliInvocation(args: string[], opts: EvolverBridgeOptions)
   const command = shim?.command ?? (useCmd ? env("ComSpec", true) || "cmd.exe" : kind === "js" ? (resolution.nodeExecPath ?? process.execPath) : entry);
   const argv = shim
     ? [shim.entry, ...args]
-    : useCmd ? ["/d", "/s", "/v:off", "/c", batchLine(entry, args)]
+    : useCmd ? cmdInvocation(entry, args)
     : kind === "js" ? [entry, ...args] : args;
   return { command, argv, entry: resolution.entry, launchedEntry: shim?.entry ?? resolution.entry, windowsVerbatimArguments: useCmd };
 }
