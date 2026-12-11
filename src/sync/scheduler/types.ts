@@ -26,6 +26,12 @@ export interface SchedulerOptions {
   launchAgentsDir?: string;
   launchctlExec?: (args: string[]) => string;
   schtasksExec?: (args: string[]) => string;
+  /**
+   * Read-only WSH policy probe override (unit tests / cross-platform). Returns
+   * the `Enabled` DWORD under Software\Microsoft\Windows Script Host\Settings
+   * for the given hive, or undefined when the value is not set.
+   */
+  wshEnabledRead?: (hive: "HKCU" | "HKLM") => number | undefined;
   hostname?: string;
   hostTimezone?: string;
   now?: Date;
@@ -49,6 +55,8 @@ export interface SchedulerTaskState {
   active?: boolean;
   schedule: string | null;
   actionError?: string;
+  /** Actionable note that does not make the task unhealthy (e.g. direct-launch fallback). */
+  actionWarning?: string;
 }
 
 export interface SchedulerTaskStatus {
@@ -90,6 +98,8 @@ export interface SchedulerUninstallResult {
   cronCleaned: boolean;
   removedPlistFiles: string[];
   removedTasks: string[];
+  /** Non-fatal problems, e.g. a generated wrapper kept because task deletion failed. */
+  warnings?: string[];
 }
 
 export interface SchedulerHealthOptions extends SchedulerOptions {

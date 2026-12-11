@@ -167,12 +167,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\uninstall.ps1 --yes
 
 这些是可选入口，选一个即可。脚本支持用 `--evolver-home`、`--bin-dir` 指向非默认目录。加 `--keep-core` 可保留核心目录。若确实还要移除 Paseo 插件，可给独立脚本加 `--with-paseo`；插件界面卸载核心不会移除插件本身。
 
-图形卸载直接在卸载确认弹窗里选择是否删配置或删数据，两个删除开关每次打开默认关闭。确认框会列出要删除和保留的范围，结果会显示实际移除的启动器、数据目录、保留路径及警告。不会删除用户自建的 `CLAUDE.md` 或 `AGENTS.md` 中的用户内容、非托管技能及外部自定义包目录。若没有可用核心，脚本可按请求清理本机默认状态，但可能无法处理目标部署与调度，检查卸载报告再决定下一步。
+图形卸载直接在卸载确认弹窗里选择是否删配置或删数据，两个删除开关每次打开默认关闭。确认框会列出要删除和保留的范围，结果会显示实际移除的启动器、数据目录、保留路径及警告。不会删除用户自建的 `CLAUDE.md` 或 `AGENTS.md` 中的用户内容、非托管技能及外部自定义包目录。若没有可用核心，脚本可按请求清理本机默认状态，但可能无法处理目标部署与调度，检查卸载报告再决定下一步。Windows 计划任务删除失败时，对应的生成包装文件会保留并在结果警告中列出，残留任务仍可运行；只有确认任务已删除后才会清理其包装。
 
 ## 跨平台与常见排障
 
 - **找不到命令。** 先检查 `node --version` 和 `git --version`，再检查前面的 PATH。Paseo 的显式 CLI 路径优先于自动发现。若设过旧路径，升级后可清空并保存，让它重新探测托管核心。默认核心入口为 `~/.agent-evolver/core/dist/cli.js`。
 - **装好但没有定时任务。** Linux 优先尝试用户级 systemd，再尝试 cron；macOS 优先使用用户级 launchd；Windows 使用 Task Scheduler 下的 `\AgentEvolver\` 任务。环境不支持或权限不足时可能降级为无调度，仍可使用会话 Hook 或手动同步。先用 `agent-evolver scheduler status` 与 `agent-evolver doctor` 检查。仅需要手动运行时，安装用 `--no-scheduler`。
+- **Windows 任务弹出控制台窗。** Windows 任务默认经隐藏包装（wscript + JScript）启动，不出现窗口。若任务命令行（node、CLI、`--evolver-home` 路径或其余参数）含 `%`，或本机 Windows Script Host 被策略禁用（`Enabled=0`），为保证任务可用会退回直拉 node：功能与退出码不变，触发时会出现控制台窗口，`doctor` 与 `scheduler status` 会说明原因和处理办法。把相关路径移到不含 `%` 的位置，或请管理员启用 WSH，然后运行 `agent-evolver scheduler refresh-existing --backend windows-task` 即可恢复隐藏启动；已是隐藏包装的任务在这些条件下刷新时也会自动退回直拉。
 - **隔离多个实例。** `--evolver-home` 或环境变量 `AGENT_EVOLVER_HOME` 只改变核心数据根目录，不隔离系统任务、启动器或助手的部署位置。测试应另设 `AGENT_EVOLVER_TEST_HOME`，配合独立的核心目录、`--bin-dir` 与 `--no-scheduler`。例如在 Ubuntu/Linux 中运行下面的命令。
 - **自定义 Paseo 数据目录。** CLI 访问 Paseo 元数据（如 `agents/` 会话索引和插件运行数据）时遵循环境变量 `PASEO_HOME`；同一变量也决定 Paseo 自己的主目录，默认是 `~/.paseo`。只在 CLI 进程里设置它即可，无需改动 Paseo 安装或本机配置文件。
 

@@ -78,5 +78,6 @@ export function uninstallCoreState(config: EvolverConfig, paths: EvolverPaths, f
   const preservedPaths = [...new Set([
     paths.configFile, paths.privateDir, paths.defaultPackRepo, expandTilde(config.pack.localRepo, paths.homeDir),
   ])].filter((entry) => fs.lstatSync(entry, { throwIfNoEntry: false }));
-  return { ok: true, configRemoved, dataRemoved: removedDataPaths.length > 0, removedDataPaths, preservedPaths, warnings, ...tgt, ...sched };
+  return { ok: true, configRemoved, dataRemoved: removedDataPaths.length > 0, removedDataPaths, preservedPaths, ...tgt, ...sched,
+    warnings: [...warnings, ...(sched.warnings ?? [])] };
 }

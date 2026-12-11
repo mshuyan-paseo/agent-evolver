@@ -120,6 +120,7 @@ function inspectModelScheduler(config: EvolverConfig, context: SchedulerHostCont
         const display = (value: string | null | undefined) => value ? displaySchedule(adapter.backend, value) : "触发时间未知";
         details.push(`${adapter.backend} ${task?.name ?? kind} 期望${expectedState} (${display(schedule)})，实际${actualState}${task ? ` (${display(task.schedule)})` : ""}${drift ? "，有漂移" : ""}`);
         if (task?.actionError) details.push(task.actionError);
+        if (task?.actionWarning) details.push(task.actionWarning);
       }
     }
   }
