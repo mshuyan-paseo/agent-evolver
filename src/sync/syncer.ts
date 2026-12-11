@@ -50,6 +50,7 @@ import { appendRunLog, resolveRunTrigger } from "../utils/run-log.js";
 import { antigravityHookPresent, claudeHookPresent } from "./hooks.js";
 import { readPendingRuleConflicts, updatePendingRuleConflict, type PendingRuleConnection } from "./conflict-state.js";
 import { ruleDirectoryRecoveryRoot, snapshotRuleDirectory } from "./directory-recovery.js";
+import { collectStagingPackPaths, validatePackPaths } from "./pack-paths.js";
 import { reconcilePackLocked, withPackReconcileLock, type ReconcileOptions, type ReconcileOutcome, type ReconcileResult } from "./reconcile.js";
 import { carryAppliedRuleChange, clearAppliedRuleChange, confirmAppliedRuleMerge, publishAppliedRuleChangeLocked, readAppliedRuleChange,
   recordAppliedRuleChange, type RulePublicationResult } from "./rule-publication.js";
@@ -230,6 +231,9 @@ function stageAndActivatePack(
   const staging = fs.mkdtempSync(path.join(parent, ".tmp-pack-"));
   try {
     prepare(staging);
+    // Same path safety contract as the v2 reconcile: refuse unsafe paths and
+    // critical symlinks before lint reads any content or the pack is activated.
+    validatePackPaths(collectStagingPackPaths(staging));
     const errors = lintErrors(staging, config);
     if (errors) throw new Error("Staged pack failed lint check: " + errors);
     copyDirAtomic(staging, localRepo);

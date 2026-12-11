@@ -171,15 +171,7 @@ function CollectForm({ config, host, theme }: { config: EvolverConfig; host: str
     !same(globalDenylistPatterns, config.redaction.globalDenylistPatterns);
   const ruleCount = config.redaction.denylistPatterns.length + config.redaction.globalDenylistPatterns.length;
 
-  return <SettingsSection title="采集"
-    trailing={<SaveButton dirty={dirty} busy={busy} disabled={!valid} theme={theme} onSave={() => {
-      if (!denylistPatterns || !globalDenylistPatterns) return;
-      save.mutate({ patch: {
-        sources: { enabled: sources },
-        projects: { defaultScope: scope },
-        redaction: { denylistPatterns, globalDenylistPatterns },
-      } });
-    }} />}>
+  return <SettingsSection title="采集">
     <SettingsCard>
       {sourceNames.map((item) => <SettingsSwitch
         key={item}
@@ -203,6 +195,14 @@ function CollectForm({ config, host, theme }: { config: EvolverConfig; host: str
         hint={preview.data.ok ? preview.data.sessionsCollected + " 个会话 · " + preview.data.arcsStitched + " 条任务链 · " + preview.data.incidentsCreated + " 个失误" : undefined}
         error={preview.data.error} />}
       {save.data?.error && <Result label="保存失败" error={save.data.error} />}
+      <SaveButton dirty={dirty} busy={busy} disabled={!valid} theme={theme} onSave={() => {
+        if (!denylistPatterns || !globalDenylistPatterns) return;
+        save.mutate({ patch: {
+          sources: { enabled: sources },
+          projects: { defaultScope: scope },
+          redaction: { denylistPatterns, globalDenylistPatterns },
+        } });
+      }} />
     </SettingsCard>
   </SettingsSection>;
 }
@@ -231,8 +231,7 @@ function ModelForm({ config, host, providerCatalog, theme }: {
   const summary = "超时 " + (primary.timeoutSeconds.trim() || "?") + " 秒 · 备用" + (fallback ? adapterLabels[fallback.adapter] : "无") +
     " · 复核" + (reviewer ? adapterLabels[reviewer.adapter] : "无");
 
-  return <SettingsSection title="分析模型"
-    trailing={<SaveButton dirty={dirty} busy={busy} disabled={!valid} theme={theme} onSave={() => save.mutate({ patch: { runner } })} />}>
+  return <SettingsSection title="分析模型">
     <SettingsCard>
       <RunnerEditor prefix="" value={primary} disabled={busy} providerCatalog={providerCatalog}
         onChange={(value) => { if (value) setPrimary(value); }} theme={theme} />
@@ -244,6 +243,7 @@ function ModelForm({ config, host, providerCatalog, theme }: {
         <RunnerEditor prefix="复核" value={reviewer} optional disabled={busy} providerCatalog={providerCatalog} onChange={setReviewer} theme={theme} />
       </MoreOptions>
       {save.data?.error && <Result label="保存失败" error={save.data.error} />}
+      <SaveButton dirty={dirty} busy={busy} disabled={!valid} theme={theme} onSave={() => save.mutate({ patch: { runner } })} />
     </SettingsCard>
   </SettingsSection>;
 }
@@ -257,15 +257,15 @@ export function ModelSection({ config, host, providerCatalog, theme }: {
 function PublishForm({ config, host, theme }: { config: EvolverConfig; host: string; theme: Theme }) {
   const [mode, setMode] = useState(config.publish.mode);
   const save = useAction(useRpc(evolverConfigSaveRpc), { host, success: "已保存" });
-  return <SettingsSection title="进化结果生效方式"
-    trailing={<SaveButton dirty={mode !== config.publish.mode} busy={save.isPending} theme={theme}
-      onSave={() => save.mutate({ patch: { publish: { mode } } })} />}>
+  return <SettingsSection title="进化结果生效方式">
     <SettingsCard>
       <SelectRow<"auto" | "review"> label="本机生效方式" value={mode} disabled={save.isPending}
         hint="只决定进化结果何时在本机生效，已生效的规则不再另行审批推送"
         options={[{ value: "auto", label: "自动生效" }, { value: "review", label: "审批后生效" }]}
         onValueChange={setMode} theme={theme} />
       {save.data?.error && <Result label="保存失败" error={save.data.error} />}
+      <SaveButton dirty={mode !== config.publish.mode} busy={save.isPending} theme={theme}
+        onSave={() => save.mutate({ patch: { publish: { mode } } })} />
     </SettingsCard>
   </SettingsSection>;
 }
@@ -282,9 +282,7 @@ function DeployForm({ config, host, theme }: { config: EvolverConfig; host: stri
   const busy = save.isPending;
   const dirty = !same(targets, initialTargets) || claudeMode !== config.targets.claudeMode;
 
-  return <SettingsSection title="部署到工具"
-    trailing={<SaveButton dirty={dirty} busy={busy} theme={theme}
-      onSave={() => save.mutate({ patch: { targets: { enabled: targets, claudeMode } } })} />}>
+  return <SettingsSection title="部署到工具">
     <SettingsCard>
       {targetNames.map((item) => <SettingsSwitch
         key={item}
@@ -298,6 +296,8 @@ function DeployForm({ config, host, theme }: { config: EvolverConfig; host: stri
         options={[{ value: "rules", label: "独立规则文件" }, { value: "claude-md", label: "合并进 CLAUDE.md" }]}
         onValueChange={setClaudeMode} theme={theme} />}
       {save.data?.error && <Result label="保存失败" error={save.data.error} />}
+      <SaveButton dirty={dirty} busy={busy} theme={theme}
+        onSave={() => save.mutate({ patch: { targets: { enabled: targets, claudeMode } } })} />
     </SettingsCard>
   </SettingsSection>;
 }

@@ -1,9 +1,9 @@
 export interface ImportBoundaryViolation {
   file: string;
+  line: number;
   specifier: string;
   package: string;
   reason: string;
-  side: "server" | "client";
 }
 
 export interface ImportBoundaryResult {

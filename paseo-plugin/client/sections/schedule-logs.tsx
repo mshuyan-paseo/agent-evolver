@@ -5,7 +5,7 @@ import { useState, type ReactNode } from "react";
 import {
   evolverConfigSaveRpc, evolverLogsRpc, evolverSchedulerRpc, runStatuses, runTriggers, type RunLogEntry, type Schedule,
 } from "../../shared/contracts.ts";
-import { ActionRow, InputRow, SelectRow, ActionButton, Confirm, describeCron, formatTime, JsonText, message, queryRoot, Result, SaveButton, useAction, type Theme } from "./common.tsx";
+import { ActionRow, InputRow, SelectRow, ActionButton, ButtonRow, Confirm, describeCron, formatTime, JsonText, message, queryRoot, Result, SaveButton, useAction, type Theme } from "./common.tsx";
 
 const backendLabels = {
   systemd: "systemd",
@@ -118,8 +118,7 @@ function TimesForm({ title, fields, initial, host, cliReady, theme }: {
   title: string; fields: readonly ScheduleField[]; initial: Schedule; host: string; cliReady: boolean; theme: Theme;
 }) {
   const form = useScheduleDraft(initial, fields, host, cliReady);
-  return <SettingsSection title={title}
-    trailing={<SaveButton dirty={form.dirty} busy={form.busy} disabled={!form.valid} theme={theme} onSave={form.save} />}>
+  return <SettingsSection title={title}>
     <SettingsCard>
       {fields.map((field) => <InputRow key={field.key} label={field.label}
         hint={field.hint(form.draft[field.key] ?? "")} initialValue={initial[field.key]} disabled={form.busy}
@@ -129,6 +128,7 @@ function TimesForm({ title, fields, initial, host, cliReady, theme }: {
       {form.health?.ok && form.health.available !== false && !form.installed && <SettingsRow label="定时任务已暂停"
         hint="以上时间暂不生效，可在「核心与维护 → 系统定时服务」启用" />}
       {form.error && <Result label="操作未完成" error={form.error} />}
+      <SaveButton dirty={form.dirty} busy={form.busy} disabled={!form.valid} theme={theme} onSave={form.save} />
     </SettingsCard>
   </SettingsSection>;
 }
@@ -166,8 +166,7 @@ function SchedulerForm({ initial, host, cliReady, theme, fallback }: {
     : health.backend === "none" ? "已暂停，自动进化和定时同步都不会运行"
     : backendLabels[health.backend] + (health.schedulerOk ? " · 运行正常" : " · 需要检查");
 
-  return <SettingsSection title="系统定时服务"
-    trailing={<SaveButton dirty={form.dirty} busy={busy} disabled={!form.valid} theme={theme} onSave={form.save} />}>
+  return <SettingsSection title="系统定时服务">
     <SettingsCard>
       <SettingsRow label="状态" hint={stateText} error={health?.error ?? (status.error ? message(status.error) : null)} />
       {timezoneFields.map((field) => <InputRow key={field.key} label={field.label}
@@ -193,6 +192,7 @@ function SchedulerForm({ initial, host, cliReady, theme, fallback }: {
       {form.error && <Result label="操作未完成" error={form.error} />}
       {mutation.data?.warnings.map((warning, i) => <SettingsRow key={i} label="提示" hint={warning} />)}
       {health?.ok && !health.schedulerOk && health.details.map((detail, i) => <SettingsRow key={i} label="检测" hint={detail} />)}
+      <SaveButton dirty={form.dirty} busy={busy} disabled={!form.valid} theme={theme} onSave={form.save} />
     </SettingsCard>
     {confirmPause && <Confirm
       title="暂停全部定时任务"
@@ -308,9 +308,11 @@ export function RecentRuns({ host, cliReady, commands, theme }: {
   const logs = useRuns(host, commands, { limit: 5 }, cliReady);
   if (!cliReady) return null;
 
-  return <SettingsSection title="最近运行"
-    trailing={<ActionButton size="sm" label="全部记录" onPress={() => setAll(true)} theme={theme} />}>
+  return <SettingsSection title="最近运行">
     <SettingsCard>
+      <ButtonRow fill={false}>
+        <ActionButton size="sm" label="全部记录" onPress={() => setAll(true)} theme={theme} />
+      </ButtonRow>
       {logs.isFetching && !logs.data && <SettingsRow label="读取中…" />}
       {(logs.data?.error || logs.error) && <SettingsRow label="读取失败" error={logs.data?.error ?? message(logs.error)} />}
       {logs.data?.ok && logs.data.total === 0 && <SettingsRow label="还没有运行记录" />}

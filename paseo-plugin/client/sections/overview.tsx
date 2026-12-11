@@ -29,6 +29,16 @@ const reviewActions = {
 
 const targetName = (target: string) => toolLabels[target as keyof typeof toolLabels] ?? target;
 
+/** U2: the run dialog's switches are a custom component's root return. */
+function EvolveRunOptions({ dryRun, force, onDryRun, onForce }: {
+  dryRun: boolean; force: boolean; onDryRun(value: boolean): void; onForce(value: boolean): void;
+}) {
+  return <>
+    <SettingsSwitch label="只试运行" hint="只分析，不发布" value={dryRun} onValueChange={onDryRun} />
+    <SettingsSwitch label="跳过前置检查" hint="证据不足时也强制运行" value={force} onValueChange={onForce} />
+  </>;
+}
+
 export function Overview({ host, active, status, theme, loading, error, refresh, openTab, openReport, syncModel }: {
   host: string; active: boolean; status?: EvolverStatusResult; theme: Theme; loading: boolean; error?: string;
   syncModel?: SyncModel;
@@ -144,10 +154,12 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
       </SettingsCard>
     </SettingsSection>}
 
-    <SettingsSection title="状态"
-      trailing={<ActionButton size="sm" label={loading || inspect.isFetching ? "刷新中…" : "刷新"}
-        disabled={loading || inspect.isFetching} onPress={() => { refresh(); void inspect.refetch(); }} theme={theme} />}>
+    <SettingsSection title="状态">
       <SettingsCard>
+        <ButtonRow fill={false}>
+          <ActionButton size="sm" label={loading || inspect.isFetching ? "刷新中…" : "刷新"}
+            disabled={loading || inspect.isFetching} onPress={() => { refresh(); void inspect.refetch(); }} theme={theme} />
+        </ButtonRow>
         <SettingsRow label="规则版本" error={error ?? status?.error}
           hint={(status?.packVersion ?? "尚未获取") +
             (status?.principleCount || status?.skillCount ? " · " + status.principleCount + " 条原则 · " + status.skillCount + " 个技能" : "")} />
@@ -199,8 +211,7 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
         { value: "", label: scope === "all" ? "全部启用的项目" : "请选择" },
         ...projects.map((item) => ({ value: item.rootPath, label: item.name })),
       ]} onValueChange={setProject} disabled={!projects.length} theme={theme} />}
-      <SettingsSwitch label="只试运行" hint="只分析，不发布" value={dryRun} onValueChange={setDryRun} />
-      <SettingsSwitch label="跳过前置检查" hint="证据不足时也强制运行" value={force} onValueChange={setForce} />
+      <EvolveRunOptions dryRun={dryRun} force={force} onDryRun={setDryRun} onForce={setForce} />
     </Confirm>}
 
     {selectedReview && <Confirm title="批准在本机生效"

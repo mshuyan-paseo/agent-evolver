@@ -12,6 +12,11 @@ const accessHints: Record<string, string> = {
   auth: "请核对仓库权限或本机凭据", unreachable: "请核对网络和仓库地址", "host-key": "请先校验 SSH 主机指纹",
 };
 
+/** U2: the trust dialog's host row is a custom component's root return. */
+function ObservedHostRow({ observed }: { observed: { host: string; port: number } }) {
+  return <SettingsRow label="检测到的主机" hint={observed.host + ":" + observed.port} />;
+}
+
 function HttpsCredentials({ host, source, disabled, theme }: { host: string; source: string; disabled: boolean; theme: Theme }) {
   const [open, setOpen] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
@@ -112,7 +117,7 @@ function SshCredentials({ host, source, disabled, theme }: { host: string; sourc
       note="仅在通过独立渠道向仓库管理员核对后选择同一个指纹。Core 不会跳过 SSH 主机校验。"
       confirmLabel="确认已核对" theme={theme} busy={trust.isPending} disabled={disabled || !selectedFingerprint}
       onClose={inspect.reset} onConfirm={() => trust.mutate({ action: "ssh-trust-host", source, fingerprint: selectedFingerprint })}>
-      <SettingsRow label="检测到的主机" hint={observed.host + ":" + observed.port} />
+      <ObservedHostRow observed={observed} />
       <SelectRow label="已核对的服务器指纹" value={selectedFingerprint} options={[{ value: "", label: "请选择" },
         ...observed.fingerprints.map((value) => ({ value, label: value }))]} onValueChange={setFingerprint} disabled={trust.isPending} theme={theme} />
       {trust.data?.error && <Result label="指纹校验失败" error={trust.data.error} />}

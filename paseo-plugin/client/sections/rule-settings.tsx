@@ -10,6 +10,17 @@ const shortHead = (head: string | null) => head?.slice(0, 12);
 const sourceNotice = (status: string) => status === "waiting-for-initialization" ? "仓库为空，正在等待初始化" : "已切换并应用规则来源";
 type RepositoryProps = { config: EvolverConfig; host: string; disabled: boolean; theme: Theme };
 
+/** U2: the source-change confirmation rows are a custom component's root return. */
+function SourceChangePreview({ source, branch, preview }: {
+  source: string | null; branch: string; preview: { local: string | null; incoming: string | null };
+}) {
+  return <>
+    <SettingsRow label="新来源" hint={(source ?? "") + " · " + branch} />
+    <SettingsRow label="本机版本提交" hint={shortHead(preview.local) ?? "有本地内容，但没有 Git 提交"} />
+    <SettingsRow label="新来源提交" hint={shortHead(preview.incoming) ?? "新仓库为空，等待初始化"} />
+  </>;
+}
+
 function RuleRepositoryForm({ config, host, disabled, theme }: RepositoryProps) {
   const current = config.pack.remoteUrl ?? "";
   const [remoteUrl, setRemoteUrl] = useState(current);
@@ -22,9 +33,7 @@ function RuleRepositoryForm({ config, host, disabled, theme }: RepositoryProps) 
   const addressError = source.remoteUrl && privateRuleUrl(source.remoteUrl) ? "不要在仓库地址里填写凭据或查询参数"
     : !source.remoteUrl && config.syncModel?.pull.enabled ? "订阅开启时必须保留仓库地址" : null;
 
-  return <SettingsSection title="规则仓库"
-    trailing={<SaveButton dirty={dirty} disabled={disabled || Boolean(addressError) || !source.branch} busy={save.isPending} theme={theme}
-      onSave={() => save.mutate({ source })} />}>
+  return <SettingsSection title="规则仓库">
     <SettingsCard>
       <InputRow label="仓库地址" hint="支持 HTTPS、SSH 或 Core 主机上的 Git 仓库目录，不在地址中填写访问令牌"
         initialValue={current} onChangeText={(value) => { save.reset(); setRemoteUrl(value); }} error={addressError} disabled={busy} theme={theme} stacked />
@@ -34,14 +43,14 @@ function RuleRepositoryForm({ config, host, disabled, theme }: RepositoryProps) 
       {!save.data?.ok && save.data?.recoveryId && <SettingsRow label="恢复记录" hint={save.data.recoveryId} />}
       {dirty && <SettingsRow label="保存地址和分支后，可为该仓库配置凭据和检测访问" />}
       <RepositoryCredentials key={JSON.stringify(config.pack.credentials)} config={config} host={host} disabled={busy || dirty} theme={theme} />
+      <SaveButton dirty={dirty} disabled={disabled || Boolean(addressError) || !source.branch} busy={save.isPending} theme={theme}
+        onSave={() => save.mutate({ source })} />
     </SettingsCard>
     {preview && <Confirm title="确认更换规则来源"
       note="核心会先备份本机规则，再合并并应用新来源。不会用远端整包覆盖本机规则，也不会在保存时推送。"
       confirmLabel="确认更换" theme={theme} busy={save.isPending} disabled={disabled}
       onClose={save.reset} onConfirm={() => save.mutate({ source, confirmation: preview.confirmation })}>
-      <SettingsRow label="新来源" hint={(source.remoteUrl ?? "") + " · " + source.branch} />
-      <SettingsRow label="本机版本提交" hint={shortHead(preview.local) ?? "有本地内容，但没有 Git 提交"} />
-      <SettingsRow label="新来源提交" hint={shortHead(preview.incoming) ?? "新仓库为空，等待初始化"} />
+      <SourceChangePreview source={source.remoteUrl} branch={source.branch} preview={preview} />
     </Confirm>}
   </SettingsSection>;
 }

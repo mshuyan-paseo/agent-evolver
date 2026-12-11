@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Text } from "react-native";
 import { evolverConfigSaveRpc, evolverProjectRpc, projectDetailsSchema, projectListEntrySchema, type WorkspaceChoice } from "../../shared/contracts.ts";
-import { ActionButton, ActionRow, ButtonRow, Confirm, Divided, FieldRow, InputRow, JsonText, message, MoreOptions, Pill, queryRoot, SelectRow, useAction, type Theme } from "./common.tsx";
+import { ActionButton, ActionRow, ButtonRow, Confirm, FieldRow, InputRow, JsonText, message, MoreOptions, Pill, queryRoot, SelectRow, useAction, type Theme } from "./common.tsx";
 import { RollbackDialog } from "./rule-actions.tsx";
 import type { z } from "zod";
 
@@ -15,6 +15,46 @@ type ReviewSelection = { path: string; digest: string };
 type Dialog = { kind: "detail" | "rollback" | "restore" | "uninstall"; project: Entry };
 const modes = [{ value: "review", label: "审批后生效" }, { value: "auto", label: "自动生效" }] as const;
 type PublishMode = typeof modes[number]["value"];
+
+/** U2: dialog rows are custom components' root returns, never children embedded in Confirm/MoreOptions. */
+function AddProjectPath({ work, disabled, theme, onChange }: {
+  work?: WorkspaceChoice; disabled: boolean; theme: Theme; onChange(value: string): void;
+}) {
+  return work
+    ? <SettingsRow label="项目路径" hint={work.cwd} />
+    : <InputRow label="项目路径" hint="本机上的项目目录" initialValue="" onChangeText={onChange} disabled={disabled} theme={theme} stacked />;
+}
+
+function AddProjectSyncOptions({ syncSkills, syncClaudeProjectRules, keepDefaultScope, disabled, onSkills, onClaude, onKeep }: {
+  syncSkills: boolean; syncClaudeProjectRules: boolean; keepDefaultScope: boolean; disabled: boolean;
+  onSkills(value: boolean): void; onClaude(value: boolean): void; onKeep(value: boolean): void;
+}) {
+  return <>
+    <SettingsSwitch label="同步项目技能" value={syncSkills} onValueChange={onSkills} disabled={disabled} />
+    <SettingsSwitch label="写入 Claude 项目规则" hint="在项目的 .claude 目录生成规则文件" value={syncClaudeProjectRules} onValueChange={onClaude} disabled={disabled} />
+    <SettingsSwitch label="不改变进化范围" hint="默认会把进化范围改为「全局与项目」" value={keepDefaultScope} onValueChange={onKeep} disabled={disabled} />
+  </>;
+}
+
+function ProjectUninstallOptions({ keepConfig, removePrivate, busy, onKeep, onRemove }: {
+  keepConfig: boolean; removePrivate: boolean; busy: boolean;
+  onKeep(value: boolean): void; onRemove(value: boolean): void;
+}) {
+  return <>
+    <SettingsSwitch label="保留项目设置" hint="重新添加时沿用" value={keepConfig} onValueChange={onKeep} disabled={busy} />
+    <SettingsSwitch label="删除项目历史" hint="含审批记录和快照，无法恢复" value={removePrivate} onValueChange={onRemove} disabled={busy} />
+  </>;
+}
+
+/** U2: the detail dialog's status rows sit directly in their own SettingsCard. */
+function ProjectDetailStatus({ fetching, error, malformed }: { fetching: boolean; error?: string | null; malformed: boolean }) {
+  if (!fetching && !error && !malformed) return null;
+  return <SettingsCard>
+    {fetching && <SettingsRow label="读取中…" />}
+    {error && <SettingsRow label="读取失败" error={error} />}
+    {malformed && <SettingsRow label="详情格式不支持" />}
+  </SettingsCard>;
+}
 
 export function Projects({ host, theme, cliReady, defaultScope, workspaces, syncModelV2, generationDisabled }: {
   host: string; theme: Theme; cliReady: boolean; defaultScope?: string; workspaces: WorkspaceChoice[]; syncModelV2: boolean; generationDisabled: boolean;
@@ -93,10 +133,11 @@ export function Projects({ host, theme, cliReady, defaultScope, workspaces, sync
   const enabledCount = projects.success ? projects.data.filter((project) => project.enabled).length : 0;
   const showScope = !generationDisabled && defaultScope === "global" && enabledCount > 0;
 
-  return <SettingsSection title="项目"
-    trailing={<ActionButton size="sm" label="添加项目" disabled={disabled} onPress={openAdd} theme={theme} />}>
-    {Boolean(generationDisabled || showScope || (list.isFetching && !list.data) || list.data?.error || list.error ||
-      (list.data?.ok && !projects.success) || (projects.success && !projects.data.length)) && <SettingsCard>
+  return <SettingsSection title="项目">
+    <SettingsCard>
+      <ButtonRow fill={false}>
+        <ActionButton size="sm" label="添加项目" disabled={disabled} onPress={openAdd} theme={theme} />
+      </ButtonRow>
       {generationDisabled && <SettingsRow label="生成已关闭，项目规则不会自动进化；项目设置会保留" />}
       {showScope && <ActionRow
         label="项目规则不会自动进化"
@@ -108,7 +149,7 @@ export function Projects({ host, theme, cliReady, defaultScope, workspaces, sync
       {(list.data?.error || list.error) && <SettingsRow label="读取失败" error={list.data?.error ?? message(list.error)} />}
       {list.data?.ok && !projects.success && <SettingsRow label="项目列表格式不支持" />}
       {projects.success && !projects.data.length && <SettingsRow label="还没有项目" hint="添加后，可为单个项目进化专属规则。" />}
-    </SettingsCard>}
+    </SettingsCard>
 
     {projects.success && projects.data.map((project) => (
       <SettingsCard key={project.id}>
@@ -143,26 +184,23 @@ export function Projects({ host, theme, cliReady, defaultScope, workspaces, sync
       <SelectRow label="工作区" value={work?.workspaceId ?? ""}
         options={[{ value: "", label: "手动填写路径" }, ...workspaces.map((item) => ({ value: item.workspaceId, label: item.title }))]}
         onValueChange={setWorkspace} disabled={disabled} theme={theme} />
-      {work ? <SettingsRow label="项目路径" hint={work.cwd} />
-        : <InputRow label="项目路径" hint="本机上的项目目录" initialValue="" onChangeText={setDir} disabled={disabled} theme={theme} stacked />}
+      <AddProjectPath work={work} disabled={disabled} theme={theme} onChange={setDir} />
       <InputRow label="名称" hint="可选，默认用目录名" initialValue="" onChangeText={setName} disabled={disabled} theme={theme} stacked />
       <SelectRow<PublishMode> label="新规则生效方式" value={publishMode} options={modes} onValueChange={setMode} disabled={disabled} theme={theme} />
-      <MoreOptions summary={"同步技能" + (syncSkills ? "开" : "关") + " · 写入 Claude 项目规则" + (syncClaudeProjectRules ? "开" : "关")} theme={theme}>
-        <SettingsSwitch label="同步项目技能" value={syncSkills} onValueChange={setSkills} disabled={disabled} />
-        <SettingsSwitch label="写入 Claude 项目规则" hint="在项目的 .claude 目录生成规则文件" value={syncClaudeProjectRules} onValueChange={setClaude} disabled={disabled} />
-        <SettingsSwitch label="不改变进化范围" hint="默认会把进化范围改为「全局与项目」" value={keepDefaultScope} onValueChange={setKeepDefaultScope} disabled={disabled} />
+      <MoreOptions rowCount={3} summary={"同步技能" + (syncSkills ? "开" : "关") + " · 写入 Claude 项目规则" + (syncClaudeProjectRules ? "开" : "关")} theme={theme}>
+        <AddProjectSyncOptions syncSkills={syncSkills} syncClaudeProjectRules={syncClaudeProjectRules} keepDefaultScope={keepDefaultScope}
+          disabled={disabled} onSkills={setSkills} onClaude={setClaude} onKeep={setKeepDefaultScope} />
       </MoreOptions>
     </Confirm>}
 
     {dialog?.kind === "detail" && <Modal title={dialog.project.name} open onOpenChange={(isOpen) => { if (!isOpen && !action.isPending) setDialog(null); }}>
       <Modal.Content>
-        {details.isFetching && <SettingsRow label="读取中…" />}
-        {(details.error || details.data?.error) && <SettingsRow label="读取失败" error={details.data?.error ?? message(details.error)} />}
-        {details.data?.ok && !detail && <SettingsRow label="详情格式不支持" />}
+        <ProjectDetailStatus fetching={details.isFetching} error={details.data?.error ?? (details.error ? message(details.error) : null)}
+          malformed={Boolean(details.data?.ok && !detail)} />
         {detail && <>
           <SettingsSection title="待审批">
             <SettingsCard>
-              {pending.length === 0 ? <SettingsRow label="没有待审批的版本" /> : <Divided theme={theme}>
+              {pending.length === 0 ? <SettingsRow label="没有待审批的版本" /> : <>
                 <SelectRow label="版本" value={selectedReview?.path ?? ""} options={[
                   { value: "", label: "请选择" },
                   ...pending.filter((item) => item.contentSha256).map((item) => ({ value: item.path, label: labelPath(item.path) })),
@@ -176,7 +214,7 @@ export function Projects({ host, theme, cliReady, defaultScope, workspaces, sync
                 {selectedReview && selectedReview.principles.map((item, i) => <SettingsRow key={i} label={item.id + " · " + item.action} hint={item.title} />)}
                 <ActionRow label="应用到项目" actionLabel={action.isPending ? "应用中…" : "审批"}
                   onPress={() => setConfirmReview(true)} disabled={!selectedReview || action.isPending || details.isFetching || Boolean(details.error)} theme={theme} />
-              </Divided>}
+              </>}
             </SettingsCard>
           </SettingsSection>
           <SettingsSection title="项目章程">
@@ -216,8 +254,8 @@ export function Projects({ host, theme, cliReady, defaultScope, workspaces, sync
       theme={theme}
       busy={action.isPending} onClose={() => setDialog(null)}
       onConfirm={() => action.mutate({ action: "uninstall", dirOrId: dialog.project.id, keepConfig, removePrivate })}>
-      <SettingsSwitch label="保留项目设置" hint="重新添加时沿用" value={keepConfig} onValueChange={setKeep} disabled={action.isPending} />
-      <SettingsSwitch label="删除项目历史" hint="含审批记录和快照，无法恢复" value={removePrivate} onValueChange={setRemove} disabled={action.isPending} />
+      <ProjectUninstallOptions keepConfig={keepConfig} removePrivate={removePrivate} busy={action.isPending}
+        onKeep={setKeep} onRemove={setRemove} />
     </Confirm>}
   </SettingsSection>;
 }

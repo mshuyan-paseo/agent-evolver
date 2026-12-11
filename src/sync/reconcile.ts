@@ -20,6 +20,7 @@ import {
 import { withFileLock } from "../utils/lock.js";
 import { formatDateInTimezone } from "../utils/time.js";
 import { readPendingRuleConflicts, updatePendingRuleConflict } from "./conflict-state.js";
+import { validatePackPaths } from "./pack-paths.js";
 import { applyManifestRepair, mergeChangelogs, mergeManifests, mergeText, nextMergeVersion, repairManifestProjection } from "./reconcile-content.js";
 import {
   checkoutBlockers, hasInterruptedActivation, prunePackRecoveries, recoveryState, recoveryWarning, resolvePackRecovery,
@@ -87,28 +88,7 @@ function tree(repo: GitRunOptions, ref: string): Tree {
 }
 
 function validatePaths(files: Tree): void {
-  const paths = new Map<string, string>();
-  for (const [name, entry] of files) {
-    const parts = name.split("/");
-    let prefix = "";
-    for (const part of parts) {
-      if (!part || /^\.{1,2}$/.test(part) || /^\.git$/i.test(part) ||
-          (process.platform === "win32" && (/[\\:<>|?*"\x00-\x1f]/.test(part) ||
-            /[. ]$/.test(part) || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part)))) {
-        throw new Error("Unsafe Git pack path: " + name);
-      }
-      prefix += (prefix ? "/" : "") + part;
-      const key = process.platform === "win32" || process.platform === "darwin" ? prefix.toLowerCase() : prefix;
-      const previous = paths.get(key);
-      if ((previous && previous !== prefix) || (prefix !== name && files.has(prefix))) {
-        throw new Error("Colliding Git pack paths at " + name);
-      }
-      paths.set(key, prefix);
-    }
-    if (entry.mode === "120000" && /^(?:CORE\.md|manifest\.json|CHANGELOG[^/]*|skills)(?:\/|$)/i.test(name)) {
-      throw new Error("Refusing to reconcile a symbolic link at " + name);
-    }
-  }
+  validatePackPaths(files);
 }
 
 class UnsupportedPackText extends Error {}

@@ -84,6 +84,7 @@ export function ActionButton({
         paddingHorizontal: small ? 12 : 16,
         alignItems: "center",
         justifyContent: "center",
+        flexShrink: 0,
         backgroundColor: primary ? colors.accent : colors.surface2,
         opacity: disabled ? 0.45 : pressed ? 0.75 : 1,
         ...(flex ? { flexGrow: 1, flexBasis: 0, minWidth: 0 } : {}),
@@ -104,6 +105,7 @@ export function ButtonRow({ children, fill = true }: { children: ReactNode; fill
   return (
     <View style={{
       flexDirection: "row",
+      flexWrap: "wrap",
       gap: 8,
       paddingHorizontal: 14,
       paddingVertical: 12,
@@ -114,13 +116,15 @@ export function ButtonRow({ children, fill = true }: { children: ReactNode; fill
   );
 }
 
-/** Section header save button: appears only when the section has unsaved edits. */
+/** Card-body save row: appears only when the section has unsaved edits (U1: never in the heading trailing slot). */
 export function SaveButton({ dirty, busy, disabled, theme, onSave }: {
   dirty: boolean; busy: boolean; disabled?: boolean; theme: Theme; onSave(): void;
 }) {
   if (!dirty && !busy) return null;
-  return <ActionButton size="sm" variant="primary" label={busy ? "保存中…" : "保存"}
-    disabled={busy || disabled} onPress={onSave} theme={theme} />;
+  return <ButtonRow fill={false}>
+    <ActionButton size="sm" variant="primary" label={busy ? "保存中…" : "保存"}
+      disabled={busy || disabled} onPress={onSave} theme={theme} />
+  </ButtonRow>;
 }
 
 // Visible rows of a settings group: fragments are flattened, empty slots are dropped.
@@ -260,18 +264,21 @@ export function ActionRow({ label, hint, error, actionLabel, onPress, disabled, 
   </FieldRow>;
 }
 
-/** Collapsible group of rows inside a card, drawn like any other settings row. */
-export function MoreOptions({ title = "高级选项", summary, defaultOpen = false, theme, children }: {
-  title?: string; summary?: string; defaultOpen?: boolean; theme: Theme; children: ReactNode;
+/** Collapsible group of rows inside a card, drawn like any other settings row.
+ * `rowCount` overrides the visible-row count when children are wrapped in a
+ * root-returning component (the static row count cannot see through it). */
+export function MoreOptions({ title = "高级选项", summary, defaultOpen = false, rowCount, theme, children }: {
+  title?: string; summary?: string; defaultOpen?: boolean; rowCount?: number; theme: Theme; children: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const count = rowCount ?? settingRows(children).length;
   // Folding a single setting only adds a click; show it in place instead.
-  if (settingRows(children).length <= 1) return <>{children}</>;
-  return <Divided theme={theme}>
+  if (count <= 1) return <>{children}</>;
+  return <>
     <ActionRow label={title} hint={open ? undefined : summary} actionLabel={open ? "收起" : "展开"}
       theme={theme} onPress={() => setOpen((old) => !old)} />
     {open && children}
-  </Divided>;
+  </>;
 }
 
 export function Pill({ label, tone, theme }: { label: string; tone: "success" | "warning" | "danger" | "muted"; theme: Theme }) {
@@ -293,7 +300,7 @@ export function Confirm({
     <Modal title={title} open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <Modal.Content>
         {note ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14, lineHeight: 21 }}>{note}</Text> : null}
-        {children && <SettingsCard><Divided theme={theme}>{children}</Divided></SettingsCard>}
+        {children && <SettingsCard>{children}</SettingsCard>}
         <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
           <ActionButton label="取消" onPress={onClose} disabled={busy} theme={theme} />
           <ActionButton variant={danger ? "danger" : "primary"} label={busy ? "处理中…" : confirmLabel}
@@ -373,5 +380,6 @@ export function JsonText({ value, theme }: { value: unknown; theme: Theme }) {
 }
 
 export function Result({ label, hint, error }: { label: string; hint?: string; error?: string | null }) {
-  return <View accessibilityLiveRegion="polite"><SettingsRow label={label} hint={hint} error={error} /></View>;
+  // U2: the host row is the component's root return, never embedded in a View.
+  return <SettingsRow label={label} hint={hint} error={error} />;
 }

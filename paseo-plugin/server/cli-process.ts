@@ -194,7 +194,9 @@ function quoteNative(arg: string): string {
   return '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, "$1$1") + '"';
 }
 
-function batchLine(script: string, args: string[]): string {
+/** Exported for the cross-implementation consistency test against
+ * src/utils/windows-batch.mjs; runtime behavior is unchanged. */
+export function batchLine(script: string, args: string[]): string {
   if ([script, ...args].some((arg) => /[\0\r\n]/.test(arg))) {
     throw new Error("Windows 批处理参数不能包含换行或空字符");
   }

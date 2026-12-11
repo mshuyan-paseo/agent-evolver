@@ -6,6 +6,23 @@ import type { SyncModel } from "../../shared/sync-model.ts";
 import { ActionRow, choice, Confirm, describeCron, InputRow, Result, SaveButton, SelectRow, useAction, type Theme } from "./common.tsx";
 import { syncFeedback } from "../sync-navigation.ts";
 
+/** U2: the restore preview's rows and switch are a custom component's root return. */
+function RollbackPreview({ preview, accepted, busy, onAccepted }: {
+  preview: { target: string; releases: string[] }; accepted: boolean; busy: boolean; onAccepted(value: boolean): void;
+}) {
+  return <>
+    <SettingsRow label="恢复到" hint={preview.target} />
+    <SettingsRow label="将撤销的发布" hint={preview.releases.length ? preview.releases.length + " 次发布" : "核心未发现目标之后的发布标签"} />
+    {preview.releases.map(tag => <SettingsRow key={tag} label={tag} />)}
+    <SettingsSwitch label="我已核对受影响的发布，确定要整体恢复" value={accepted} disabled={busy} onValueChange={onAccepted} />
+  </>;
+}
+
+/** U2: rollback warning rows are a custom component's root return. */
+function RollbackWarnings({ warnings }: { warnings: string[] }) {
+  return <>{warnings.map((warning, ix) => <SettingsRow key={ix} label="提示" hint={warning} />)}</>;
+}
+
 export function RollbackDialog({ advanced, tags, host, theme, remotePush, projectId, onClose }: {
   advanced: boolean; tags: string[]; host: string; theme: Theme; remotePush: boolean; projectId?: string; onClose(): void;
 }) {
@@ -39,15 +56,10 @@ export function RollbackDialog({ advanced, tags, host, theme, remotePush, projec
       options={[{ label: "请选择版本", value: "" }, ...choice(tags), { value: "__manual__", label: "手动输入版本…" }]}
       theme={theme} disabled={busy} onValueChange={(value) => { if (value === "__manual__") { setManual(true); setTag(""); } else setTag(value); }} />
       : <InputRow label={advanced ? "目标版本" : "发布标签或版本"} onChangeText={setTag} disabled={busy} theme={theme} stacked />)}
-    {preview && !settled && <>
-      <SettingsRow label="恢复到" hint={preview.target} />
-      <SettingsRow label="将撤销的发布" hint={preview.releases.length ? preview.releases.length + " 次发布" : "核心未发现目标之后的发布标签"} />
-      {preview.releases.map(tag => <SettingsRow key={tag} label={tag} />)}
-      <SettingsSwitch label="我已核对受影响的发布，确定要整体恢复" value={accepted} disabled={busy} onValueChange={setAccepted} />
-    </>}
+    {preview && !settled && <RollbackPreview preview={preview} accepted={accepted} busy={busy} onAccepted={setAccepted} />}
     {(!advanced || preview) && !settled && <InputRow label="原因" hint="必填，会记录在回滚历史中" onChangeText={setReason} disabled={busy} theme={theme} stacked />}
     {rollback.data?.summary && <Result label={rollback.data.summary} error={rollback.data.error} />}
-    {rollback.data?.warnings?.map((warning, ix) => <SettingsRow key={ix} label="提示" hint={warning} />)}
+    {rollback.data?.warnings && <RollbackWarnings warnings={rollback.data.warnings} />}
     {previewAction.data?.error && <Result label="未取得发布预览" error={previewAction.data.error} />}
     {advanced && preview && !settled && rollback.data?.error && <ActionRow label="重新核对发布清单" actionLabel="重新预览" theme={theme}
       disabled={busy} onPress={() => { setAccepted(false); rollback.reset(); previewAction.mutate({ operation: "preview", toTag: selected, projectId }); }} />}
@@ -67,9 +79,7 @@ export function SubscriptionSettings({ config, model, host, disabled, theme, syn
   const busy = disabled || save.isPending || sync.isPending;
   const schedule = cron.trim() !== config.schedule.syncCron ? { syncCron: cron.trim() } : undefined;
   const startup = checkOnOpen !== model.pull.checkOnOpen ? { pull: { checkOnOpen } } : undefined;
-  return <SettingsSection title="订阅设置"
-    trailing={<SaveButton dirty={Boolean(schedule || startup)} disabled={busy || !cron.trim()} busy={save.isPending} theme={theme}
-      onSave={() => save.mutate({ patch: { ...(schedule && { schedule }), ...(startup && { syncModel: startup }) } })} />}>
+  return <SettingsSection title="订阅设置">
     <SettingsCard>
       <InputRow label="同步频率" initialValue={config.schedule.syncCron}
         hint={describeCron(cron) + " · " + config.schedule.timezone + " · 按五段式 Cron 填写，如 0 */6 * * * 表示每 6 小时。推送开启时，同一任务也会推送本机规则。"}
@@ -82,6 +92,8 @@ export function SubscriptionSettings({ config, model, host, disabled, theme, syn
       {save.data?.error && <Result label="订阅设置未保存" error={save.data.error} />}
       {sync.data?.error && <Result label="同步未完成" error={sync.data.error} />}
       {sync.data?.warnings.map((warning, i) => <SettingsRow key={i} label="提示" hint={warning} />)}
+      <SaveButton dirty={Boolean(schedule || startup)} disabled={busy || !cron.trim()} busy={save.isPending} theme={theme}
+        onSave={() => save.mutate({ patch: { ...(schedule && { schedule }), ...(startup && { syncModel: startup }) } })} />
     </SettingsCard>
   </SettingsSection>;
 }

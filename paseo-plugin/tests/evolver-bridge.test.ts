@@ -2421,9 +2421,16 @@ test("guided lifecycle and stage-based UI places action options inside confirmat
   for (const source of clientSources) {
     // Other devices pull from the rules repository on their own schedule; the plugin never broadcasts.
     assert.doesNotMatch(source, /pushOnlineHosts|pushHosts|hostReport|通知其他/);
-    // Save is always visible in a section header, never inside a collapsible advanced group.
+    // U1: save lives in the card body (last action row near the edited fields), never in the
+    // heading trailing slot and never inside a collapsible advanced group.
+    assert.doesNotMatch(source, /trailing=\{[^}]*<SaveButton/, "SaveButton must not live in a heading trailing slot");
     for (const match of source.matchAll(/<SaveButton\b/g)) {
-      assert.match(source.slice(Math.max(0, match.index! - 40), match.index!), /trailing=\{\s*$/, "SaveButton must be a section trailing action");
+      const before = source.slice(0, match.index!);
+      const cardOpen = before.lastIndexOf("<SettingsCard>");
+      const cardClose = before.lastIndexOf("</SettingsCard>");
+      const saveActionOpen = before.lastIndexOf("saveAction={");
+      assert.ok(Math.max(cardOpen, saveActionOpen) > cardClose,
+        "SaveButton must sit inside a SettingsCard body or the CoreSection saveAction slot rendered in that body");
     }
     for (const group of source.matchAll(/<MoreOptions\b[\s\S]*?<\/MoreOptions>/g)) {
       assert.doesNotMatch(group[0], /SaveButton|保存/, "advanced groups must not contain save actions");
@@ -2431,7 +2438,7 @@ test("guided lifecycle and stage-based UI places action options inside confirmat
   }
   assert.doesNotMatch(common, /AdvancedCollapsible|SaveBar/);
   // Folding a single setting only adds a click, so MoreOptions shows a lone row in place.
-  assert.match(common, /if \(settingRows\(children\)\.length <= 1\) return <>\{children\}<\/>;/);
+  assert.match(common, /if \(count <= 1\) return <>\{children\}<\/>;/);
   // The rules repository is edited in 核心与维护; status and rollback don't repeat it with a jump button.
   assert.doesNotMatch(overview + ruleActions, /label="(当前)?来源"|前往核心/);
 
@@ -2439,17 +2446,19 @@ test("guided lifecycle and stage-based UI places action options inside confirmat
   const confirmBody = /export function Confirm\([\s\S]*?\n}\n/.exec(common)?.[0] ?? "";
   assert.ok(confirmBody.indexOf("</SettingsCard>}") > 0 && confirmBody.indexOf('label="取消"') > confirmBody.indexOf("</SettingsCard>}"));
 
-  // Project card: the four actions share one row.
-  const projectRow = /<ButtonRow>([\s\S]*?)<\/ButtonRow>/.exec(projects)?.[1] ?? "";
+  // Project card: the four actions share one row; the add entry is the first card's first action row.
+  const projectCards = /projects\.data\.map\(\(project\) => \([\s\S]*?\n    \)\)\}/.exec(projects)?.[0] ?? "";
+  const projectRow = /<ButtonRow>([\s\S]*?)<\/ButtonRow>/.exec(projectCards)?.[1] ?? "";
   assert.equal(projectRow.match(/<ActionButton\b/g)?.length, 4);
   for (const label of ["详情", "回滚", "卸载"]) assert.match(projectRow, new RegExp(`label="${label}"`));
   assert.match(projectRow, /<ActionButton[^>]*label=\{project\.enabled \? "停用" : "启用"\}/);
   assert.doesNotMatch(projectRow, /generationDisabled/);
-  assert.match(projects, /trailing=\{<ActionButton[^>]*label="添加项目"/);
+  assert.match(projects, /<SettingsCard>\s*<ButtonRow fill=\{false\}>\s*<ActionButton size="sm" label="添加项目"/);
+  assert.doesNotMatch(projects, /trailing=\{<ActionButton[^>]*label="添加项目"/);
   assert.match(projects, /\{addOpen && <Confirm/);
   assert.match(projects, /\{generationDisabled && <SettingsRow label="生成已关闭，项目规则不会自动进化；项目设置会保留"/);
   assert.match(projects, /const showScope = !generationDisabled && defaultScope === "global" && enabledCount > 0/);
-  assert.equal(projects.match(/\bgenerationDisabled\b/g)?.length, 5, "generation only changes project notices, not project actions");
+  assert.equal(projects.match(/\bgenerationDisabled\b/g)?.length, 4, "generation only changes project notices, not project actions");
 
   // Core lifecycle lives in one section: install/upgrade, health check, uninstall in one row.
   const coreSection = /export function CoreSection\([\s\S]*$/.exec(controls)?.[0] ?? "";
@@ -2458,18 +2467,22 @@ test("guided lifecycle and stage-based UI places action options inside confirmat
   assert.match(coreRow, /体检/);
   assert.match(coreRow, /卸载/);
 
-  // One-off action options live only inside their confirmation dialogs.
+  // One-off action options live only inside their confirmation dialogs (U2: as root-returning components).
   const uninstallConfirm = /\{uninstallOpen && <Confirm\b[\s\S]*?<\/Confirm>\}/.exec(controls)?.[0];
   assert.ok(uninstallConfirm, "uninstall switches must live inside Confirm");
-  assert.match(uninstallConfirm, /value=\{deleteConfig\}/);
-  assert.match(uninstallConfirm, /value=\{deleteData\}/);
-  assert.doesNotMatch(controls.replace(uninstallConfirm, ""), /value=\{delete(?:Config|Data)\}/);
+  assert.match(uninstallConfirm, /<UninstallOptions deleteConfig=\{deleteConfig\} deleteData=\{deleteData\}/);
+  const uninstallOptions = /function UninstallOptions\([\s\S]*?\n}\n/.exec(controls)?.[0] ?? "";
+  assert.match(uninstallOptions, /value=\{deleteConfig\}/);
+  assert.match(uninstallOptions, /value=\{deleteData\}/);
+  assert.doesNotMatch(controls.replace(uninstallConfirm, "").replace(uninstallOptions, ""), /value=\{delete(?:Config|Data)\}/);
   assert.match(controls, /\[deleteConfig, setDeleteConfig\] = useState\(false\)/);
   assert.match(controls, /\[deleteData, setDeleteData\] = useState\(false\)/);
   const installDialog = /function InstallDialog\([\s\S]*?<\/Confirm>;/.exec(controls)?.[0] ?? "";
-  assert.match(installDialog, /value=\{installScheduler\}/);
-  assert.doesNotMatch(controls.replace(installDialog, ""), /value=\{installScheduler\}/);
-  assert.match(installDialog, /mode === "setup" && <SettingsSwitch label="启用定时任务"/);
+  assert.match(installDialog, /<InstallSchedulerSwitch value=\{installScheduler\}/);
+  const installSwitch = /function InstallSchedulerSwitch\([\s\S]*?\n}\n/.exec(controls)?.[0] ?? "";
+  assert.match(installSwitch, /label="启用定时任务"/);
+  assert.doesNotMatch(controls.replace(installDialog, "").replace(installSwitch, ""), /value=\{installScheduler\}/);
+  assert.match(installDialog, /mode === "setup" && <InstallSchedulerSwitch/);
   assert.match(installDialog, /onConfirm\(mode === "setup" \? \{[^}]*installScheduler \} : \{\}\)/);
 
   assert.match(overview, /if \(!cliReady\)/);
@@ -2503,7 +2516,8 @@ test("guided lifecycle and stage-based UI places action options inside confirmat
   assertOrder(generation, ['role="evolve"', "<CollectSection", "<ModelSection", "<EvolveScheduleSection", "<PublishSection",
     'role="push"', "<Projects", "<ReportsSection", "<RecentRuns"]);
   assert.match(generation, /config && generationEnabled && <>[\s\S]*?<PublishSection[^>]*\/>\s*<\/>}/);
-  assert.match(generation, /!generationEnabled && <SettingsRow label="生成已关闭，不会扫描会话或生成规则"/);
+  assert.match(generation, /notice=\{!generationEnabled \? "生成已关闭，不会扫描会话或生成规则" : undefined\}/);
+  assert.match(syncRoles, /\{notice && <SettingsRow label=\{notice\} \/>\}/);
   assert.match(generation, /\n    <Projects[\s\S]*?generationDisabled=\{roles\.model\?\.evolve\.enabled === false\}/);
   assert.match(generation, /\{roles\.model\?\.evolve\.enabled && <SyncRoleControl role="push"/);
   // 仓库访问 in the repository box already checks push permission while push is on; no second check here.
@@ -2517,10 +2531,10 @@ test("guided lifecycle and stage-based UI places action options inside confirmat
   // Paths belong to the core: they sit in the 核心 card, and scheduler runs are listed with the scheduler.
   assertOrder(maintenance, ["<CoreWithPaths", "<RuleSettingsSection", "<SchedulerSection", 'title="对话 AI 工具"', "<RecentRuns"]);
   assert.match(settings, /const maintenanceRunCommands = \["scheduler"\] as const;/);
-  assert.match(settings, /function CoreWithPaths[\s\S]*?<CoreSection[\s\S]*?trailing=\{<SaveButton[\s\S]*?title="自定义路径"[\s\S]*?<\/CoreSection>/);
+  assert.match(settings, /function CoreWithPaths[\s\S]*?<CoreSection[\s\S]*?saveAction=\{<SaveButton[\s\S]*?title="自定义路径"[\s\S]*?<\/CoreSection>/);
   assert.doesNotMatch(settings, /PathsSection/);
   assert.doesNotMatch(controls, /自动升级来源/);
-  assert.match(controls, /<SettingsSection title="核心" trailing=\{trailing\}>[\s\S]*?label="位置"[^\n]*\n\s*\{children\}/);
+  assert.match(controls, /<SettingsSection title="核心">[\s\S]*?label="位置"[^\n]*\n\s*\{children\}\n\s*\{saveAction\}/);
   assert.doesNotMatch(maintenance + ruleSettings, /<SyncRoleControl\b|<SubscriptionSettings\b/);
   assert.match(ruleSettings, /title="规则仓库"[\s\S]*?<SettingsCard>[\s\S]*?label="仓库地址"[\s\S]*?label="仓库分支"[\s\S]*?<RepositoryCredentials[\s\S]*?<\/SettingsCard>/);
   assert.doesNotMatch(ruleCredentials, /<SettingsSection\b|<SettingsCard\b/);

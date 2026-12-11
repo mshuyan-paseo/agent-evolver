@@ -66,9 +66,8 @@ export function GenerationTab({ host, theme, status, config, syncModelV2, roles,
   // Older cores don't report a generation switch. Keep their existing evolution settings available.
   const generationEnabled = roles.model?.evolve.enabled ?? Boolean(config);
   return <>
-    {roles.model && <SyncRoleControl role="evolve" roles={roles} theme={theme}>
-      {!generationEnabled && <SettingsRow label="生成已关闭，不会扫描会话或生成规则" />}
-    </SyncRoleControl>}
+    {roles.model && <SyncRoleControl role="evolve" roles={roles} theme={theme}
+      notice={!generationEnabled ? "生成已关闭，不会扫描会话或生成规则" : undefined} />}
     {!config && <ConfigUnavailable title="规则生成" loading={configLoading} error={configError} refresh={refreshConfig} theme={theme} />}
     {config && generationEnabled && <>
       <CollectSection config={config} host={host} theme={theme} />
@@ -102,6 +101,11 @@ export function SubscriptionTab({ host, theme, status, config, roles, configErro
   </>;
 }
 
+/** U2: rows passed into CoreSection are a custom component's root return. */
+function CoreDataLocation({ status }: { status?: EvolverStatusResult }) {
+  return <SettingsRow label="数据目录" hint={status?.evolverHome ?? "未知"} />;
+}
+
 /** 核心 with the plugin's path overrides: where the core is found and where its data lives. */
 function CoreWithPaths({ host, status, coreDisabled, values, disabled, theme, save }: {
   host: string; status?: EvolverStatusResult; coreDisabled: boolean; values: EvolverSettingsValues; disabled: boolean; theme: Theme;
@@ -112,9 +116,9 @@ function CoreWithPaths({ host, status, coreDisabled, values, disabled, theme, sa
   const custom = Boolean(values.cliPath || values.evolverHome);
   const dirty = cliPath.trim() !== values.cliPath || evolverHome.trim() !== values.evolverHome;
   return <CoreSection host={host} status={status} disabled={coreDisabled} theme={theme}
-    trailing={<SaveButton dirty={dirty} busy={false} disabled={disabled} theme={theme}
+    saveAction={<SaveButton dirty={dirty} busy={false} disabled={disabled} theme={theme}
       onSave={() => save({ cliPath: cliPath.trim(), evolverHome: evolverHome.trim() })} />}>
-    <SettingsRow label="数据目录" hint={status?.evolverHome ?? "未知"} />
+    <CoreDataLocation status={status} />
     <MoreOptions title="自定义路径" summary={custom ? "已自定义" : "自动查找"} defaultOpen={custom} theme={theme}>
       <InputRow label="核心命令路径" hint="留空自动查找" initialValue={values.cliPath} onChangeText={setCliPath} disabled={disabled} theme={theme} stacked />
       <InputRow label="数据目录" hint="留空使用默认目录" initialValue={values.evolverHome} onChangeText={setHome} disabled={disabled} theme={theme} stacked />

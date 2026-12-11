@@ -204,19 +204,32 @@ function requireCleanDev() {
   }
 }
 
-// COMMON-R6 §1.3: the plugin import boundary gate is a release blocker. The
-// worktree is clean and equal to `base` here, so checking the working tree is
-// checking the released tree. Metadata-only fixture repos without the plugin
-// gate script skip it; any repo that ships the script must pass it.
-function requireImportBoundary(base) {
-  const script = 'paseo-plugin/scripts/check-import-boundary.mjs';
-  if (!hasPath(base, script)) return;
-  const result = spawnSync(process.execPath, ['scripts/check-import-boundary.mjs'], {
-    cwd: join(cwd, 'paseo-plugin'), encoding: 'utf8', windowsHide: true,
-  });
-  if (result.error) throw new Error('Import boundary check could not run: ' + result.error.message);
+// COMMON-R6 §4.1: the plugin build:check gate (canonical import boundary + UI
+// contract) is a release blocker. The worktree is clean and equal to `base`
+// here, so checking the working tree is checking the released tree. Repos
+// whose plugin package.json declares no build:check script skip the gate.
+function requirePluginBuildCheck(base) {
+  const pluginPkg = readJson(base, PLUGIN_PACKAGE);
+  if (!pluginPkg.scripts || !pluginPkg.scripts['build:check']) return;
+  const pluginDir = join(cwd, 'paseo-plugin');
+  const npmExecPath = process.env.npm_execpath;
+  let result;
+  if (npmExecPath && /\.(?:c|m)?js$/i.test(npmExecPath)) {
+    result = spawnSync(process.execPath, [npmExecPath, 'run', 'build:check'], {
+      cwd: pluginDir, encoding: 'utf8', windowsHide: true,
+    });
+  } else if (process.platform === 'win32') {
+    result = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm.cmd', 'run', 'build:check'], {
+      cwd: pluginDir, encoding: 'utf8', windowsHide: true,
+    });
+  } else {
+    result = spawnSync('npm', ['run', 'build:check'], {
+      cwd: pluginDir, encoding: 'utf8', windowsHide: true,
+    });
+  }
+  if (result.error) throw new Error('Plugin build:check could not run: ' + result.error.message);
   if (result.status !== 0) {
-    throw new Error('Import boundary check failed (release aborted):\n' +
+    throw new Error('Plugin build:check failed (release aborted):\n' +
       ((result.stderr || result.stdout || '').trim() || 'exit ' + result.status));
   }
 }
@@ -250,7 +263,7 @@ function release(input) {
   cwd = git(['rev-parse', '--show-toplevel']);
   requireCleanDev();
   const base = git(['rev-parse', 'HEAD']);
-  requireImportBoundary(base);
+  requirePluginBuildCheck(base);
   const { version, current, edits } = prepareMetadata(base, input);
   const tag = 'v' + version;
   const tagRef = 'refs/tags/' + tag;

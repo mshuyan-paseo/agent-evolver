@@ -216,7 +216,39 @@ test('rolls back all 6 managed files and leaves dev and tag unchanged if Git rej
   assert.match(readRaw('paseo-plugin/shared/version.ts'), /export const pluginVersion = "0\.10\.5";/);
 });
 
-test('release runs the plugin import boundary gate and aborts on violations without moving refs', (t) => {
+test('blocks release when plugin build:check fails and leaves worktree, HEAD and tags untouched', (t) => {
+  const { cwd, git, read, run } = fixture(t);
+  const pluginPkgPath = join(cwd, 'paseo-plugin/package.json');
+  const pkg = JSON.parse(readFileSync(pluginPkgPath, 'utf8'));
+  pkg.scripts = { 'build:check': 'node -e "process.exit(1)"' };
+  writeFileSync(pluginPkgPath, JSON.stringify(pkg, null, 2) + '\n');
+  git('add', '.');
+  git('commit', '-qm', 'Plugin build:check failure stub');
+  const head = git('rev-parse', 'HEAD');
+  const result = run('patch');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /build:check failed/);
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.equal(git('tag', '--list'), '');
+  assert.equal(git('status', '--porcelain'), '');
+  assert.equal(read('paseo-plugin/package.json').version, '0.10.5');
+});
+
+test('completes release when plugin build:check passes', (t) => {
+  const { cwd, git, read, run } = fixture(t);
+  const pluginPkgPath = join(cwd, 'paseo-plugin/package.json');
+  const pkg = JSON.parse(readFileSync(pluginPkgPath, 'utf8'));
+  pkg.scripts = { 'build:check': 'node -e "process.exit(0)"' };
+  writeFileSync(pluginPkgPath, JSON.stringify(pkg, null, 2) + '\n');
+  git('add', '.');
+  git('commit', '-qm', 'Plugin build:check success stub');
+  const result = run('patch');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(read('paseo-plugin/package.json').version, '0.10.6');
+  assert.equal(git('tag', '--list'), 'v0.10.6');
+});
+
+test('release runs the real plugin build:check gate and aborts on violations without moving refs', (t) => {
   const { cwd, git, run } = fixture(t);
   const realPlugin = fileURLToPath(new URL('../paseo-plugin/', import.meta.url));
   const write = (file, value) => {
@@ -225,8 +257,13 @@ test('release runs the plugin import boundary gate and aborts on violations with
     writeFileSync(target, value);
   };
   write('.gitignore', 'node_modules/\n');
-  write('paseo-plugin/scripts/check-import-boundary.mjs',
-    readFileSync(join(realPlugin, 'scripts/check-import-boundary.mjs'), 'utf8'));
+  for (const script of ['check-import-boundary.mjs', 'check-ui-contract.mjs']) {
+    write(join('paseo-plugin/scripts', script), readFileSync(join(realPlugin, 'scripts', script), 'utf8'));
+  }
+  const pluginPkgPath = join(cwd, 'paseo-plugin/package.json');
+  const pkg = JSON.parse(readFileSync(pluginPkgPath, 'utf8'));
+  pkg.scripts = { 'build:check': 'node scripts/check-import-boundary.mjs && node scripts/check-ui-contract.mjs' };
+  writeFileSync(pluginPkgPath, JSON.stringify(pkg, null, 2) + '\n');
   write('paseo-plugin/index.server.ts', 'import fs from "node:fs";\nexport const x = fs;\n');
   write('paseo-plugin/index.client.tsx', 'export const x = 1;\n');
   // Make the real typescript package resolvable from the disposable fixture
@@ -234,7 +271,7 @@ test('release runs the plugin import boundary gate and aborts on violations with
   mkdirSync(join(cwd, 'paseo-plugin/node_modules'), { recursive: true });
   symlinkSync(join(realPlugin, 'node_modules/typescript'), join(cwd, 'paseo-plugin/node_modules/typescript'), 'junction');
   git('add', '.');
-  git('commit', '-qm', 'Plugin sources with the boundary gate');
+  git('commit', '-qm', 'Plugin sources with the canonical build:check gate');
 
   const ok = run('patch');
   assert.equal(ok.status, 0, ok.stderr);
@@ -246,7 +283,7 @@ test('release runs the plugin import boundary gate and aborts on violations with
   const head = git('rev-parse', 'HEAD');
   const bad = run('patch');
   assert.notEqual(bad.status, 0);
-  assert.match(bad.stderr, /Import boundary check failed/i);
+  assert.match(bad.stderr, /build:check failed/);
   assert.match(bad.stderr, /node:fs/);
   assert.equal(git('rev-parse', 'HEAD'), head);
   assert.equal(git('tag', '--list'), 'v0.10.6');
