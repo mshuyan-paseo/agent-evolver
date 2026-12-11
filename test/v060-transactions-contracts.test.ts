@@ -424,6 +424,9 @@ test("Windows task re-install restores the original XML and removes only newly r
   const command: string[][] = [];
   const original = '<Task><Actions><Exec><Command>previous.exe</Command></Exec></Actions></Task>';
   let restored = "";
+  // R4 F6: capture wrapper bytes at /Create time; a failed install rolls the
+  // created wrapper files back, so they cannot be read afterwards.
+  const wrapperAtCreate = new Map<string, Buffer>();
   const r = installScheduler(f.config, f.paths, {
     backend: "windows-task", platform: "win32", cliEntryPath: cli,
     schtasksExec(args) {
@@ -434,7 +437,13 @@ test("Windows task re-install restores the original XML and removes only newly r
         throw new Error("Task not found");
       }
       if (args.includes("/XML")) restored = fs.readFileSync(args[args.indexOf("/XML") + 1]!, "utf16le");
-      else if (action === "/Create" && task?.endsWith("Weekly")) throw new Error("Injected failure");
+      else if (action === "/Create") {
+        const tr = args[args.indexOf("/TR") + 1]!;
+        const wrapper = /^"[^"]+" \/\/B \/\/E:JScript "([^"]+)"$/.exec(tr)?.[1];
+        assert.ok(wrapper, tr);
+        wrapperAtCreate.set(task!, fs.readFileSync(wrapper));
+        if (task?.endsWith("Weekly")) throw new Error("Injected failure");
+      }
       return "";
     },
   });
@@ -442,7 +451,26 @@ test("Windows task re-install restores the original XML and removes only newly r
   assert.ok(restored.includes(original));
   const creates = command.filter((args) => args[0] === "/Create" && args.includes("/TR"));
   assert.equal(creates.length, 3);
-  assert.ok(creates.every((args) => args[args.indexOf("/TR") + 1]?.endsWith(' --evolver-home "' + f.paths.evolverHome + '"')));
+  // R4 F6 item 2: /TR invokes the hidden wscript+JScript wrapper; the
+  // --evolver-home argument stays in the embedded CLI command line inside the
+  // generated wrapper file.
+  const wscript = path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "wscript.exe");
+  for (const args of creates) {
+    const tr = args[args.indexOf("/TR") + 1]!;
+    const parsed = /^"([^"]+)" \/\/B \/\/E:JScript "([^"]+)"$/.exec(tr);
+    assert.ok(parsed, tr);
+    assert.equal(parsed[1], wscript);
+    const raw = wrapperAtCreate.get(args[2]!)!;
+    assert.equal(raw[0], 0xff, "wrapper must be UTF-16LE with BOM");
+    assert.equal(raw[1], 0xfe);
+    const text = raw.toString("utf16le").replace(/^\uFEFF/, "");
+    const embedded = /^var command = "((?:[^"\\]|\\.)*)";\r?$/m.exec(text)?.[1];
+    assert.ok(embedded, "wrapper must embed the CLI command line");
+    const cmdline = embedded.replace(/\\(u[0-9a-fA-F]{4}|["\\])/g, (_m, g: string) =>
+      g[0] === "u" ? String.fromCharCode(Number.parseInt(g.slice(1), 16)) : g);
+    assert.ok(cmdline.endsWith(' --evolver-home "' + f.paths.evolverHome + '"'), cmdline);
+    assert.ok(!fs.existsSync(parsed[2]!), "created wrappers must be rolled back with the failed install");
+  }
   const deletes = command.filter((args) => args[0] === "/Delete").map((args) => args[2]);
   assert.match(creates[0]![2]!, /^\\AgentEvolver-[0-9a-f]{12}\\Sync$/);
   assert.deepEqual(deletes, [creates[1]![2]]);

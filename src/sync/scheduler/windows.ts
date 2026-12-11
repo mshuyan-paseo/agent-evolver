@@ -5,9 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import type { EvolverPaths } from "../../paths.js";
 import type { EvolverConfig } from "../../types.js";
+import { writeFileAtomic } from "../../utils/fs.js";
 import { resolveStandaloneNode } from "../../utils/standalone-node.mjs";
 import { isWindows } from "../../utils/platform.js";
-import { DEFAULT_EXEC_TIMEOUT_MS, DOW_NAMES, SCHEDULER_TRIGGER, errMessage, pad2, requireExecutor, schedulerRollback, xmlEscape } from "./shared.js";
+import { DEFAULT_EXEC_TIMEOUT_MS, DOW_NAMES, SCHEDULER_TRIGGER, errMessage, pad2, requireExecutor, restoreSchedulerFile, schedulerRollback, snapshotSchedulerFiles, xmlEscape } from "./shared.js";
 import { calendarSlotKeys, hostDate, hostSchedulePlans, selectedTask } from "./plan.js";
 import { SCHEDULER_TASK_KINDS, type SchedulerAdapter, type SchedulerOptions, type SchedulerResult, type SchedulerTaskKind } from "./types.js";
 
@@ -24,6 +25,88 @@ function windowsTaskNames(paths: EvolverPaths): string[] {
   const custom = windowsEvolverHome(paths);
   const suffix = custom ? "-" + createHash("sha256").update(custom).digest("hex").slice(0, 12) : "";
   return WINDOWS_TASK_LABELS.map((label) => "\\AgentEvolver" + suffix + "\\" + label);
+}
+
+// ---------------------------------------------------------------------------
+// Hidden launch: Task Scheduler runs wscript.exe (a GUI-subsystem binary, so
+// no console appears) with //B //E:JScript on a generated wrapper. The wrapper
+// starts the original node command line with WshShell.Run(cmd, 0, true) —
+// window style 0 (SW_HIDE) and wait — and quits with the child's exit code so
+// LastTaskResult stays truthful. Environment and working directory are pure
+// inheritance; the InteractiveToken logon type is never changed. JScript is
+// not part of the VBScript deprecation; .vbs is deliberately not used.
+// See fix-r4 design/agent-evolver.md for the option comparison and evidence.
+// ---------------------------------------------------------------------------
+
+const WRAPPER_MARKER = "// agent-evolver scheduler wrapper (generated; do not edit).";
+
+export function windowsWscriptPath(): string {
+  return path.win32.join(process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows", "System32", "wscript.exe");
+}
+
+export function windowsWrapperPath(paths: EvolverPaths, kind: SchedulerTaskKind): string {
+  return path.join(paths.evolverHome, "scheduler", kind + ".js");
+}
+
+function escapeJScriptString(value: string): string {
+  return value.replace(/[\\"\u0000-\u001f]/g, (ch) =>
+    ch === "\\" ? "\\\\" : ch === '"' ? '\\"' : "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+export function renderSchedulerWrapper(commandLine: string): string {
+  return [
+    WRAPPER_MARKER,
+    "// Hidden launch for Windows Task Scheduler: no console window, and the",
+    "// CLI exit code is returned to the Task Scheduler (LastTaskResult).",
+    'var shell = new ActiveXObject("WScript.Shell");',
+    'var command = "' + escapeJScriptString(commandLine) + '";',
+    "var code = 1;",
+    "try { code = shell.Run(command, 0, true); } catch (err) { code = 1; }",
+    "WScript.Quit(code);",
+    "",
+  ].join("\r\n");
+}
+
+export function writeSchedulerWrapper(file: string, commandLine: string): boolean {
+  // UTF-16LE + BOM: WSH reads ANSI otherwise and mangles CJK/space paths.
+  const next = Buffer.from("\uFEFF" + renderSchedulerWrapper(commandLine), "utf16le");
+  try { if (fs.readFileSync(file).equals(next)) return false; } catch { /* missing or unreadable: rewrite */ }
+  writeFileAtomic(file, next);
+  return true;
+}
+
+export function readSchedulerWrapper(file: string): string | undefined {
+  try {
+    const raw = fs.readFileSync(file);
+    const text = raw[0] === 0xff && raw[1] === 0xfe ? raw.toString("utf16le").replace(/^\uFEFF/, "") : raw.toString("utf8");
+    // The marker is the ownership signal: never treat a user file as ours.
+    return text.startsWith(WRAPPER_MARKER) ? text : undefined;
+  } catch { return undefined; }
+}
+
+export function schedulerWrapperCommand(wrapperText: string): string | undefined {
+  const match = /^var command = "((?:[^"\\]|\\.)*)";\r?$/m.exec(wrapperText);
+  if (!match) return undefined;
+  return match[1]!.replace(/\\(u[0-9a-fA-F]{4}|["\\])/g, (_m, group: string) =>
+    group[0] === "u" ? String.fromCharCode(Number.parseInt(group.slice(1), 16)) : group);
+}
+
+function commandTokens(commandLine: string): Array<{ value: string; end: number }> {
+  return [...commandLine.matchAll(/(?:[^\s"]+|"[^"]*")+/g)]
+    .map((match) => ({ value: match[0].replaceAll('"', ""), end: match.index! + match[0].length }));
+}
+
+function isWscriptCommand(command: string): boolean {
+  return path.win32.basename(command).toLowerCase() === "wscript.exe";
+}
+
+/** The wrapper script path from `//B //E:JScript "<path>"` task arguments. */
+function wrapperInvocation(argsText: string): string | undefined {
+  for (const token of commandTokens(argsText)) {
+    if (token.value.startsWith("//")) continue;
+    return path.win32.isAbsolute(token.value) && token.value.toLowerCase().endsWith(".js") ? token.value : undefined;
+  }
+  return undefined;
 }
 
 function defaultSchtasks(args: string[]): string {
@@ -199,6 +282,17 @@ function legacyWindowsTasks(paths: EvolverPaths, schtasks: SchtasksExec): Map<st
         matches.set(name, xml);
         break;
       }
+      // A migrated legacy task no longer carries --evolver-home in Arguments;
+      // ownership then follows the wrapper location inside this evolver home.
+      const commandValue = decodeTaskXml(commandText ?? "").trim().replace(/^"(.*)"$/, "$1");
+      if (isWscriptCommand(commandValue)) {
+        const wrapper = wrapperInvocation(decodeTaskXml(argumentText ?? ""));
+        const rel = wrapper ? path.win32.relative(home, normalizeWindowsPath(wrapper)) : "";
+        if (rel && !rel.startsWith("..") && !path.win32.isAbsolute(rel)) {
+          matches.set(name, xml);
+          break;
+        }
+      }
     }
   }
   return matches;
@@ -231,36 +325,95 @@ const taskExecPattern = /<Exec(?:\s[^>]*)?>([\s\S]*?)<\/Exec>/gi;
 const taskCommandPattern = /(<Command>)([\s\S]*?)(<\/Command>)/i;
 const taskArgumentsPattern = /(<Arguments>)([\s\S]*?)(<\/Arguments>)/i;
 
-function taskCommand(xml: string): string | undefined {
+function taskAction(xml: string): { command: string; argsText: string } | undefined {
   const actions = [...xml.matchAll(taskExecPattern)];
   const command = actions.length === 1 ? taskCommandPattern.exec(actions[0]![1]!)?.[2] : undefined;
-  return command === undefined ? undefined : decodeTaskXml(command).trim().replace(/^"(.*)"$/, "$1");
+  if (command === undefined) return undefined;
+  const args = taskArgumentsPattern.exec(actions[0]![1]!)?.[2];
+  return {
+    command: decodeTaskXml(command).trim().replace(/^"(.*)"$/, "$1"),
+    argsText: args === undefined ? "" : decodeTaskXml(args),
+  };
+}
+
+/**
+ * The node executable an action actually launches: the Command itself for the
+ * legacy direct form, or the first token embedded in the generated wrapper.
+ */
+function taskActionNode(xml: string): { wrapper: boolean; nodePath: string | undefined } {
+  const action = taskAction(xml);
+  if (!action) return { wrapper: false, nodePath: undefined };
+  if (!isWscriptCommand(action.command)) return { wrapper: false, nodePath: action.command };
+  const wrapper = wrapperInvocation(action.argsText);
+  const text = wrapper ? readSchedulerWrapper(wrapper) : undefined;
+  const command = text ? schedulerWrapperCommand(text) : undefined;
+  return { wrapper: true, nodePath: command ? commandTokens(command)[0]?.value : undefined };
 }
 
 function encodeTaskXml(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-function refreshTaskAction(xml: string, nodeExecPath: string, cliEntryPath: string): string {
-  if (!taskCommand(xml)) throw new Error("Expected one Windows task Exec action with a Command");
+function withWrapperAction(xml: string, wrapperPath: string): string {
+  const wscript = windowsWscriptPath();
+  const invocation = '//B //E:JScript "' + wrapperPath + '"';
   return xml.replace(taskExecPattern, (exec) => {
-    const args = taskArgumentsPattern.exec(exec)?.[2];
-    // Migrate old CLI entry paths, but keep the existing argument text intact
-    // when it already targets the managed core. Preserve all trailing arguments.
-    const cliToken = args === undefined ? undefined : /^(\s*)(?:"([^"]+)"|&quot;(.+?)&quot;|([^\s]+))/i.exec(args);
-    const oldCli = cliToken ? decodeTaskXml(cliToken[2] ?? cliToken[3] ?? cliToken[4] ?? "") : "";
+    const next = exec.replace(taskCommandPattern, (_m, start: string, previous: string, end: string) => {
+      const quoted = decodeTaskXml(previous).trim().startsWith('"');
+      return start + encodeTaskXml(quoted ? '"' + wscript + '"' : wscript) + end;
+    });
+    return taskArgumentsPattern.test(next)
+      ? next.replace(taskArgumentsPattern, (_m, start: string, _previous: string, end: string) => start + encodeTaskXml(invocation) + end)
+      : next.replace(/<\/Exec>/i, "<Arguments>" + encodeTaskXml(invocation) + "</Arguments></Exec>");
+  });
+}
+
+function wrapperActionMatches(xml: string, wrapperPath: string, nodeExecPath: string, cliEntryPath: string): boolean {
+  const action = taskAction(xml);
+  if (!action || !isWscriptCommand(action.command)) return false;
+  const invoked = wrapperInvocation(action.argsText);
+  if (!invoked || normalizeWindowsPath(invoked) !== normalizeWindowsPath(wrapperPath)) return false;
+  const text = readSchedulerWrapper(wrapperPath);
+  const command = text ? schedulerWrapperCommand(text) : undefined;
+  const tokens = command ? commandTokens(command) : [];
+  return tokens.length >= 2 &&
+    normalizeWindowsPath(tokens[0]!.value) === normalizeWindowsPath(nodeExecPath) &&
+    normalizeWindowsPath(tokens[1]!.value) === normalizeWindowsPath(cliEntryPath);
+}
+
+/**
+ * Upgrade one task action to the hidden wrapper launch. The existing CLI
+ * argument tail is preserved verbatim (direct form: from Arguments; wrapper
+ * form: from the embedded command line). A lost/corrupt wrapper falls back to
+ * the canonical invocation supplied by the caller. Writes the wrapper file;
+ * callers snapshot it beforehand so rollback can restore the exact bytes.
+ */
+function refreshTaskAction(xml: string, nodeExecPath: string, cliEntryPath: string, wrapperPath: string, fallbackArgsText: string): { xml: string; wrapperWritten: boolean } {
+  const action = taskAction(xml);
+  if (!action) throw new Error("Expected one Windows task Exec action with a Command");
+  let commandLine: string | undefined;
+  if (isWscriptCommand(action.command)) {
+    const currentWrapper = wrapperInvocation(action.argsText);
+    const text = currentWrapper ? readSchedulerWrapper(currentWrapper) : undefined;
+    const embedded = text ? schedulerWrapperCommand(text) : undefined;
+    const tokens = embedded ? commandTokens(embedded) : [];
+    if (tokens.length >= 2 && path.win32.basename(tokens[1]!.value).toLowerCase() === "cli.js") {
+      commandLine = '"' + nodeExecPath + '" "' + cliEntryPath + '"' + embedded!.slice(tokens[1]!.end);
+    }
+  } else {
+    // Migrate the legacy direct-node action, keeping the existing argument
+    // text intact when it already targets the managed core.
+    const cliToken = /^(\s*)(?:"([^"]+)"|([^\s]+))/.exec(action.argsText);
+    const oldCli = cliToken ? (cliToken[2] ?? cliToken[3] ?? "") : "";
     if (!oldCli || !(path.isAbsolute(oldCli) || path.win32.isAbsolute(oldCli)) ||
       path.win32.basename(oldCli).toLowerCase() !== "cli.js") {
       throw new Error("Cannot identify the existing agent-evolver CLI in Windows task Arguments");
     }
-    const action = exec.replace(taskCommandPattern, (_m, start: string, previous: string, end: string) => {
-      const quoted = decodeTaskXml(previous).trim().startsWith('"');
-      return start + encodeTaskXml(quoted ? '"' + nodeExecPath + '"' : nodeExecPath) + end;
-    });
-    return normalizeWindowsPath(oldCli) === normalizeWindowsPath(cliEntryPath) ? action :
-      action.replace(taskArgumentsPattern, (_m, start: string, _previous: string, end: string) =>
-        start + cliToken![1] + '"' + encodeTaskXml(cliEntryPath) + '"' + args!.slice(cliToken![0].length) + end);
-  });
+    commandLine = '"' + nodeExecPath + '" "' + cliEntryPath + '"' + action.argsText.slice(cliToken![0].length);
+  }
+  if (commandLine === undefined) commandLine = '"' + nodeExecPath + '" "' + cliEntryPath + '" ' + fallbackArgsText;
+  const wrapperWritten = writeSchedulerWrapper(wrapperPath, commandLine);
+  return { xml: withWrapperAction(xml, wrapperPath), wrapperWritten };
 }
 
 function installWindowsTask(
@@ -301,6 +454,9 @@ function installWindowsTask(
   const registered: string[] = [];
   const attempted: string[] = [];
   const localWarnings: string[] = [];
+  const filesWritten: string[] = [];
+  const wrapperFiles = [...new Set(selected.map((spec) => windowsWrapperPath(paths, spec.kind)))];
+  const wrapperSnapshot = snapshotSchedulerFiles(wrapperFiles);
   try {
     for (const name of refresh ? [] : legacy.keys()) {
       retiredLegacy.push(name);
@@ -309,9 +465,13 @@ function installWindowsTask(
     for (const spec of selected) {
       const original = refresh ? before.get(spec.name) : undefined;
       const model = config.syncModel ? windowsModelSchedule(config, spec.kind, opts) : undefined;
+      const wrapperPath = windowsWrapperPath(paths, spec.kind);
+      const cliArgsText = spec.args + " " + SCHEDULER_TRIGGER.join(" ") + homeArg;
       if (original) {
         const enabled = opts?.taskChanges?.[spec.kind] ?? taskEnabled(original);
-        let updatedXml = refreshTaskAction(original, nodeExecPath, cliEntryPath);
+        const refreshed = refreshTaskAction(original, nodeExecPath, cliEntryPath, wrapperPath, cliArgsText);
+        if (refreshed.wrapperWritten) filesWritten.push(wrapperPath);
+        let updatedXml = refreshed.xml;
         if (model && (readWindowsCalendar(original) !== model.signature || taskEnabled(original) !== enabled)) {
           updatedXml = refreshTaskSchedule(updatedXml, model.xml, enabled);
         }
@@ -320,7 +480,7 @@ function installWindowsTask(
           restoreWindowsTask(schtasks, spec.name, updatedXml);
           const actual = snapshotWindowsTask(schtasks, spec.name, Boolean(model));
           if (!actual || taskEnabled(actual) !== enabled ||
-              normalizeWindowsPath(taskCommand(actual) ?? "") !== normalizeWindowsPath(nodeExecPath) ||
+              !wrapperActionMatches(actual, wrapperPath, nodeExecPath, cliEntryPath) ||
               (model && readWindowsCalendar(actual) !== model.signature)) {
             throw new Error("Windows task action, trigger or enabled state did not match after refresh: " + spec.name);
           }
@@ -328,7 +488,10 @@ function installWindowsTask(
       } else {
         const schedule: WindowsSchedule = model ?? windowsScheduleArgs(spec.cron, spec.name, spec.fallback);
         if (schedule.warning) localWarnings.push(schedule.warning);
-        const tr = '"' + nodeExecPath + '" "' + cliEntryPath + '" ' + spec.args + " " + SCHEDULER_TRIGGER.join(" ") + homeArg;
+        if (writeSchedulerWrapper(wrapperPath, '"' + nodeExecPath + '" "' + cliEntryPath + '" ' + cliArgsText)) {
+          filesWritten.push(wrapperPath);
+        }
+        const tr = '"' + windowsWscriptPath() + '" //B //E:JScript "' + wrapperPath + '"';
         attempted.push(spec.name);
         schtasks(["/Create", "/TN", spec.name, ...schedule.args, "/TR", tr, "/F"]);
         registered.push(spec.name);
@@ -338,6 +501,9 @@ function installWindowsTask(
     }
   } catch (err) {
     schedulerRollback("schtasks /Create failed", err, (attempt) => {
+      // Restore wrapper bytes before task XML so a restored action never points
+      // at a half-upgraded wrapper.
+      for (const file of wrapperFiles) attempt(() => restoreSchedulerFile(file, wrapperSnapshot.get(file)));
       for (const name of attempted) {
         const xml = before.get(name);
         if (xml !== undefined) {
@@ -353,7 +519,7 @@ function installWindowsTask(
   warnings.push(...localWarnings);
   return {
     backend: "windows-task",
-    filesWritten: [],
+    filesWritten,
     cronLines: [],
     warnings,
     tasks: registered,
@@ -378,9 +544,9 @@ export const windowsAdapter = {
             try { expected = resolveStandaloneNode(paths.evolverHome); }
             catch (error) { nodeError = errMessage(error); }
           }
-          const command = taskCommand(xml);
-          const actionError = expected && command && path.win32.isAbsolute(command) && normalizeWindowsPath(command) === normalizeWindowsPath(expected)
-            ? undefined : task + ": unhealthy command " + (command ?? "(unreadable)") +
+          const { wrapper, nodePath } = taskActionNode(xml);
+          const actionError = expected && nodePath && path.win32.isAbsolute(nodePath) && normalizeWindowsPath(nodePath) === normalizeWindowsPath(expected)
+            ? undefined : task + (wrapper ? ": unhealthy hidden-launch wrapper " : ": unhealthy command ") + (nodePath ?? "(unreadable)") +
               (expected ? "; expected standalone Node " + expected : "; " + nodeError) + ". " + taskNodeRepair;
           return [{ kind: SCHEDULER_TASK_KINDS[i]!, name: task!, enabled: taskEnabled(xml), schedule: readWindowsCalendar(xml), actionError }];
         });
@@ -401,6 +567,13 @@ export const windowsAdapter = {
           removedTasks.push(name);
         } catch {
           // task absent or schtasks unavailable
+        }
+      }
+      for (const kind of SCHEDULER_TASK_KINDS) {
+        const file = windowsWrapperPath(paths, kind);
+        // Only generated wrappers carry the marker; user files stay untouched.
+        if (readSchedulerWrapper(file) !== undefined) {
+          try { fs.rmSync(file, { force: true }); } catch { /* best effort */ }
         }
       }
     }
@@ -427,13 +600,13 @@ export const windowsAdapter = {
         try { expected = resolveStandaloneNode(paths.evolverHome); }
         catch (error) { nodeError = errMessage(error); }
       }
-      const actual = taskCommand(xml);
-      if (expected && actual && path.win32.isAbsolute(actual) &&
-          normalizeWindowsPath(actual) === normalizeWindowsPath(expected)) {
+      const { wrapper, nodePath } = taskActionNode(xml);
+      if (expected && nodePath && path.win32.isAbsolute(nodePath) &&
+          normalizeWindowsPath(nodePath) === normalizeWindowsPath(expected)) {
         valid++;
-        details.push(name + ": registered, standalone Node " + actual);
+        details.push(name + ": registered, standalone Node " + nodePath + (wrapper ? " (hidden wrapper)" : ""));
       } else {
-        details.push(name + ": unhealthy command " + (actual ?? "(unreadable)") +
+        details.push(name + (wrapper ? ": unhealthy hidden-launch wrapper " : ": unhealthy command ") + (nodePath ?? "(unreadable)") +
           (expected ? "; expected standalone Node " + expected : "; " + nodeError) + ". " + taskNodeRepair);
       }
     }

@@ -376,6 +376,11 @@ test("windows-task: 3 /Create with schedules and quoted /TR, uninstall /Delete, 
       ["\\AgentEvolver\\EvolveDaily", "/SC DAILY /ST 03:00", "evolve --mode daily"],
       ["\\AgentEvolver\\EvolveWeekly", "/SC WEEKLY /D SUN /ST 04:00", "evolve --mode weekly"],
     ];
+    // R4 F6 item 2: tasks launch through a generated wscript+JScript wrapper
+    // (hidden window, exit code passthrough); the node command line lives in
+    // the wrapper file instead of /TR.
+    const wscript = path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "wscript.exe");
+    const kindByLabel: Record<string, string> = { Sync: "sync", EvolveDaily: "daily", EvolveWeekly: "weekly" };
     for (const [name, schedule, args] of expectations) {
       const call = byName.get(name);
       assert.ok(call, `missing /Create for ${name}`);
@@ -384,7 +389,20 @@ test("windows-task: 3 /Create with schedules and quoted /TR, uninstall /Delete, 
       assert.ok(call.join(" ").includes(schedule), `schedule mismatch for ${name}: ${call.join(" ")}`);
       const trIdx = call.indexOf("/TR");
       assert.ok(trIdx !== -1);
-      assert.equal(call[trIdx + 1], `"${process.execPath}" "${FAKE_CLI}" ${args} --trigger scheduler`);
+      const kind = kindByLabel[name.split("\\").pop()!]!;
+      const wrapper = path.join(sb.paths.evolverHome, "scheduler", kind + ".js");
+      assert.equal(call[trIdx + 1], `"${wscript}" //B //E:JScript "${wrapper}"`);
+      const raw = fs.readFileSync(wrapper);
+      assert.equal(raw[0], 0xff, "wrapper must be UTF-16LE with BOM");
+      assert.equal(raw[1], 0xfe);
+      const text = raw.toString("utf16le").replace(/^\uFEFF/, "");
+      const embedded = /^var command = "((?:[^"\\]|\\.)*)";\r?$/m.exec(text)?.[1];
+      assert.ok(embedded, "wrapper must embed the CLI command line");
+      const command = embedded.replace(/\\(u[0-9a-fA-F]{4}|["\\])/g, (_m, g: string) =>
+        g[0] === "u" ? String.fromCharCode(Number.parseInt(g.slice(1), 16)) : g);
+      assert.equal(command, `"${process.execPath}" "${FAKE_CLI}" ${args} --trigger scheduler`);
+      assert.ok(text.includes("shell.Run(command, 0, true)"));
+      assert.ok(text.includes("WScript.Quit(code)"));
     }
 
     // uninstall: /Delete /TN <name> /F for all 3 tasks

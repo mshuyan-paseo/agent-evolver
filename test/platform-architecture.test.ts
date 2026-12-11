@@ -178,16 +178,20 @@ for (const platform of platforms) {
           calls.push("windows:" + op);
           const name = args[args.indexOf("/TN") + 1];
           if (op === "/Create") {
+            // R4 F6: the action is now `wscript //B //E:JScript "<wrapper>"`;
+            // keep both Command and Arguments so health inspection can resolve
+            // the wrapper's embedded node path.
             const action = args[args.indexOf("/TR") + 1]!;
-            const command = /^"([^"]+)"/.exec(action)?.[1];
-            assert.ok(command);
-            windowsActions.set(name!, command.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"));
+            const parsed = /^"([^"]+)"\s+([\s\S]*)$/.exec(action);
+            assert.ok(parsed);
+            const escape = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+            windowsActions.set(name!, "<Command>" + escape(parsed[1]!) + "</Command><Arguments>" + escape(parsed[2]!) + "</Arguments>");
           }
           if (op === "/Delete") windowsActions.delete(name!);
           if (op === "/Query" && args.includes("/TN")) {
-            const command = windowsActions.get(name!);
-            if (!command) throw new Error("The system cannot find the file specified");
-            if (args.includes("/XML")) return "<Task><Actions><Exec><Command>" + command + "</Command></Exec></Actions></Task>";
+            const action = windowsActions.get(name!);
+            if (!action) throw new Error("The system cannot find the file specified");
+            if (args.includes("/XML")) return "<Task><Actions><Exec>" + action + "</Exec></Actions></Task>";
           }
           return "";
         },
@@ -195,7 +199,7 @@ for (const platform of platforms) {
       const backend = fallback ? "cron" : platformChain(platform)[0];
       const result = installScheduler(config, paths, opts);
       assert.equal(result.backend, backend, result.warnings.join("\n"));
-      assert.equal(result.filesWritten.length, backend === "systemd" ? 6 : backend === "launchd" ? 3 : 0);
+      assert.equal(result.filesWritten.length, backend === "systemd" ? 6 : backend === "launchd" ? 3 : backend === "windows-task" ? 3 : 0);
       assert.equal(result.tasks?.length ?? 0, backend === "windows-task" ? 3 : 0);
       assert.equal(result.cronLines.length, backend === "cron" ? 3 : 0);
       const health = checkSchedulerHealth(config, { ...opts, paths });

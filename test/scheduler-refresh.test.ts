@@ -181,8 +181,30 @@ test("Windows upgrade refreshes only existing tasks and preserves each Enabled s
   const result = installScheduler(config, paths, opts);
   assert.deepEqual(result.tasks, [sync, daily]);
   assert.deepEqual(result.warnings, []);
-  assert.equal(tasks.get(sync), originalSync.replace(brokenNode, process.execPath).replace("C:\\old core\\cli.js", cliEntryPath));
-  assert.equal(tasks.get(daily), originalDaily.replace(brokenNode, process.execPath));
+  // R4 F6 item 2: refresh migrates the action to the hidden wscript+JScript
+  // wrapper; the node/cli command line moves into the generated wrapper file
+  // with the original argument tail preserved verbatim.
+  const wscript = path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "wscript.exe");
+  const wrapperOf = (kind: string) => path.join(paths.evolverHome, "scheduler", kind + ".js");
+  const wrapperCommandOf = (kind: string) => {
+    const raw = fs.readFileSync(wrapperOf(kind));
+    assert.equal(raw[0], 0xff, "wrapper must be UTF-16LE with BOM");
+    assert.equal(raw[1], 0xfe);
+    const text = raw.toString("utf16le").replace(/^\uFEFF/, "");
+    const embedded = /^var command = "((?:[^"\\]|\\.)*)";\r?$/m.exec(text)?.[1];
+    assert.ok(embedded, "wrapper must embed the CLI command line");
+    return embedded.replace(/\\(u[0-9a-fA-F]{4}|["\\])/g, (_m, g: string) =>
+      g[0] === "u" ? String.fromCharCode(Number.parseInt(g.slice(1), 16)) : g);
+  };
+  for (const [name, kind] of [[sync, "sync"], [daily, "daily"]] as const) {
+    const updated = tasks.get(name)!;
+    assert.ok(updated.includes('<Command>"' + wscript + '"</Command>'), updated);
+    assert.ok(updated.includes('<Arguments>//B //E:JScript "' + wrapperOf(kind) + '"</Arguments>'), updated);
+    assert.ok(!updated.includes(brokenNode));
+    assert.ok(updated.includes("<WorkingDirectory>C:\\fixture</WorkingDirectory>"), "unrelated action fields preserved");
+  }
+  assert.equal(wrapperCommandOf("sync"), '"' + process.execPath + '" "' + cliEntryPath + '" sync --quiet  --trigger scheduler');
+  assert.equal(wrapperCommandOf("daily"), '"' + process.execPath + '" "' + cliEntryPath + '" evolve --mode daily --trigger scheduler');
   assert.match(tasks.get(daily)!, /T04:17:00<\/StartBoundary>/);
   assert.doesNotMatch(tasks.get(daily)!, /T08:11/);
   tasks.set(weekly, xml(true, '"' + cliEntryPath + '" evolve --mode weekly --trigger scheduler', "04:00").replace(brokenNode, process.execPath));
@@ -363,7 +385,16 @@ test("Electron-hosted scheduler install and refresh use only a verified standalo
     assert.equal(installScheduler(config, paths, windows).backend, "windows-task");
     const actions = taskCalls.filter((args) => args[0] === "/Create");
     assert.equal(actions.length, 3);
-    for (const args of actions) assert.ok(args[args.indexOf("/TR") + 1]!.startsWith('"' + node + '" '));
+    // R4 F6 item 2: /TR invokes the hidden wrapper; the verified standalone
+    // Node (never the Electron host) is embedded in the wrapper file.
+    const wscript = path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "wscript.exe");
+    for (const args of actions) {
+      const tr = args[args.indexOf("/TR") + 1]!;
+      assert.ok(tr.startsWith('"' + wscript + '" //B //E:JScript "'), tr);
+    }
+    const syncText = fs.readFileSync(path.join(paths.evolverHome, "scheduler", "sync.js")).toString("utf16le").replace(/^\uFEFF/, "");
+    assert.ok(syncText.includes(node.replaceAll("\\", "\\\\")), "wrapper must embed the verified standalone Node");
+    assert.ok(!syncText.includes("Paseo"), "wrapper must never embed the Electron host");
 
     assert.equal(installScheduler(config, paths, systemd).backend, "systemd");
     setRuntime(host);

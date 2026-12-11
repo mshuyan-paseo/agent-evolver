@@ -182,7 +182,16 @@ test("v2 Electron drift refresh refuses missing Node, repairs task actions, and 
   const winter = { ...opts, now: new Date("2026-01-03T17:00:00Z") };
   const summer = { ...opts, now: new Date("2026-07-03T17:00:00Z") };
   assert.equal(scheduler.installScheduler(config, paths, winter).tasks!.length, 3);
-  for (const [name, xml] of tasks) tasks.set(name, xml.replace(node, host));
+  // R4 F6 item 2: the node path now lives inside the generated wrapper file;
+  // corrupt it there (the task XML only references wscript + wrapper path).
+  const wscript = path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "wscript.exe");
+  const wrapperOf = (kind: string) => path.join(paths.evolverHome, "scheduler", kind + ".js");
+  for (const kind of ["sync", "daily", "weekly"]) {
+    const text = fs.readFileSync(wrapperOf(kind)).toString("utf16le").replace(/^\uFEFF/, "");
+    const corrupted = text.replaceAll(node.replaceAll("\\", "\\\\"), host.replaceAll("\\", "\\\\"));
+    assert.notEqual(corrupted, text, "corruption fixture must change the wrapper");
+    fs.writeFileSync(wrapperOf(kind), Buffer.from("\uFEFF" + corrupted, "utf16le"));
+  }
   const original = new Map(tasks);
   const envKey = Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
   const oldPath = process.env[envKey];
@@ -209,8 +218,13 @@ test("v2 Electron drift refresh refuses missing Node, repairs task actions, and 
     assert.equal(refreshed.refreshed, true, refreshed.warnings.join("\n"));
     assert.equal(recordRuntimeMetadata(paths, { cliEntryPath, packageVersion: "fixture" }).nodeExecPath, node);
     for (const xml of tasks.values()) {
-      assert.ok(xml.includes("<Command>" + node + "</Command>"));
+      assert.ok(xml.includes(wscript), "action must use the hidden wrapper launcher");
       assert.doesNotMatch(xml, /Paseo\.exe/i);
+    }
+    for (const kind of ["sync", "daily", "weekly"]) {
+      const text = fs.readFileSync(wrapperOf(kind)).toString("utf16le").replace(/^\uFEFF/, "");
+      assert.ok(text.includes(node.replaceAll("\\", "\\\\")), "wrapper node path must be repaired");
+      assert.ok(!text.includes("Paseo"), "wrapper must never embed the Electron host");
     }
     assert.equal(JSON.parse(fs.readFileSync(paths.runtimeFile, "utf8")).nodeExecPath, node);
     assert.equal(fs.readFileSync(installed, "utf8"), meta);
