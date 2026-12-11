@@ -7,6 +7,7 @@ import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setImmediate as yieldThread } from "node:timers/promises";
 import { resolveStandaloneNode, standaloneNodeEnvironment } from "../../src/utils/standalone-node.mjs";
+import { windowsBatchLine } from "../../src/utils/windows-batch.mjs";
 
 const REPOSITORY = "https://github.com/mshuyan-paseo/agent-evolver.git";
 const PLUGIN_ID = "agent-evolver";
@@ -249,13 +250,9 @@ function pathExecutable(name) {
 function spawn(command, args, cwd, env) {
   const options = { cwd, env, encoding: "utf8", windowsHide: true, timeout: 180_000, maxBuffer: 4 * 1024 * 1024 };
   if (IS_WINDOWS && /\.(?:cmd|bat)$/i.test(command)) {
-    // Quote for both cmd.exe and the Windows executable argument parser.
-    const meta = /[()[\]%!^"\x60<>&|;, *?\t]/g;
-    if ([command, ...args].some((arg) => /[\0\r\n]/.test(arg))) throw new Error("Invalid batch argument");
-    const quote = (arg) => ('"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, "$1$1") + '"').replace(meta, "^$&");
-    const line = [command.replace(meta, "^$&"), ...args.map(quote)].join(" ");
-    if (line.length > 8000) throw new Error("Arguments exceed the Windows batch command-line limit");
-    return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/v:off", "/s", "/c", '"' + line + '"'],
+    // Shared double-layer escape (src/utils/windows-batch.mjs): protects argv
+    // from both cmd.exe /c and the batch wrapper's %* re-parse.
+    return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/v:off", "/s", "/c", windowsBatchLine(command, args)],
       { ...options, windowsVerbatimArguments: true });
   }
   return spawnSync(command, args, options);

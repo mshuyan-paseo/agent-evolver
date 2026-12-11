@@ -8,6 +8,11 @@ import { resolvePaths } from "../dist/paths.js";
 import { checkSchedulerHealth, installScheduler, uninstallScheduler } from "../dist/sync/scheduler.js";
 import { systemdUserEnvironment } from "../dist/sync/scheduler/systemd.js";
 
+// systemd.syntax oracle for ExecStart/Environment quoted segments (EV-L1):
+// %% for a literal percent, C-style \" and \\ inside quotes.
+const systemdEscape = (value: string) =>
+  value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%");
+
 function fixture(t: TestContext) {
   const temp = fs.realpathSync(os.tmpdir());
   const homeDir = fs.mkdtempSync(path.join(temp, "evolver-refresh-"));
@@ -297,7 +302,7 @@ test("systemd refresh keeps enabled and active states separate and rolls back fa
   assert.equal(installScheduler(config, paths, opts).filesWritten.length, 4);
   assert.ok(path.isAbsolute(process.execPath) && path.isAbsolute(cliEntryPath));
   assert.ok(fs.readFileSync(path.join(dir, syncName + ".service"), "utf8")
-    .includes('ExecStart="' + process.execPath + '" "' + cliEntryPath + '" sync --quiet --trigger scheduler'));
+    .includes('ExecStart="' + systemdEscape(process.execPath) + '" "' + systemdEscape(cliEntryPath) + '" sync --quiet --trigger scheduler'));
   assert.match(fs.readFileSync(path.join(dir, dailyName + ".timer"), "utf8"), /04:17/);
   assert.deepEqual(calls.filter((args) => ["restart", "enable", "start"].includes(args[0]!)), [["restart", syncName + ".timer"]]);
   assert.equal(fs.existsSync(path.join(dir, "agent-evolver-weekly.timer")), false);
@@ -403,7 +408,7 @@ test("Electron-hosted scheduler install and refresh use only a verified standalo
     assert.equal(refreshed.backend, "systemd", refreshed.warnings.join("\n"));
     for (const name of ["sync", "daily", "weekly"]) {
       const unit = fs.readFileSync(path.join(systemdUserDir, "agent-evolver-" + name + ".service"), "utf8");
-      assert.ok(unit.includes('ExecStart="' + node + '" "' + cliEntryPath + '"'));
+      assert.ok(unit.includes('ExecStart="' + systemdEscape(node) + '" "' + systemdEscape(cliEntryPath) + '"'));
       assert.doesNotMatch(unit, /Paseo/);
     }
   } finally {

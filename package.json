@@ -13,6 +13,7 @@
     "assets",
     "scripts",
     "src/utils/standalone-node.mjs",
+    "src/utils/windows-batch.mjs",
     "README.md"
   ],
   "engines": {

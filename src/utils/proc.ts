@@ -2,6 +2,9 @@ import { execFileSync, type ExecFileSyncOptions, type ExecFileSyncOptionsWithStr
 import { getEnvCaseInsensitive, isWindows } from "./platform.js";
 import fs from "node:fs";
 import path from "node:path";
+import { quoteWindowsNativeArg, windowsBatchLine } from "./windows-batch.mjs";
+
+export { quoteWindowsCmdArg } from "./windows-batch.mjs";
 
 interface ExecutableOptions {
   pathEnv?: string;
@@ -93,18 +96,6 @@ export function unwrapWindowsCmdShim(cmdPath: string): CliInvocation {
   return { command: cmdPath, prefixArgs: [], viaShell: false };
 }
 
-const CMD_META = /[()[\]%!^"\x60<>&|;, *?\t]/g;
-
-function quoteWindowsNativeArg(arg: string): string {
-  return '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, "$1$1") + '"';
-}
-
-/** Quote for the Windows executable argument parser, then escape the cmd.exe layer. */
-export function quoteWindowsCmdArg(arg: string): string {
-  if (/[\0\r\n]/.test(arg)) throw new Error("A Windows batch argument cannot contain NUL or line breaks");
-  return quoteWindowsNativeArg(arg).replace(CMD_META, "^$&");
-}
-
 export interface ExecCliSyncOptions extends ExecFileSyncOptions, ExecutableOptions {
   /** Use these stdin arguments for a batch shim, long prompt, or option-like prompt. */
   windowsPrompt?: { text: string; stdinArgs?: string[] };
@@ -130,11 +121,8 @@ export function planCliInvocation(
 
   if (viaShell) {
     const script = prefixArgs.at(-1)!;
-    if (/[\0\r\n]/.test(script)) throw new Error("Invalid Windows batch path");
-    const line = [script.replace(CMD_META, "^$&"), ...args.map(quoteWindowsCmdArg)].join(" ");
-    // cmd.exe has a smaller limit than CreateProcess. Fail before any truncation.
-    if (line.length > 8000) throw new Error("Arguments exceed the Windows batch command-line limit");
-    return { command, args: [...prefixArgs.slice(0, -1), '"' + line + '"'], viaShell, input };
+    // Shared double-layer escape: cmd.exe /c and the batch wrapper's %* re-parse.
+    return { command, args: [...prefixArgs.slice(0, -1), windowsBatchLine(script, args)], viaShell, input };
   }
   const fullArgs = [...prefixArgs, ...args];
   if (isWindows(platform) &&

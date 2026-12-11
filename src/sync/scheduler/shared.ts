@@ -88,6 +88,19 @@ export function xmlEscape(value: string): string {
     .replace(/'/g, "&apos;");
 }
 
+/**
+ * Escape a dynamic value for the quoted segments of systemd ExecStart= and
+ * Environment= (systemd.syntax): a literal percent is %% (specifier escape),
+ * and quoted segments honor the C-style escapes \" and \\. Backslashes are
+ * doubled first so the escapes introduced for quotes are not doubled again.
+ */
+export function systemdUnitEscape(value: string): string {
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/%/g, "%%");
+}
+
 export function platformChain(platform: NodeJS.Platform): ActiveSchedulerBackend[] {
   switch (platform) {
     case "linux":

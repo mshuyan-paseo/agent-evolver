@@ -36,6 +36,11 @@ const CLI_PATH = path.resolve(import.meta.dirname, "../dist/cli.js");
 /** Fake CLI entry used for scheduler generation assertions (never executed). */
 const FAKE_CLI = "/fake/agent-evolver/cli.js";
 
+// systemd.syntax oracle for ExecStart/Environment quoted segments (EV-L1):
+// %% for a literal percent, C-style \" and \\ inside quotes.
+const systemdEscape = (value: string) =>
+  value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%");
+
 const UNIT_NAMES = ["agent-evolver-sync", "agent-evolver-daily", "agent-evolver-weekly"];
 const LAUNCHD_LABELS = [
   "com.agent-evolver.sync",
@@ -488,7 +493,7 @@ test("systemd: calendar conversion + quoted ExecStart + TZ; enable failure rolls
       }
     }
     const syncService = fs.readFileSync(path.join(unitDir, "agent-evolver-sync.service"), "utf8");
-    assert.ok(syncService.includes(`ExecStart="${process.execPath}" "${FAKE_CLI}" sync --quiet --trigger scheduler`));
+    assert.ok(syncService.includes(`ExecStart="${systemdEscape(process.execPath)}" "${systemdEscape(FAKE_CLI)}" sync --quiet --trigger scheduler`));
     assert.ok(syncService.includes('Environment="TZ=Asia/Shanghai"'));
     const syncTimer = fs.readFileSync(path.join(unitDir, "agent-evolver-sync.timer"), "utf8");
     assert.ok(syncTimer.includes("OnCalendar=*-*-* 00/6:15:00 Asia/Shanghai"));

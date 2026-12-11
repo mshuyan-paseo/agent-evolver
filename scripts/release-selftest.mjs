@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -214,4 +214,41 @@ test('rolls back all 6 managed files and leaves dev and tag unchanged if Git rej
   assert.equal(read('paseo-plugin/package-lock.json').packages[''].version, '0.10.5');
   assert.equal(read('paseo-plugin/paseo-plugin.json').description, 'v0.10.4 · v0.10.5 · 在 Paseo 管理方法论订阅与进化。');
   assert.match(readRaw('paseo-plugin/shared/version.ts'), /export const pluginVersion = "0\.10\.5";/);
+});
+
+test('release runs the plugin import boundary gate and aborts on violations without moving refs', (t) => {
+  const { cwd, git, run } = fixture(t);
+  const realPlugin = fileURLToPath(new URL('../paseo-plugin/', import.meta.url));
+  const write = (file, value) => {
+    const target = join(cwd, file);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, value);
+  };
+  write('.gitignore', 'node_modules/\n');
+  write('paseo-plugin/scripts/check-import-boundary.mjs',
+    readFileSync(join(realPlugin, 'scripts/check-import-boundary.mjs'), 'utf8'));
+  write('paseo-plugin/index.server.ts', 'import fs from "node:fs";\nexport const x = fs;\n');
+  write('paseo-plugin/index.client.tsx', 'export const x = 1;\n');
+  // Make the real typescript package resolvable from the disposable fixture
+  // without copying it (a junction/symlink is removed as a link on cleanup).
+  mkdirSync(join(cwd, 'paseo-plugin/node_modules'), { recursive: true });
+  symlinkSync(join(realPlugin, 'node_modules/typescript'), join(cwd, 'paseo-plugin/node_modules/typescript'), 'junction');
+  git('add', '.');
+  git('commit', '-qm', 'Plugin sources with the boundary gate');
+
+  const ok = run('patch');
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(git('cat-file', '-t', 'v0.10.6'), 'tag');
+
+  write('paseo-plugin/index.client.tsx', 'import fs from "node:fs";\nexport const x = fs;\n');
+  git('add', '.');
+  git('commit', '-qm', 'Introduce a client builtin violation');
+  const head = git('rev-parse', 'HEAD');
+  const bad = run('patch');
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /Import boundary check failed/i);
+  assert.match(bad.stderr, /node:fs/);
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.equal(git('tag', '--list'), 'v0.10.6');
+  assert.equal(git('status', '--porcelain'), '');
 });

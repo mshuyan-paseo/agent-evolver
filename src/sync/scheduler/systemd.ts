@@ -7,7 +7,7 @@ import type { EvolverPaths } from "../../paths.js";
 import type { EvolverConfig } from "../../types.js";
 import { ensureDir, writeFileAtomic } from "../../utils/fs.js";
 import { toPosixSlashes } from "../../utils/platform.js";
-import { DEFAULT_EXEC_TIMEOUT_MS, DOW_NAMES, SCHEDULER_TRIGGER, allowHostScheduler, errMessage, isValidIanaTimeZone, pad2, requireExecutor, restoreSchedulerFile, schedulerRollback, snapshotSchedulerFiles } from "./shared.js";
+import { DEFAULT_EXEC_TIMEOUT_MS, DOW_NAMES, SCHEDULER_TRIGGER, allowHostScheduler, errMessage, isValidIanaTimeZone, pad2, requireExecutor, restoreSchedulerFile, schedulerRollback, snapshotSchedulerFiles, systemdUnitEscape } from "./shared.js";
 import { nativeScheduleExpressions, scheduleTimezone, selectedTask } from "./plan.js";
 import { SCHEDULER_TASK_KINDS, type SchedulerAdapter, type SchedulerOptions, type SchedulerResult, type SchedulerTaskKind } from "./types.js";
 
@@ -240,10 +240,10 @@ export function buildSchedulerUnits(
     "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin",
   ])].join(":");
   const envLines = [
-    `Environment="PATH=${envPath}"`,
-    `Environment="TZ=${tz}"`,
-    `Environment="AGENT_EVOLVER_HOME=${paths.evolverHome}"`,
-    `Environment="AGENT_EVOLVER_TEST_HOME=${paths.homeDir}"`,
+    `Environment="PATH=${systemdUnitEscape(envPath)}"`,
+    `Environment="TZ=${systemdUnitEscape(tz)}"`,
+    `Environment="AGENT_EVOLVER_HOME=${systemdUnitEscape(paths.evolverHome)}"`,
+    `Environment="AGENT_EVOLVER_TEST_HOME=${systemdUnitEscape(paths.homeDir)}"`,
   ].join("\n");
 
   const makeUnit = (
@@ -264,7 +264,7 @@ Description=${description}
 [Service]
 Type=oneshot
 ${envLines}
-ExecStart="${nodeExecPath}" "${cliEntryPath}" ${args} ${SCHEDULER_TRIGGER.join(" ")}
+ExecStart="${systemdUnitEscape(nodeExecPath)}" "${systemdUnitEscape(cliEntryPath)}" ${args} ${SCHEDULER_TRIGGER.join(" ")}
 `,
       timer: `[Unit]
 Description=Timer for ${description}
