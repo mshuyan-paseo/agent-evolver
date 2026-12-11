@@ -257,12 +257,15 @@ test('release runs the real plugin build:check gate and aborts on violations wit
     writeFileSync(target, value);
   };
   write('.gitignore', 'node_modules/\n');
-  for (const script of ['check-import-boundary.mjs', 'check-ui-contract.mjs']) {
+  // v3: the import boundary is enforced by the host compiler (G1); the static
+  // v3 UI gate (check-ui-contract.mjs) is the zero-host-dependency part of
+  // build:check used here to prove release aborts on a real gate violation.
+  for (const script of ['check-ui-contract.mjs', 'check-ui-contract.d.mts']) {
     write(join('paseo-plugin/scripts', script), readFileSync(join(realPlugin, 'scripts', script), 'utf8'));
   }
   const pluginPkgPath = join(cwd, 'paseo-plugin/package.json');
   const pkg = JSON.parse(readFileSync(pluginPkgPath, 'utf8'));
-  pkg.scripts = { 'build:check': 'node scripts/check-import-boundary.mjs && node scripts/check-ui-contract.mjs' };
+  pkg.scripts = { 'build:check': 'node scripts/check-ui-contract.mjs' };
   writeFileSync(pluginPkgPath, JSON.stringify(pkg, null, 2) + '\n');
   write('paseo-plugin/index.server.ts', 'import fs from "node:fs";\nexport const x = fs;\n');
   write('paseo-plugin/index.client.tsx', 'export const x = 1;\n');
@@ -277,14 +280,19 @@ test('release runs the real plugin build:check gate and aborts on violations wit
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(git('cat-file', '-t', 'v0.10.6'), 'tag');
 
-  write('paseo-plugin/index.client.tsx', 'import fs from "node:fs";\nexport const x = fs;\n');
+  // U4: a SettingsCard nested inside another SettingsCard is a real v3 violation.
+  write('paseo-plugin/index.client.tsx',
+    'import { SettingsCard, SettingsRow } from "@getpaseo/plugin/client/ui";\n' +
+    'export default function Bad() {\n' +
+    '  return <SettingsCard><SettingsCard><SettingsRow label="x" /></SettingsCard></SettingsCard>;\n' +
+    '}\n');
   git('add', '.');
-  git('commit', '-qm', 'Introduce a client builtin violation');
+  git('commit', '-qm', 'Introduce a nested SettingsCard UI violation');
   const head = git('rev-parse', 'HEAD');
   const bad = run('patch');
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr, /build:check failed/);
-  assert.match(bad.stderr, /node:fs/);
+  assert.match(bad.stderr, /SettingsCard/);
   assert.equal(git('rev-parse', 'HEAD'), head);
   assert.equal(git('tag', '--list'), 'v0.10.6');
   assert.equal(git('status', '--porcelain'), '');

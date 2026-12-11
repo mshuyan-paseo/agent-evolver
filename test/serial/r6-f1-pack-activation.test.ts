@@ -19,6 +19,7 @@ import { createDefaultConfig, saveSyncModelConfig } from "../../dist/config.js";
 import type { EvolverConfigV2 } from "../../dist/types.js";
 import { resolvePaths } from "../../dist/paths.js";
 import { applyPullOnlyOverwriteLocked, connectRuleSource, previewPullOnlyRole, subscribePack } from "../../dist/sync/syncer.js";
+import { ruleDirectoryRecoveryRoot } from "../../dist/sync/directory-recovery.js";
 import { gitCommitAll, gitInit, runGit } from "../../dist/utils/git.js";
 
 const repo = path.resolve(import.meta.dirname, "..", "..");
@@ -175,10 +176,70 @@ test("P4-1 structural guard: the only copyDirAtomic in syncer.ts is inside activ
   };
   walk(ast);
   assert.deepEqual(offenders, [], "live-pack activation must go through activatePack only");
-  // activatePack must validate before it copies.
+  // activatePack must validate (via validatePack) before it copies.
   const activate = ast.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === "activatePack");
   assert.ok(activate, "activatePack must exist");
   const body = activate!.getText(ast);
-  assert.ok(body.indexOf("validatePackPaths(collectStagingPackPaths(staging))") < body.indexOf("copyDirAtomic(staging, dest)"),
-    "activatePack must validate paths before copying");
+  assert.ok(body.indexOf("validatePack(staging, config, lintLabel)") >= 0 &&
+    body.indexOf("validatePack(staging, config, lintLabel)") < body.indexOf("copyDirAtomic(staging, dest)"),
+    "activatePack must validate before copying");
+  // validatePack must run path validation before lint, and is shared by the early pre-check.
+  const validate = ast.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === "validatePack");
+  assert.ok(validate, "validatePack must exist as the shared read-only validator");
+  const vbody = validate!.getText(ast);
+  assert.ok(vbody.indexOf("validatePackPaths(collectStagingPackPaths(staging))") >= 0 &&
+    vbody.indexOf("validatePackPaths(collectStagingPackPaths(staging))") < vbody.indexOf("lintErrors(staging, config)"),
+    "validatePack must validate paths before lint");
+  const source = fs.readFileSync(file, "utf8");
+  assert.ok(source.includes("validatePack(staging, runtime, \"Incoming rules failed validation\")"),
+    "connectRuleSourceLocked must pre-validate before side effects");
+  assert.ok(source.includes("validatePack(candidate, next, \"Incoming rules failed validation\")"),
+    "applyPullOnlyOverwriteLocked must pre-validate before side effects");
+});
+
+/** A Git source that clones cleanly but fails lint (CORE.md removed => MISSING_REQUIRED_FILE). */
+function invalidLintSource(t: TestContext, base: string): string {
+  const source = path.join(base, "invalid-source");
+  fs.cpSync(path.join(repo, "assets", "starter-pack"), source, { recursive: true });
+  fs.rmSync(path.join(source, "CORE.md"));
+  git(["init", "-q", "-b", "main"], source);
+  git(["-c", "user.name=probe", "-c", "user.email=probe@example.invalid", "add", "-A"], source);
+  git(["-c", "user.name=probe", "-c", "user.email=probe@example.invalid", "commit", "-q", "-m", "invalid"], source);
+  return source;
+}
+
+function recoveryEntries(paths: ReturnType<typeof resolvePaths>): string[] {
+  const root = ruleDirectoryRecoveryRoot(paths);
+  return fs.existsSync(root) ? fs.readdirSync(root).sort() : [];
+}
+
+test("P5 connectRuleSource pre-validates: invalid source reports lint error and leaves no recovery snapshot", async (t) => {
+  const { base, evolverHome, paths } = sandbox(t);
+  enableSymlinks(t);
+  const source = invalidLintSource(t, base);
+  const config = v2Config(paths, path.join(evolverHome, "pack"), source);
+  saveSyncModelConfig(paths, config as EvolverConfigV2);
+  const before = recoveryEntries(paths);
+  await assert.rejects(
+    connectRuleSource(source, paths, { cliEntryPath: path.join(evolverHome, "core", "dist", "cli.js") }),
+    /Incoming rules failed validation/);
+  assert.deepEqual(recoveryEntries(paths), before, "invalid source must not leave an orphan recovery snapshot");
+});
+
+test("P5 applyPullOnlyOverwriteLocked pre-validates: invalid source reports lint error and leaves no recovery snapshot", (t) => {
+  const { base, evolverHome, paths } = sandbox(t);
+  enableSymlinks(t);
+  const source = invalidLintSource(t, base);
+  const liveRepo = path.join(evolverHome, "pack");
+  fs.cpSync(path.join(repo, "assets", "starter-pack"), liveRepo, { recursive: true });
+  gitInit(liveRepo, "main");
+  gitCommitAll(liveRepo, "seed");
+  fs.writeFileSync(path.join(liveRepo, "local-note.txt"), "local generation\n");
+  const previous = v2Config(paths, liveRepo, source);
+  const next = { ...previous, syncModel: { evolve: { enabled: false }, pull: { enabled: true, checkOnOpen: false }, push: { enabled: false } } };
+  const confirmed = previewPullOnlyRole(previous, next, paths);
+  assert.ok(confirmed?.incoming, "preview must observe the remote commit");
+  const before = recoveryEntries(paths);
+  assert.throws(() => applyPullOnlyOverwriteLocked(previous, next, paths, confirmed), /Incoming rules failed validation/);
+  assert.deepEqual(recoveryEntries(paths), before, "invalid source must not leave an orphan recovery snapshot");
 });

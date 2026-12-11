@@ -218,15 +218,26 @@ function emitWarnings(warnings: string[], opts?: SyncNowOptions): void {
 }
 
 /**
- * Single activation gate (P4-1 / R1-B1): every "staging becomes the live pack"
- * copy goes through here, in a fixed order — validate paths (lstat working tree,
- * including untracked symlinks) → lint → atomic swap. No other function in this
- * module may copyDirAtomic into a live pack; the structural test enforces this.
+ * Read-only pack validation (P5 / PHASE-B §3.1): path safety (lstat working tree,
+ * including untracked symlinks) + lint. Shared by the early pre-check (before any
+ * recovery snapshot / publication write / push-readiness side effect) and the
+ * final activation gate, so an invalid rule source fails fast without leaving an
+ * orphan recovery snapshot.
  */
-function activatePack(staging: string, dest: string, config: EvolverConfig, lintLabel = "Staged pack failed lint check"): void {
+function validatePack(staging: string, config: EvolverConfig, lintLabel = "Staged pack failed lint check"): void {
   validatePackPaths(collectStagingPackPaths(staging));
   const errors = lintErrors(staging, config);
   if (errors) throw new Error(lintLabel + ": " + errors);
+}
+
+/**
+ * Single activation gate (P4-1 / R1-B1): every "staging becomes the live pack"
+ * copy goes through here — validate (paths + lint) then atomic swap. No other
+ * function in this module may copyDirAtomic into a live pack; the structural
+ * test enforces this.
+ */
+function activatePack(staging: string, dest: string, config: EvolverConfig, lintLabel = "Staged pack failed lint check"): void {
+  validatePack(staging, config, lintLabel);
   copyDirAtomic(staging, dest);
 }
 
@@ -426,6 +437,9 @@ export async function connectRuleSourceLocked(sourceLocation: string, paths: Evo
           ...(opts.persist === false && !authorizedTarget ? { transient: true } : {}) });
         return { status: "pending-conflict", local, incoming, recoveryId };
       }
+      // P5: read-only pre-validation before any side effect (push readiness,
+      // recovery snapshot, publication write) so an invalid source fails fast.
+      validatePack(staging, runtime, "Incoming rules failed validation");
       configureOrigin(staging, source);
       if (next.syncModel.push.enabled && (sourceChanged || !view.syncModel.push.enabled)) {
         if (!checkPackPushReadiness({ ...runtime, pack: { ...runtime.pack, localRepo: staging } }, paths, { env }).ok) {
@@ -550,6 +564,8 @@ export function applyPullOnlyOverwriteLocked(previous: EvolverConfig, next: Evol
     if (incoming !== confirmed.incoming || previewPullOnlyRole(previous, next, paths)?.confirmation !== confirmed.confirmation) {
       throw new Error("Pull-only preview changed; request a new preview");
     }
+    // P5: read-only pre-validation before the recovery snapshot / publication write.
+    validatePack(candidate, next, "Incoming rules failed validation");
     const recoveryId = snapshotRuleDirectory(local.cwd, paths);
     const backup = path.join(ruleDirectoryRecoveryRoot(paths), recoveryId, "pack");
     if (fingerprintPackTree(backup, { includeExecutable: true }) !== local.tree ||
