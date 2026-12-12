@@ -56,11 +56,15 @@ test("ui-contract: ② U1 — SettingsSection.trailing is caught with its exact 
   ].join("\n");
   const dir = await makeFixture(t, { "index.client.tsx": source });
   const result = checkUiContract(dir);
-  assert.equal(result.violations.length, 1);
-  const violation = result.violations[0]!;
-  assert.equal(violation.rule, "U1");
-  assert.equal(violation.line, lineOf(source, "trailing="));
-  assert.ok(violation.file.endsWith("index.client.tsx"));
+  // v3-r3 broadened U1: the trailing attribute itself AND the literal Settings*
+  // row inside trailing are both flagged (heading/info slots are text/inline-only).
+  assert.equal(result.violations.length, 2);
+  const trailingLine = lineOf(source, "trailing=");
+  for (const violation of result.violations) {
+    assert.equal(violation.rule, "U1");
+    assert.equal(violation.line, trailingLine);
+    assert.ok(violation.file.endsWith("index.client.tsx"));
+  }
 });
 
 test("ui-contract: ② U3 — empty and whitespace-only labels are caught with exact lines", async (t) => {

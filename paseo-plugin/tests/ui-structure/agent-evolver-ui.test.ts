@@ -13,14 +13,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderStructure, assertCleanStructure, structureStats, unmountStructure } from "../../scripts/ui-structure/structure-check.ts";
 import { harness, resetHarness } from "../../scripts/ui-structure/harness-state.ts";
 import { EvolverSettingsScreen } from "../../client/settings-screen.tsx";
-import { queryRoot, configQueryKey } from "../../client/sections/common.tsx";
+import { queryRoot, configQueryKey, Confirm } from "../../client/sections/common.tsx";
 import { MethodologyModal } from "../../client/sections/methodology-modal.tsx";
 import { ReportModal } from "../../client/sections/reports.tsx";
+import { RecentRuns } from "../../client/sections/schedule-logs.tsx";
+import { SettingsCard, SettingsRow } from "@getpaseo/plugin/client/ui";
 import {
   evolverStatusRpc, evolverConfigGetRpc, evolverConfigSchema, evolverInspectRpc,
   evolverLogsRpc, evolverProjectRpc, evolverSchedulerRpc, evolverEvolveRpc, evolverCredentialsRpc, evolverDoctorRpc,
+  projectListEntrySchema, runLogEntrySchema,
 } from "../../shared/contracts.ts";
-import { evolverReportsRpc } from "../../shared/reports.ts";
+import { evolverReportsRpc, reportMetadataSchema } from "../../shared/reports.ts";
 
 const theme = {
   colors: {
@@ -117,16 +120,12 @@ async function renderFullScreen(compact = false) {
   return renderStructure(h(QueryClientProvider, { client }, h(EvolverSettingsScreen, { theme, host, layout: layout(compact) })));
 }
 
-/** Flush act until the rendered tree stops changing (chained react-query settles). */
+/** Flush act a fixed number of microtask rounds so chained queries settle deterministically. */
 async function settle(renderer?: any) {
-  let prev = renderer ? JSON.stringify(renderer.toJSON()) : "";
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 30; i++) {
     await act(async () => { await Promise.resolve(); });
-    if (!renderer) continue;
-    const cur = JSON.stringify(renderer.toJSON());
-    if (cur === prev) break;
-    prev = cur;
   }
+  void renderer;
 }
 
 async function switchTab(renderer: any, index: number) {
@@ -376,4 +375,161 @@ test("coverage: all 14 interface files render distinctive content across tabs/mo
   for (const [file, marker] of Object.entries(expected)) {
     assert.ok(text.has(marker), file + " must render distinctive content: " + marker);
   }
+});
+
+// ===========================================================================
+// P9 / R4 S3: real FULL-data injection (non-empty project/logs/scheduler/
+// reports/doctor) with per-state structure assertions + feature-content
+// assertions. The earlier "full" scenarios used empty stubs; these prove the
+// full branches actually render their lists/details/dialogs.
+// ===========================================================================
+
+const projectFull = projectListEntrySchema.parse({
+  id: "proj-1", name: "Project One", rootPath: "/ws/one", enabled: true, publishMode: "review",
+  syncClaudeProjectRules: false, syncSkills: true, packVersion: "1.2.0", principleCount: 5,
+  pendingReviewsCount: 1, snapshotCount: 3,
+});
+const runEntry = (id: string, command: "evolve" | "sync" | "collect", status: "ok" | "error") =>
+  runLogEntrySchema.parse({
+    id, startedAt: "2026-12-12T03:00:00Z", finishedAt: "2026-12-12T03:01:00Z", durationMs: 60000,
+    command, trigger: "scheduler", status, summary: "fixture run " + command,
+    versionBefore: "1.0.0", versionAfter: "1.1.0",
+  });
+const logsFull = evolverLogsRpc.output.parse({
+  ok: true, logFile: "/logs/runs.jsonl", total: 3,
+  entries: [runEntry("aaa111", "evolve", "ok"), runEntry("bbb222", "sync", "ok"), runEntry("ccc333", "collect", "error")],
+  error: null,
+});
+const schedulerFull = evolverSchedulerRpc.output.parse({
+  ok: true, schedulerOk: false, backend: "cron",
+  details: ["定时服务正常运行", "下次进化 03:00"],
+  schedule: { timezone: "Asia/Shanghai", syncCron: "0 * * * *", dailyEvolveCron: "0 3 * * *", weeklyEvolveCron: "0 4 * * 0" },
+  warnings: [], error: null,
+});
+const reportMeta = reportMetadataSchema.parse({
+  id: "2026-12-12-030000-daily", createdAt: "2026-12-12T03:00:00+08:00", mode: "daily", scope: "global",
+  trigger: "scheduler", outcome: "published", headline: "每日进化完成", needsAction: null,
+  autoHandling: "已发布新版本", version: "1.1.0", important: true,
+});
+const reportsListFull = evolverReportsRpc.output.parse({ ok: true, action: "list", reports: [reportMeta], lastSeenReportId: null });
+const reportReadFull = evolverReportsRpc.output.parse({ ok: true, action: "read", report: reportMeta, markdown: "# 进化报告\n\nREPORT_FULL_MARKER 已发布 1.1.0" });
+const doctorFull = evolverDoctorRpc.output.parse({ ok: true, reportOk: true, checks: [{ name: "node-runtime", status: "ok", detail: "Node 24 available" }], error: null });
+
+function setupFull() {
+  setup();
+  harness.rpcImpls["evolver.project"] = async () => evolverProjectRpc.output.parse({ ok: true, data: [projectFull], message: "", error: null });
+  harness.rpcImpls["evolver.logs"] = async () => logsFull;
+  harness.rpcImpls["evolver.scheduler"] = async () => schedulerFull;
+  harness.rpcImpls["evolver.reports"] = async (input?: any) => input?.action === "read" ? reportReadFull : reportsListFull;
+  harness.rpcImpls["evolver.doctor"] = async () => doctorFull;
+}
+
+/** Flush act until a feature-content predicate holds (deterministic convergence). */
+async function settleUntil(renderer: any, predicate: (text: Set<string>) => boolean, maxRounds = 100) {
+  for (let i = 0; i < maxRounds; i++) {
+    await act(async () => { await Promise.resolve(); });
+    const text = new Set<string>(); collectText(renderer.toJSON(), text);
+    if (predicate(text)) return;
+  }
+}
+
+async function clickButton(renderer: any, labelMatch: string | RegExp) {
+  const buttons = renderer.root.findAllByProps({ accessibilityRole: "button" });
+  const target = buttons.find((b: any) => {
+    const label = b.props.accessibilityLabel;
+    return typeof label === "string" && (typeof labelMatch === "string" ? label === labelMatch : labelMatch.test(label));
+  });
+  assert.ok(target, "expected a button labelled " + labelMatch);
+  await act(async () => { target.props.onPress(); });
+  await settle(renderer);
+}
+
+test("P9 projects full: Project One card renders, structure clean", async () => {
+  setupFull();
+  const r = await renderFullScreen();
+  await switchTab(r, 1);
+  await settleUntil(r, (t) => t.has("Project One"));
+  assertCleanStructure(r.toJSON());
+  const text = new Set<string>(); collectText(r.toJSON(), text);
+  assert.ok(text.has("Project One"), "full project list must render Project One");
+  await unmountStructure(r);
+});
+
+test("P9 logs full: RunRow list renders in maintenance, structure clean", async () => {
+  setupFull();
+  const r = await renderFullScreen();
+  await switchTab(r, 3);
+  await settleUntil(r, (t) => [...t].some((x) => x.includes("fixture run evolve")));
+  assertCleanStructure(r.toJSON());
+  const text = new Set<string>(); collectText(r.toJSON(), text);
+  assert.ok([...text].some((t) => t.includes("fixture run evolve")), "full logs must render a RunRow summary");
+  await unmountStructure(r);
+});
+
+test("P9 scheduler full: health details render in maintenance, structure clean", async () => {
+  setupFull();
+  const r = await renderFullScreen();
+  await switchTab(r, 3);
+  await settleUntil(r, (t) => t.has("定时服务正常运行"));
+  assertCleanStructure(r.toJSON());
+  const text = new Set<string>(); collectText(r.toJSON(), text);
+  assert.ok(text.has("定时服务正常运行"), "full scheduler must render health details");
+  await unmountStructure(r);
+});
+
+test("P9 reports full: ReportModal renders Markdown content, structure clean", async () => {
+  setupFull();
+  const r = await renderStructure(withQuery(h(ReportModal, { host: "h1", id: "2026-12-12-030000-daily", sourceHost: "h1", currentHostname: "office", canRetry: false, close: () => {}, theme })));
+  await settle(r);
+  assertCleanStructure(r.toJSON());
+  const text = new Set<string>(); collectText(r.toJSON(), text);
+  assert.ok([...text].some((t) => t.includes("REPORT_FULL_MARKER")), "ReportModal full must render the report Markdown");
+  await unmountStructure(r);
+});
+
+test("P9 AllRuns full + RunDetail: RunRow list and detail dialog render, structure clean", async () => {
+  setupFull();
+  const r = await renderStructure(withQuery(h(RecentRuns, { host: "h1", cliReady: true, commands: ["evolve", "sync", "collect"], theme })));
+  await settle(r);
+  assertCleanStructure(r.toJSON());
+  // Open the full filterable history (AllRuns modal).
+  await clickButton(r, "全部记录");
+  assertCleanStructure(r.toJSON());
+  const allText = new Set<string>(); collectText(r.toJSON(), allText);
+  assert.ok(allText.has("结果") && allText.has("触发方式"), "AllRuns filter rows must render");
+  assert.ok([...allText].some((t) => t.includes("fixture run sync")), "AllRuns must render RunRow entries");
+  // Open a RunDetail dialog from a RunRow.
+  await clickButton(r, /: 详情$/);
+  assertCleanStructure(r.toJSON());
+  const detailText = new Set<string>(); collectText(r.toJSON(), detailText);
+  assert.ok(detailText.has("摘要") && detailText.has("版本"), "RunDetail dialog fields must render");
+  await unmountStructure(r);
+});
+
+test("P9 Confirm dialog with explicit card rows: structure clean", async () => {
+  setupFull();
+  const r = await renderStructure(h(Confirm, {
+    title: "确认更换规则来源", note: "核心会先备份本机规则。", theme, confirmLabel: "确认更换",
+    onClose: () => {}, onConfirm: () => {},
+  }, h(SettingsCard, null, h(SettingsRow, { label: "新来源" }), h(SettingsRow, { label: "本机版本提交" }))));
+  assertCleanStructure(r.toJSON());
+  const text = new Set<string>(); collectText(r.toJSON(), text);
+  assert.ok(text.has("新来源") && text.has("确认更换") && [...text].some((t) => t.includes("备份")), "Confirm dialog must render card rows, note and confirm action");
+  await unmountStructure(r);
+});
+
+test("P9 plugin-settings generation tab: not-installed (empty) and config-loading states, structure clean", async () => {
+  setupFull();
+  harness.rpcImpls["evolver.status"] = async () => statusNotInstalled;
+  const empty = await renderFullScreen();
+  await switchTab(empty, 1);
+  assertCleanStructure(empty.toJSON());
+  await unmountStructure(empty);
+  // config loading: status ready but config query never resolves.
+  setupFull();
+  harness.rpcImpls["evolver.config-get"] = () => new Promise(() => {});
+  const loading = await renderStructure(screen());
+  await switchTab(loading, 1);
+  assertCleanStructure(loading.toJSON());
+  await unmountStructure(loading);
 });
