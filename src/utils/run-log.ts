@@ -1,8 +1,10 @@
+import fs from "node:fs";
 import path from "node:path";
 import { redactText } from "../collect/redactor.js";
 import { getGlobalDenylistPatterns } from "../config.js";
 import { writeRuntimeMetadata, type EvolverPaths } from "../paths.js";
 import type { EvolverConfig, RunLogEntry, RunLogStatus, RunTrigger, RuntimeMetadata } from "../types.js";
+import { readJson } from "./fs.js";
 import { appendStoredRunLog, nonEmptyLines, readLogText, RUN_LOG_COMMANDS, RUN_TRIGGERS } from "./run-log-storage.js";
 import { resolveStandaloneNode } from "./standalone-node.mjs";
 import { resolveAgyExecutable } from "./agy-resolve.js";
@@ -20,9 +22,19 @@ export function recordRuntimeMetadata(
   paths: EvolverPaths,
   opts: { cliEntryPath: string; packageVersion: string },
 ): RuntimeMetadata {
+  const requested = path.resolve(opts.cliEntryPath);
+  const existing = readJson<Partial<RuntimeMetadata>>(paths.runtimeFile, {});
+  // P8b: a non-install copy (dev repo / temp build) must not redirect the
+  // installed CLI pointer that hooks and the scheduler rely on. When a valid
+  // install path is already recorded and the running copy differs from it, keep
+  // the install pointer; only the installed CLI itself updates its own path.
+  let cliEntryPath = requested;
+  if (existing.cliEntryPath && existing.cliEntryPath !== requested && fs.existsSync(existing.cliEntryPath)) {
+    cliEntryPath = existing.cliEntryPath;
+  }
   const metadata: RuntimeMetadata = {
     schemaVersion: 1,
-    cliEntryPath: path.resolve(opts.cliEntryPath),
+    cliEntryPath,
     nodeExecPath: resolveStandaloneNode(paths.evolverHome),
     agyExecPath: resolveAgyExecutable(paths),
     platform: process.platform,

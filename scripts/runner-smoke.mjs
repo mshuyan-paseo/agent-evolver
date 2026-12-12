@@ -6,41 +6,38 @@
  * classification and the report wording so the eligibility class can be verified
  * on a real host (e.g. cage with the affected account).
  *
+ * P8b: this script writes NO persistent state. The agy path is resolved in memory
+ * (read-only resolveAgyExecutable); the local runtime.json is never written, so a
+ * smoke run from a dev/temp build cannot redirect the installed CLI pointer.
+ *
  * Usage (repo root, after `npm run build`):
  *   node scripts/runner-smoke.mjs
  * Exit 0 when the runner returns output; exit 1 on a runner failure (still prints
  * the classification + report JSON).
  */
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { resolvePaths } from "../dist/paths.js";
 import { loadConfig } from "../dist/config.js";
 import { invokeRunner } from "../dist/evolve/runners.js";
 import { describeEvolutionFailure } from "../dist/evolve/report-content.js";
 import { getRunnerFailureClassification } from "../dist/evolve/runner-diagnostics.js";
-import { recordRuntimeMetadata } from "../dist/utils/run-log.js";
+import { resolveAgyExecutable } from "../dist/utils/agy-resolve.js";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const cliEntryPath = path.join(repo, "dist", "cli.js");
-const packageVersion = JSON.parse(fs.readFileSync(path.join(repo, "package.json"), "utf8")).version;
 const paths = resolvePaths();
-// Resolve and record the absolute agy path (P8 item 5) before invoking.
-const runtime = recordRuntimeMetadata(paths, { cliEntryPath, packageVersion });
+// Read-only in-memory resolution; never touches runtime.json or any persistent state.
+const agyExecPath = resolveAgyExecutable(paths);
 const config = loadConfig(paths);
 const prompt = "只回复两个字符：OK";
 try {
   const output = await invokeRunner(config.runner.primary, prompt, { paths });
   console.log(JSON.stringify({
-    status: "ok", runner: config.runner.primary.adapter, agyExecPath: runtime.agyExecPath ?? null,
+    status: "ok", runner: config.runner.primary.adapter, agyExecPath,
     output: output.slice(0, 200),
   }, null, 2));
 } catch (error) {
   console.log(JSON.stringify({
     status: "error",
     runner: config.runner.primary.adapter,
-    agyExecPath: runtime.agyExecPath ?? null,
+    agyExecPath,
     message: error instanceof Error ? error.message : String(error),
     classification: getRunnerFailureClassification(error) ?? null,
     report: describeEvolutionFailure(error),
