@@ -1,10 +1,10 @@
-import fs from "node:fs";
 import path from "node:path";
 import { redactText } from "../collect/redactor.js";
 import { getGlobalDenylistPatterns } from "../config.js";
 import { writeRuntimeMetadata, type EvolverPaths } from "../paths.js";
 import type { EvolverConfig, RunLogEntry, RunLogStatus, RunTrigger, RuntimeMetadata } from "../types.js";
 import { readJson } from "./fs.js";
+import { belongsToRegisteredCore, managedInstallRegistration } from "./install-registration.mjs";
 import { appendStoredRunLog, nonEmptyLines, readLogText, RUN_LOG_COMMANDS, RUN_TRIGGERS } from "./run-log-storage.js";
 import { resolveStandaloneNode } from "./standalone-node.mjs";
 import { resolveAgyExecutable } from "./agy-resolve.js";
@@ -23,18 +23,32 @@ export function recordRuntimeMetadata(
   opts: { cliEntryPath: string; packageVersion: string },
 ): RuntimeMetadata {
   const requested = path.resolve(opts.cliEntryPath);
-  const existing = readJson<Partial<RuntimeMetadata>>(paths.runtimeFile, {});
-  // P8b: a non-install copy (dev repo / temp build) must not redirect the
-  // installed CLI pointer that hooks and the scheduler rely on. When a valid
-  // install path is already recorded and the running copy differs from it, keep
-  // the install pointer; only the installed CLI itself updates its own path.
-  let cliEntryPath = requested;
-  if (existing.cliEntryPath && existing.cliEntryPath !== requested && fs.existsSync(existing.cliEntryPath)) {
-    cliEntryPath = existing.cliEntryPath;
+  // P8c: "who is the formal install" is decided by the INSTALL REGISTRATION —
+  // the same judgment the plugin core-lifecycle uses (shared module
+  // src/utils/install-registration.mjs + its self-contained plugin twin, bound
+  // by the root consistency test) — never by "a recorded path still exists"
+  // (write-order dependent) and never as a half-update. A running copy outside
+  // the registered core writes NOTHING; the command proceeds regardless.
+  // Boundary: with no valid registration (e.g. a source-only environment) the
+  // legacy write behavior applies.
+  const registration = managedInstallRegistration(paths.evolverHome);
+  if (registration && !belongsToRegisteredCore(registration.core, requested)) {
+    const existing = readJson<RuntimeMetadata | null>(paths.runtimeFile, null);
+    if (existing && typeof existing.cliEntryPath === "string") return existing;
+    // Transient descriptor only — never persisted for a non-install copy.
+    return {
+      schemaVersion: 1,
+      cliEntryPath: requested,
+      nodeExecPath: process.execPath,
+      agyExecPath: null,
+      platform: process.platform,
+      packageVersion: opts.packageVersion,
+      updatedAt: new Date().toISOString(),
+    };
   }
   const metadata: RuntimeMetadata = {
     schemaVersion: 1,
-    cliEntryPath,
+    cliEntryPath: requested,
     nodeExecPath: resolveStandaloneNode(paths.evolverHome),
     agyExecPath: resolveAgyExecutable(paths),
     platform: process.platform,

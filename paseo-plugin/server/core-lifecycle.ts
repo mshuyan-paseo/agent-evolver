@@ -13,6 +13,7 @@ import {
 import { compareSemver, pluginVersion } from "../shared/version.ts";
 import { asString, asStringArray, capText, errorMessage, expandHome, isFile, isRecord, readLooseConfig, readManifest } from "./bridge-fs.ts";
 import { coreVersion, resolveCliEntry, resolveCliInvocation, resolveDataHome, unwrapWindowsCmdShim } from "./cli-process.ts";
+import { belongsToRegisteredCore, managedInstallRegistration } from "./install-registration.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
 export interface EvolverCoreLifecycleOptions extends EvolverBridgeOptions {
@@ -465,7 +466,7 @@ export function autoUpgradeManagedCore(opts: EvolverCoreLifecycleOptions, onStat
     try {
       if (opts.signal?.aborted) return installFailure(home, "插件已停止");
       const cli = resolveCliEntry(opts.cliPath, { evolverHome: home });
-      const owner = managedInstall(home);
+      const owner = managedInstallRegistration(home);
       const managed = Boolean(owner?.installId && cli.ok && isFile(owner.cli) &&
         samePath(fs.realpathSync(unwrapWindowsCmdShim(cli.entry)?.entry ?? cli.entry), fs.realpathSync(owner.cli)) &&
         relativeTo(fs.realpathSync(owner.core), fs.realpathSync(owner.cli)));
@@ -637,12 +638,6 @@ function overlaps(a: string, b: string): boolean {
   return left === right || relativeTo(left, right) || relativeTo(right, left);
 }
 
-function belongsToCore(core: string, file: string): boolean {
-  if (samePath(core, file) || relativeTo(path.resolve(core), path.resolve(file))) return true;
-  try { return relativeTo(fs.realpathSync(core), fs.realpathSync(file)); }
-  catch { return false; }
-}
-
 function extractManagedShimTarget(file: string): string | null {
   if (!existingEntry(file)?.isFile()) return null;
   const lines = fs.readFileSync(file, "utf8").trimEnd().split(/\r?\n/);
@@ -662,26 +657,6 @@ function extractManagedShimTarget(file: string): string | null {
 function isManagedShim(shim: string, cli: string): boolean {
   const target = extractManagedShimTarget(shim);
   return target !== null && samePath(target, cli);
-}
-
-/** Read ownership before running uninstall, which may remove the runtime record. */
-function managedInstall(home: string) {
-  const homeStat = existingEntry(home);
-  if (!homeStat?.isDirectory() || homeStat.isSymbolicLink()) return null;
-  const core = path.join(home, "core");
-  const stat = existingEntry(core);
-  if (!stat?.isDirectory() || stat.isSymbolicLink()) return null;
-  const realHome = fs.realpathSync(home);
-  if (!relativeTo(realHome, fs.realpathSync(core)) || stat.dev !== fs.statSync(realHome).dev) return null;
-  const cli = path.join(core, "dist", "cli.js");
-  const metaPath = path.join(core, "install-meta.json");
-  if (!existingEntry(metaPath)?.isFile()) return null;
-  const meta = readManifest(metaPath);
-  const recordedCore = asString(meta?.coreDir);
-  const recordedCli = asString(meta?.cliEntryPath);
-  if (meta?.schemaVersion !== 1 || !recordedCore || !recordedCli ||
-    !samePath(core, recordedCore) || !samePath(cli, recordedCli)) return null;
-  return { core, cli, shims: asStringArray(meta.managedShims), installId: asString(meta.installId), ino: stat.ino, dev: stat.dev };
 }
 
 export function uninstallCoreFromPlugin(input: EvolverCoreUninstallInput, opts: EvolverCoreLifecycleOptions = {}): Promise<EvolverCoreUninstallResult> {
@@ -719,7 +694,7 @@ export function uninstallCoreFromPlugin(input: EvolverCoreUninstallInput, opts: 
             return { ...uninstallFailure("已拒绝卸载：配置的方法论包路径与托管核心目录重叠"), preservedPaths: [core] };
           }
         }
-        const installation = !script ? managedInstall(evolverHome) : null;
+        const installation = !script ? managedInstallRegistration(evolverHome) : null;
         const invocation = script ? { command: process.execPath, argv: [script, ...args], entry: script, launchedEntry: script, windowsVerbatimArguments: false } :
           resolveCliInvocation(["uninstall", ...flags], { ...opts, evolverHome });
         if (!script && !installation && existingEntry(core)) {
@@ -728,8 +703,8 @@ export function uninstallCoreFromPlugin(input: EvolverCoreUninstallInput, opts: 
             catch { return invocation.entry; }
           })();
           const shimTarget = extractManagedShimTarget(invocation.entry) ?? extractManagedShimTarget(resolvedEntry);
-          if (belongsToCore(core, invocation.entry) || belongsToCore(core, resolvedEntry) ||
-              belongsToCore(core, invocation.launchedEntry) || (shimTarget && belongsToCore(core, shimTarget))) {
+          if (belongsToRegisteredCore(core, invocation.entry) || belongsToRegisteredCore(core, resolvedEntry) ||
+              belongsToRegisteredCore(core, invocation.launchedEntry) || (shimTarget && belongsToRegisteredCore(core, shimTarget))) {
             return { ...uninstallFailure("无法确认托管核心归属，已停止执行并保留现有核心目录"), preservedPaths: [core],
               warnings: ["无法安全确认托管核心的归属，已保留：" + core] };
           }
@@ -750,7 +725,7 @@ export function uninstallCoreFromPlugin(input: EvolverCoreUninstallInput, opts: 
         };
         if (!script) {
           const stillOwned = () => {
-            const current = managedInstall(evolverHome);
+            const current = managedInstallRegistration(evolverHome);
             return installation && current && (installation.installId !== null ? current.installId === installation.installId
               : current.ino === installation.ino && current.dev === installation.dev);
           };

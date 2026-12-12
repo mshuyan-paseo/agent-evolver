@@ -55,19 +55,26 @@ test("P8b runner-smoke writes no persistent state: runtime.json bytes unchanged"
   assert.equal(fs.readFileSync(paths.runtimeFile, "utf8"), sentinel);
 });
 
-test("P8b recordRuntimeMetadata preserves a valid installed CLI pointer against a dev copy", (t) => {
-  const { base, paths } = tmpPaths(t);
-  const installCli = path.join(base, "installed", "core", "dist", "cli.js");
+test("P8b/P8c recordRuntimeMetadata keeps the registered install record byte-identical against a dev copy", (t) => {
+  const { base, evolverHome, paths } = tmpPaths(t);
+  // P8c: the guard is the INSTALL REGISTRATION (install-meta.json), not merely
+  // a recorded path that happens to exist. Register the managed core first.
+  const core = path.join(evolverHome, "core");
+  const installCli = path.join(core, "dist", "cli.js");
   fs.mkdirSync(path.dirname(installCli), { recursive: true });
   fs.writeFileSync(installCli, "// installed\n");
-  writeJsonAtomic(paths.runtimeFile, { schemaVersion: 1, cliEntryPath: installCli, nodeExecPath: "/usr/bin/node", platform: process.platform, packageVersion: "1.0.0", updatedAt: "2026-01-01T00:00:00.000Z" });
-  // A dev/temp copy at a different path must NOT redirect the install pointer.
+  fs.writeFileSync(path.join(core, "install-meta.json"), JSON.stringify({
+    schemaVersion: 1, coreDir: core, cliEntryPath: installCli, managedShims: [], installId: "p8b-fixture",
+  }));
+  recordRuntimeMetadata(paths, { cliEntryPath: installCli, packageVersion: "1.0.0" });
+  const before = fs.readFileSync(paths.runtimeFile);
+  // A dev/temp copy at a different path must NOT touch the record at all.
   const devCli = path.join(base, "dev-repo", "dist", "cli.js");
   fs.mkdirSync(path.dirname(devCli), { recursive: true });
   fs.writeFileSync(devCli, "// dev copy\n");
   const meta = recordRuntimeMetadata(paths, { cliEntryPath: devCli, packageVersion: "0.0.0-dev" });
   assert.equal(meta.cliEntryPath, installCli, "install pointer preserved");
-  assert.equal(JSON.parse(fs.readFileSync(paths.runtimeFile, "utf8")).cliEntryPath, installCli);
+  assert.deepEqual(fs.readFileSync(paths.runtimeFile), before, "whole record byte-identical (no half-update)");
 });
 
 test("P8b recordRuntimeMetadata writes the running path when no valid install pointer exists", (t) => {
