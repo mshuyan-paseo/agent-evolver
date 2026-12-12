@@ -30,7 +30,8 @@ export function AgyAccountsSection({ host, cliReady, theme }: { host: string; cl
   return <SettingsSection title="agy 账号标记">
     <SettingsCard>
       <SettingsRow label="账号提供接口"
-        hint={provider ? (provider.available ? "运行中：进化前自动选择额度充足的账号" : provider.label) : "读取中…"} />
+        hint={provider ? (provider.available ? "运行中：进化前自动选择额度充足的账号" : provider.label)
+          : listError ? "状态未知（读取失败）" : "读取中…"} />
       {listError ? <SettingsRow label="无法读取账号标记" error={listError} />
         : data && data.marks.length === 0 ? <SettingsRow label="暂无被标记账号" hint="打印模式资格失败的账号会被永久标记并排除，清除后可重新参与选号。" />
         : (data?.marks ?? []).map((mark) => <ActionRow key={mark.accountId} label={mark.email}

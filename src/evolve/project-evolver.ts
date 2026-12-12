@@ -407,7 +407,13 @@ async function runProjectEvolveInner(
     transientIncidents: previewIncidents,
   });
   const retroPath = path.join(privatePaths.retrosDir, date + "-" + opts.mode + ".md");
+  // P11 (§13): project evolution selects/isolates an agy account through the same layered
+  // orchestration; a run-scoped session reuses the successful account for lint/reviewer repairs.
+  // R1 S7: the session also accumulates the merged account trace of ALL stages; every
+  // finish() exit (result + retro) reports that merged trajectory, never a stale stage trace.
+  const accountSession: AccountSession = {};
   const finish = (action: ProjectEvolveAction, details: Partial<ProjectEvolveResult> = {}, note?: string): ProjectEvolveResult => {
+    const traced = accountSession.accountTrace ? { ...details, accountTrace: accountSession.accountTrace } : details;
     if (!opts.dryRun) {
       writeFileAtomic(retroPath, [
         "# Project Evolution Retro: " + project.name + " (" + date + ")",
@@ -417,9 +423,9 @@ async function runProjectEvolveInner(
         ...(reviewWindow ? ["- **Review Window**: " + reviewWindow.from + " ~ " + reviewWindow.to + (reviewWindow.truncated ? " (capped at 30 days)" : "")] : []),
         "- **Note**: " + (note ?? action),
         ...(evidenceNote ? ["- **Evidence**: " + evidenceNote] : []),
-        ...(details.accountTrace ? renderAccountTraceLines(details.accountTrace) : []),
-        ...(details.newVersion ? ["- **Version**: " + details.newVersion] : []),
-        ...(details.proposal ? ["", "## Analysis Summary", "", details.proposal.analysisSummary] : []),
+        ...(traced.accountTrace ? renderAccountTraceLines(traced.accountTrace) : []),
+        ...(traced.newVersion ? ["- **Version**: " + traced.newVersion] : []),
+        ...(traced.proposal ? ["", "## Analysis Summary", "", traced.proposal.analysisSummary] : []),
         "",
         "## Scorecard",
         "",
@@ -434,7 +440,7 @@ async function runProjectEvolveInner(
       date,
       scorecard,
       retroPath,
-      ...details,
+      ...traced,
       ...(reviewWindow ? { reviewWindow } : {}),
       ...(evidenceNote ? { failedSources } : {}),
       ...(collected ? { newIncidents: collected.byProject?.[project.id] ?? 0 } : {}),
@@ -508,9 +514,6 @@ async function runProjectEvolveInner(
     config, paths, project, mode: opts.mode, date, coreMarkdown: core,
     manifest: currentManifest, incidents, candidates, scorecard, recentScorecards, recentRetros, reviewWindow,
   });
-  // P11 (§13): project evolution selects/isolates an agy account through the same layered
-  // orchestration; a run-scoped session reuses the successful account for lint/reviewer repairs.
-  const accountSession: AccountSession = {};
   const run = await runWithOptionalFallback(config.runner, prompt, {
     paths, mockHandler: opts.mockHandler, parseAndValidate: parseEvolutionProposal,
     beforeInvoke: () => assertEvolutionEnabled(config, paths),

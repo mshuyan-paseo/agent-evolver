@@ -8,13 +8,22 @@
  * can show the degradation reason explicitly (never silent). The probe mirrors
  * core src/evolve/account-provider.ts semantics (F3-p11 §3.1 conventions); the
  * only account-plugin file read is the published discovery file.
+ *
+ * R1 B1: clear/clear-all read-modify-write runs under the SAME dedicated
+ * cross-process lock as the core (<dataHome>/private/agy-account-marks.lock).
+ * The lock below is a self-contained protocol twin of core src/utils/lock.ts
+ * (same {pid,createdAt,token} JSON, wx+link publication, .reap stale reclaim,
+ * token-scoped release, Atomics.wait polling) — the plugin package must not
+ * import the root src/ across the build boundary.
+ * R1 O6: a present-but-corrupt/unreadable marks file fails CLOSED (fixed Chinese
+ * error, never echoing private paths) and is never overwritten with empty state.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { isRecord, readJsonSafe, renameSyncWithRetry } from "./bridge-fs.ts";
+import { isRecord, renameSyncWithRetry } from "./bridge-fs.ts";
 import { resolveDataHome } from "./cli-process.ts";
 
 export interface AccountMark {
@@ -42,6 +51,11 @@ export function accountMarksFile(evolverHome: string): string {
   return path.join(resolveDataHome(evolverHome), "private", "agy-account-marks.json");
 }
 
+/**
+ * R1 O7: behavioral twin of core src/evolve/account-marks.ts isMark and of the
+ * RPC accountMarkSchema — all six fields are required strings with
+ * reason === "eligibility". Both sides must accept/reject exactly the same entries.
+ */
 function isMark(value: unknown): value is AccountMark {
   return isRecord(value) && typeof value.accountId === "string" && typeof value.email === "string" &&
     value.reason === "eligibility" && typeof value.detail === "string" &&
@@ -53,8 +67,24 @@ function isLease(value: unknown): boolean {
 }
 
 export function readAccountMarksFile(file: string): AccountMarksFile {
-  const result = readJsonSafe(file);
-  const value = result.ok && isRecord(result.value) ? result.value : {};
+  // R1 O6: same missing/corrupt distinction as core readJsonStrict (ENOENT/ENOTDIR
+  // means absent). Present-but-corrupt/unreadable/invalid throws — callers must
+  // fail closed instead of overwriting permanent marks with an empty state.
+  let raw: string;
+  try { raw = fs.readFileSync(file, "utf8"); } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return { marks: [], leases: [] };
+    throw new Error("账号标记文件不可读，拒绝以空状态覆盖（fail-closed）");
+  }
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch {
+    throw new Error("账号标记文件损坏，拒绝以空状态覆盖（fail-closed）");
+  }
+  if (!isRecord(value) ||
+      (value.marks !== undefined && !Array.isArray(value.marks)) ||
+      (value.leases !== undefined && !Array.isArray(value.leases))) {
+    throw new Error("账号标记文件结构非法，拒绝以空状态覆盖（fail-closed）");
+  }
   return {
     marks: Array.isArray(value.marks) ? value.marks.filter(isMark) : [],
     leases: Array.isArray(value.leases) ? value.leases.filter(isLease) : [],
@@ -72,6 +102,177 @@ function writeMarksAtomic(file: string, value: AccountMarksFile): void {
   } catch (error) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
     throw error;
+  }
+}
+
+// ---- R1 B1: cross-process marks lock (protocol twin of core src/utils/lock.ts) ----
+// Same lock file name, same {pid,createdAt,token} metadata, same wx+link atomic
+// publication, same .reap stale reclaim, same token-scoped release, same
+// Atomics.wait polling and defaults. Kept self-contained: the plugin package
+// must not import the root src/ across the build boundary.
+
+export function accountMarksLockFile(evolverHome: string): string {
+  return path.join(resolveDataHome(evolverHome), "private", "agy-account-marks.lock");
+}
+
+export interface MarksLockOptions {
+  staleMs?: number;
+  timeoutMs?: number;
+  pollMs?: number;
+}
+
+interface MarksLockInfo { pid: number; createdAt: number; token?: string; }
+
+const LOCK_DEFAULT_STALE_MS = 15 * 60 * 1000;
+const LOCK_DEFAULT_TIMEOUT_MS = 30_000;
+const LOCK_DEFAULT_POLL_MS = 100;
+
+function lockErrno(err: unknown): string | undefined {
+  return (err as NodeJS.ErrnoException)?.code;
+}
+
+function parseLockInfo(raw: string): MarksLockInfo | null {
+  try {
+    const parsed = JSON.parse(raw) as Partial<MarksLockInfo>;
+    if (Number.isSafeInteger(parsed.pid) && parsed.pid! > 0) {
+      return {
+        pid: parsed.pid!,
+        createdAt: typeof parsed.createdAt === "number" && Number.isFinite(parsed.createdAt) ? parsed.createdAt : 0,
+        token: typeof parsed.token === "string" ? parsed.token : undefined,
+      };
+    }
+  } catch { /* Old or incomplete metadata. */ }
+  return null;
+}
+
+function readLockInfo(lockPath: string): MarksLockInfo | null {
+  try { return parseLockInfo(fs.readFileSync(lockPath, "utf8")); } catch { return null; }
+}
+
+/** Lock liveness uses the core lock.ts semantics: ESRCH dead, EPERM alive. */
+function lockPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return lockErrno(err) !== "ESRCH";
+  }
+}
+
+function isStaleLock(info: MarksLockInfo | null, mtimeMs: number, staleMs: number): boolean {
+  return info ? !lockPidAlive(info.pid) : Date.now() - mtimeMs > staleMs;
+}
+
+function tryAcquireLock(lockPath: string): string | null {
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  const token = crypto.randomUUID();
+  const pending = lockPath + "." + token + ".pending";
+  const fd = fs.openSync(pending, "wx", 0o600);
+  let acquired = false;
+  try {
+    try { fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: Date.now(), token })); }
+    finally { fs.closeSync(fd); }
+    try { fs.linkSync(pending, lockPath); }
+    catch (error) {
+      if (lockErrno(error) === "EEXIST") return null;
+      throw error;
+    }
+    acquired = true;
+    return token;
+  } finally {
+    try { fs.unlinkSync(pending); }
+    catch (error) {
+      if (lockErrno(error) !== "ENOENT") {
+        if (acquired) releaseLockIfOwned(lockPath, token);
+        throw error;
+      }
+    }
+  }
+}
+
+function tryReclaimStaleLock(lockPath: string, staleMs: number): boolean {
+  const snapshot = () => {
+    try {
+      const raw = fs.readFileSync(lockPath, "utf8");
+      return isStaleLock(parseLockInfo(raw), fs.statSync(lockPath).mtimeMs, staleMs) ? raw : null;
+    } catch { return null; }
+  };
+  const stale = snapshot();
+  if (stale === null) return false;
+
+  // Reap guards are normally held for only a few synchronous filesystem calls.
+  const guard = lockPath + ".reap";
+  const reapStaleMs = Math.min(staleMs, 30_000);
+  let reapToken = tryAcquireLock(guard);
+  if (reapToken === null) {
+    try {
+      const stat = fs.lstatSync(guard);
+      if (!stat.isFile() && !stat.isDirectory()) return false;
+      const info = stat.isFile() ? readLockInfo(guard) : null;
+      if (!(info && !lockPidAlive(info.pid)) && Date.now() - (info?.createdAt || stat.mtimeMs) <= reapStaleMs) return false;
+      const current = fs.lstatSync(guard);
+      if (current.dev !== stat.dev || current.ino !== stat.ino || current.mtimeMs !== stat.mtimeMs ||
+          (stat.isFile() && readLockInfo(guard)?.token !== info?.token)) return false;
+      if (stat.isDirectory()) fs.rmdirSync(guard); // Only an empty legacy guard is ours to retire.
+      else fs.unlinkSync(guard);
+    } catch (error) {
+      if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(lockErrno(error) ?? "")) throw error;
+    }
+    reapToken = tryAcquireLock(guard);
+    if (reapToken === null) return false;
+  }
+  try {
+    if (snapshot() !== stale || readLockInfo(guard)?.token !== reapToken) return false;
+    fs.unlinkSync(lockPath);
+    return true;
+  } catch (error) {
+    if (lockErrno(error) === "ENOENT") return false;
+    throw error;
+  } finally {
+    releaseLockIfOwned(guard, reapToken);
+  }
+}
+
+function releaseLockIfOwned(lockPath: string, token: string): void {
+  try {
+    const info = readLockInfo(lockPath);
+    if (info?.pid === process.pid && info.token === token) fs.unlinkSync(lockPath);
+  } catch { /* Never mask the wrapped operation's outcome. */ }
+}
+
+function lockTimeoutError(lockPath: string, timeoutMs: number): Error {
+  const info = readLockInfo(lockPath);
+  const holder = info
+    ? ` (held by pid ${info.pid} since ${new Date(info.createdAt).toISOString()})`
+    : "";
+  return new Error(`Timed out after ${timeoutMs}ms waiting for file lock: ${lockPath}${holder}`);
+}
+
+/**
+ * Synchronous exclusive lock on `lockPath` — identical algorithm to core
+ * withFileLockSync. Exported as the test seam for cross-protocol blocking tests.
+ */
+export function withAccountMarksLockSync<T>(lockPath: string, fn: () => T, options?: MarksLockOptions): T {
+  const staleMs = options?.staleMs ?? LOCK_DEFAULT_STALE_MS;
+  const timeoutMs = options?.timeoutMs ?? LOCK_DEFAULT_TIMEOUT_MS;
+  const pollMs = options?.pollMs ?? LOCK_DEFAULT_POLL_MS;
+  const deadline = Date.now() + timeoutMs;
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+
+  let token: string | null;
+  for (;;) {
+    token = tryAcquireLock(lockPath);
+    if (token !== null) break;
+    if (tryReclaimStaleLock(lockPath, staleMs)) continue;
+    if (Date.now() >= deadline) throw lockTimeoutError(lockPath, timeoutMs);
+    const waitMs = Math.max(1, Math.min(pollMs, deadline - Date.now()));
+    Atomics.wait(sleeper, 0, 0, waitMs);
+  }
+
+  try {
+    return fn();
+  } finally {
+    releaseLockIfOwned(lockPath, token);
   }
 }
 
@@ -193,20 +394,31 @@ export interface AccountMarksResult {
 
 export async function manageAccountMarks(input: AccountMarksInput, opts: AccountMarksOptions): Promise<AccountMarksResult> {
   const file = accountMarksFile(opts.evolverHome);
+  // R1 B1: the SAME dedicated lock file the core uses (never paths.lockFile).
+  const lockPath = path.join(path.dirname(file), "agy-account-marks.lock");
   try {
+    let marks: AccountMark[];
     if (input.action === "clear" || input.action === "clear-all") {
-      const current = readAccountMarksFile(file);
-      const marks = input.action === "clear"
-        ? current.marks.filter((m) => m.accountId !== input.accountId) : [];
-      // Leases belong to running evolutions — clearing marks never touches them.
-      writeMarksAtomic(file, { marks, leases: current.leases });
+      const clearId = input.action === "clear" ? input.accountId : undefined;
+      // The whole read-modify-write is serialized against core lease/mark writes,
+      // so a concurrent acquireLease is never lost and a cleared mark never revives.
+      marks = withAccountMarksLockSync(lockPath, () => {
+        const current = readAccountMarksFile(file);
+        const next = clearId !== undefined
+          ? current.marks.filter((m) => m.accountId !== clearId) : [];
+        // Leases belong to running evolutions — clearing marks never touches them.
+        writeMarksAtomic(file, { marks: next, leases: current.leases });
+        return next;
+      });
+    } else {
+      marks = readAccountMarksFile(file).marks;
     }
-    const marks = readAccountMarksFile(file).marks;
     const probe = opts.probe ?? probeAccountProvider;
     const provider = await probe({ env: opts.env, timeoutMs: opts.probeTimeoutMs });
     return { ok: true, marks, provider, error: null };
   } catch {
     // Fixed wording: raw fs errors can embed private paths; never echo them.
+    // R1 O6: a corrupt/unreadable file lands here (fail-closed) — never overwritten.
     return {
       ok: false, marks: [], provider: null,
       error: input.action === "list" ? "无法读取账号标记，请检查数据目录是否可访问。" : "无法更新账号标记，请检查数据目录是否可写。",

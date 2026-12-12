@@ -3397,7 +3397,7 @@ test("P11 marks: list reads the core file; clear removes one; clear-all empties;
   assert.deepEqual(after.marks, []);
 });
 
-test("P11 marks: missing file lists empty; invalid entries filtered; corrupt file recovers via clear-all", async (t) => {
+test("P11/R1 O6 marks: missing file lists empty; invalid entries filtered; corrupt file fails CLOSED (never overwritten)", async (t) => {
   const f = await marksFixture(t);
   const missing = await manageAccountMarks({ action: "list" }, f.opts);
   assert.equal(missing.ok, true);
@@ -3409,24 +3409,37 @@ test("P11 marks: missing file lists empty; invalid entries filtered; corrupt fil
   const filtered = await manageAccountMarks({ action: "list" }, f.opts);
   assert.deepEqual(filtered.marks, [good]);
   assert.deepEqual(readAccountMarksFile(f.file).leases, []);
-  // Corrupt JSON: list degrades to empty (ok), clear-all rewrites a valid file.
-  await writeFile(f.file, "{not valid JSON");
-  const corrupt = await manageAccountMarks({ action: "list" }, f.opts);
-  assert.equal(corrupt.ok, true);
-  assert.deepEqual(corrupt.marks, []);
-  const recovered = await manageAccountMarks({ action: "clear-all" }, f.opts);
-  assert.equal(recovered.ok, true);
-  assert.deepEqual(JSON.parse(await readFile(f.file, "utf8")), { marks: [], leases: [] });
+  // R1 O6 (replaces the old fail-open "corrupt recovers via clear-all" assertion):
+  // a corrupt file must fail closed on list/clear/clear-all with the fixed Chinese
+  // error (no private paths) and its bytes must stay untouched — permanent marks
+  // must never be wiped by an empty-state overwrite.
+  const corruptBytes = "{not valid JSON";
+  await writeFile(f.file, corruptBytes);
+  for (const input of [{ action: "list" }, { action: "clear", accountId: good.accountId }, { action: "clear-all" }] as const) {
+    const result = await manageAccountMarks(input, f.opts);
+    assert.equal(result.ok, false, input.action + " must fail closed on a corrupt file");
+    assert.deepEqual(result.marks, []);
+    assert.equal(result.provider, null);
+    const expected = input.action === "list" ? "无法读取账号标记，请检查数据目录是否可访问。" : "无法更新账号标记，请检查数据目录是否可写。";
+    assert.equal(result.error, expected);
+    assert.ok(!result.error!.includes(f.home), "error must not embed private paths");
+    assert.equal(await readFile(f.file, "utf8"), corruptBytes, "corrupt file must be preserved verbatim");
+  }
+  assert.throws(() => readAccountMarksFile(f.file), /fail-closed/);
 });
 
-test("P11 marks: unwritable path fails safely with a fixed error; probe failure surfaces a read error", async (t) => {
+test("P11/R1 O6 marks: unwritable path fails safely with a fixed error; probe failure surfaces a read error", async (t) => {
   const f = await marksFixture(t);
-  // A directory at the marks file path: reads degrade to an empty list (core
-  // readJson semantics), but writes must fail safely without echoing paths.
+  // R1 O6 (replaces the old fail-open "directory lists empty ok" assertion):
+  // a directory at the marks file path is present-but-unreadable — list AND
+  // writes must fail closed with the fixed wording, never echoing paths.
   await mkdir(f.file, { recursive: true });
   const list = await manageAccountMarks({ action: "list" }, f.opts);
-  assert.equal(list.ok, true);
+  assert.equal(list.ok, false);
   assert.deepEqual(list.marks, []);
+  assert.equal(list.error, "无法读取账号标记，请检查数据目录是否可访问。");
+  assert.ok(!list.error!.includes(f.home), "error must not embed private paths");
+  assert.equal(list.provider, null);
   const write = await manageAccountMarks({ action: "clear-all" }, f.opts);
   assert.equal(write.ok, false);
   assert.equal(write.error, "无法更新账号标记，请检查数据目录是否可写。");

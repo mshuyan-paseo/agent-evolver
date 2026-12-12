@@ -321,10 +321,15 @@ async function runEvolveInner(
       const proposed = await proposeGlobalChanges(context, work);
       const { proposal } = proposed;
       if (proposal.bumpLevel === "none" || !(proposal.principleChanges.length || proposal.skillUpdates.length)) {
-        result = { ...finishWithoutGlobalEdits(context, proposed), ...reportEvidence, ...(proposed.accountTrace ? { accountTrace: proposed.accountTrace } : {}) };
+        result = { ...finishWithoutGlobalEdits(context, proposed), ...reportEvidence };
       } else {
-        result = { ...await stageAndFinishGlobalEvolution(context, work, proposed), ...reportEvidence, ...(proposed.accountTrace ? { accountTrace: proposed.accountTrace } : {}) };
+        result = { ...await stageAndFinishGlobalEvolution(context, work, proposed), ...reportEvidence };
       }
+      // R1 S7: attach the merged multi-stage trace AFTER staging — the session is
+      // accumulated in-place by lint/reviewer repairs during stageAndFinish, so a
+      // pre-stage snapshot would lose the repair/reviewer trajectory.
+      const finalTrace = proposed.accountSession.accountTrace ?? proposed.accountTrace;
+      if (finalTrace) result = { ...result, accountTrace: finalTrace };
     }
   }
 
@@ -639,7 +644,8 @@ function finishWithoutGlobalEdits(context: GlobalRun, proposed: GlobalProposal):
       note: evidenceNote ?? "Findings absorbed into candidates/evals without mutating methodology pack.",
       runnerUsed,
       usedFallback,
-      accountTrace: proposed.accountTrace,
+      // R1 S7: the session carries the merged multi-stage trace (main proposal + repairs).
+      accountTrace: proposed.accountSession.accountTrace ?? proposed.accountTrace,
       hardenSuggestions: mergeHardenSuggestions(scorecard, proposal),
     });
   }
@@ -663,6 +669,10 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
   let { proposal, gateDetails, runnerUsed, usedFallback } = proposed;
   // §13: reuse the main proposal's successful account for lint/reviewer repairs in this run.
   const accountSession = proposed.accountSession;
+  // R1 S7: every result/retro reports the MERGED trace of all stages run so far
+  // (main proposal → lint repair → reviewer gate → reviewer repair), not just the
+  // main proposal's. The session is accumulated by runners.ts as stages complete.
+  const mergedAccountTrace = () => accountSession.accountTrace ?? proposed.accountTrace;
   let currentCandidates = gated.candidates;
 
   // Stage pack edits in an isolated temp directory before running lint hard gate
@@ -728,7 +738,7 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
           note: "Proposed pack changes failed deterministic lint hard gate and were safely discarded. " + lintRepairNote,
           runnerUsed,
           usedFallback,
-          accountTrace: proposed.accountTrace,
+          accountTrace: mergedAccountTrace(),
           hardenSuggestions: mergeHardenSuggestions(scorecard, proposal),
         });
       }
@@ -845,7 +855,7 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
             note: "Revised proposal after reviewer feedback failed deterministic lint hard gate. " + lintRepairNote,
             runnerUsed,
             usedFallback,
-            accountTrace: proposed.accountTrace,
+            accountTrace: mergedAccountTrace(),
             hardenSuggestions: mergeHardenSuggestions(scorecard, proposal),
           });
         }
@@ -877,7 +887,7 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
           note: `Independent reviewer rejected v${nextVersion}: ${reviewerOutcome.blockingIssues.join("; ")}. Live pack unchanged.${stopReasonNote}`,
           runnerUsed,
           usedFallback,
-          accountTrace: proposed.accountTrace,
+          accountTrace: mergedAccountTrace(),
           reviewerOutcome,
           hardenSuggestions: mergeHardenSuggestions(scorecard, proposal),
         });
@@ -897,7 +907,7 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
       };
     }
 
-    const verified = { proposal, runnerUsed, usedFallback, stagingPack, nextVersion, lint, lintRepairNote, reviewerOutcome, gateDetails, accountTrace: proposed.accountTrace };
+    const verified = { proposal, runnerUsed, usedFallback, stagingPack, nextVersion, lint, lintRepairNote, reviewerOutcome, gateDetails, accountTrace: mergedAccountTrace() };
     if (opts.dryRun || evidenceNote || opts.deferAutomaticPublication || config.publish.mode === "review") {
       return queueGlobalReview(context, verified, manifest.packVersion);
     }
@@ -917,7 +927,7 @@ interface VerifiedGlobalProposal {
   lintRepairNote: string;
   reviewerOutcome: ReviewerFeedback | null;
   gateDetails: GlobalProposal["gateDetails"];
-  /** P11: account-selection trace of the main proposal run (never contains tokens). */
+  /** P11/R1 S7: merged account-selection trace of ALL stages (never contains tokens). */
   accountTrace?: AccountRunTrace;
 }
 

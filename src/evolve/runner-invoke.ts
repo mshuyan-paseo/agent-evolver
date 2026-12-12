@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { resolvePaths, type EvolverPaths } from "../paths.js";
 import { isManagedAntigravityHooksOnly } from "../sync/hooks.js";
-import type { RunnerSpec } from "../types.js";
+import type { AccountRunTrace, RunnerSpec } from "../types.js";
 import { execCliSync } from "../utils/proc.js";
 import { resolveAgyAccount, resolveAgyCommand } from "../utils/agy-resolve.js";
 import { getRunnerFailureClassification, isQuotaExhaustedText, markQuotaRunnerError, runnerProcessError, setRunnerFailureAccount } from "./runner-diagnostics.js";
@@ -26,6 +26,13 @@ import { getRunnerFailureClassification, isQuotaExhaustedText, markQuotaRunnerEr
  */
 export interface AccountSession {
   lastSuccessful?: { id: string; email: string };
+  /**
+   * R1 S7: the accumulated account trace of THIS evolution across all stages
+   * (main proposal → lint repair → reviewer gate → reviewer repair). The
+   * orchestration layer (runners.ts) merges each stage's trace via
+   * mergeAccountTraces; the bottom layer only carries the field.
+   */
+  accountTrace?: AccountRunTrace;
 }
 
 export interface RunnerExecutionOptions {

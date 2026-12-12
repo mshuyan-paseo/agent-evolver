@@ -62,10 +62,12 @@ interface ReworkProvider {
   close: () => void;
 }
 
-/** Fake provider with connection/request counters, optional delayed refreshQuota
- *  and missing credentials (NOT_FOUND). Discovery lives under discoveryHome/.paseo. */
+/** Fake provider with connection/request counters, optional delayed refreshQuota /
+ *  listAccounts, peer-initiated destroy on refreshQuota (R1 S5) and missing
+ *  credentials (NOT_FOUND). Discovery lives under discoveryHome/.paseo. */
 function startReworkProvider(t: TestContext, discoveryHome: string, opts: {
-  accounts?: ProviderAccount[]; delayRefreshMs?: number; noCredentialIds?: string[];
+  accounts?: ProviderAccount[]; delayRefreshMs?: number; delayListMs?: number;
+  destroyOnRefresh?: boolean; noCredentialIds?: string[];
 } = {}): ReworkProvider {
   const isWin = process.platform === "win32";
   const rand = crypto.randomBytes(4).toString("hex");
@@ -97,8 +99,13 @@ function startReworkProvider(t: TestContext, discoveryHome: string, opts: {
           continue;
         }
         if (msg.op === "listAccounts") {
-          reply({ currentAccountId: accounts.find((a) => a.isCurrent)?.id ?? null, accounts });
+          const body = { currentAccountId: accounts.find((a) => a.isCurrent)?.id ?? null, accounts };
+          if (opts.delayListMs) setTimeout(() => reply(body), opts.delayListMs);
+          else reply(body);
         } else if (msg.op === "refreshQuota") {
+          // R1 S5: peer-initiated disconnect (not a client timeout) — the client
+          // must observe isClosed and reconnect before issuing credentials.
+          if (opts.destroyOnRefresh) { socket.destroy(); continue; }
           const body = { currentAccountId: accounts.find((a) => a.isCurrent)?.id ?? null, accounts: accounts.filter((a) => (msg.ids ?? []).includes(a.id)).map((a) => ({ ...a, quota: a.quota ? { ...a.quota, stale: true } : null })) };
           if (opts.delayRefreshMs) setTimeout(() => reply(body), opts.delayRefreshMs);
           else reply(body);
@@ -386,6 +393,10 @@ test("rework D2: refreshQuota default budget covers the 20s server budget; send 
   const provider = startReworkProvider(t, paths.homeDir, {
     accounts: [account({ id, email: "budget@b.com", quota: weekly(0.8, stale) })],
     delayRefreshMs: 400,
+    // R1 O1: listAccounts replies after 200ms — beyond providerTimeoutMs 100.
+    // The dedicated list budget (max(timeout, 15s), aligned with the server's
+    // 15s managed-backend default) must let it through instead of starving.
+    delayListMs: 200,
   });
   // providerTimeoutMs 100 would once have starved refreshQuota; the dedicated
   // refresh budget (default max(timeout, 25s)) must let the 400ms reply through.
@@ -397,11 +408,14 @@ test("rework D2: refreshQuota default budget covers the 20s server budget; send 
   assert.equal(result.trace.usedEmail, "budget@b.com");
   assert.equal(provider.connections(), 1, "no reconnect when refresh succeeds within its own budget");
   // Direct connection-level check: a timed-out send closes the socket.
+  // R1 O7 (deterministic): the fake provider delays every listAccounts reply by
+  // 200ms, so a 20ms request timeout can never race a fast reply (the old 1ms
+  // timeout against an immediate reply was flaky).
   const loaded = await loadAccountProvider({ env: providerEnv(paths) });
   assert.equal(loaded.mode, "provider");
   if (loaded.mode !== "provider") return;
   const conn = loaded.connection;
-  await assert.rejects(conn.send({ op: "listAccounts" }, 1), /request timeout/);
+  await assert.rejects(conn.send({ op: "listAccounts" }, 20), /request timeout/);
   assert.equal(conn.isClosed, true);
   await assert.rejects(conn.listAccounts(), /connection closed/);
   conn.close();

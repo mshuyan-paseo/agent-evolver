@@ -40,6 +40,22 @@ function copyRecipe(src: string, dst: string): void {
   }
 }
 
+/**
+ * R1 S2: a recipe source must be a REAL directory strictly inside homeDir.
+ * Symlink/junction roots and non-directories are rejected; the resolved realpath
+ * must still sit strictly inside the resolved home root (never the home root
+ * itself). Returns null when the candidate is unsafe or absent.
+ */
+function safeRecipeSource(dir: string, homeRoot: string): string | null {
+  let stat: fs.Stats;
+  try { stat = fs.lstatSync(dir); } catch { return null; }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return null;
+  let real: string;
+  let realHome: string;
+  try { real = fs.realpathSync(dir); realHome = fs.realpathSync(homeRoot); } catch { return null; }
+  return real.startsWith(realHome + path.sep) ? dir : null;
+}
+
 /** Create an isolated home with the issued credential; caller must cleanup() in finally. */
 export function createIsolatedHome(
   paths: EvolverPaths,
@@ -50,26 +66,38 @@ export function createIsolatedHome(
   const root = runnerWorkRoot(paths);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const home = fs.mkdtempSync(path.join(root, "home-"));
-  // Rework small fix 2: honor a SAFE ANTIGRAVITY_CONFIG_REL_DIR source (aligned
-  // with agy-resolve.agyCliLogDir): a relative dir that stays inside paths.homeDir.
-  // The destination is ALWAYS <home>/.gemini and the variable is removed from the
-  // isolated env, so agy and parseIsolatedAccount read/write the same
-  // <home>/.gemini/antigravity-cli/ directory during the isolated run.
-  const rel = base.ANTIGRAVITY_CONFIG_REL_DIR;
-  const homeRoot = path.resolve(paths.homeDir);
-  const candidate = typeof rel === "string" && rel.trim() && !path.isAbsolute(rel) ? path.resolve(homeRoot, rel) : null;
-  const safeRel = candidate && (candidate === homeRoot || candidate.startsWith(homeRoot + path.sep)) ? rel as string : ".gemini";
-  const geminiSrc = path.join(paths.homeDir, safeRel);
-  const geminiDst = path.join(home, ".gemini");
-  copyRecipe(geminiSrc, geminiDst);
-  const tokenDir = path.join(geminiDst, "antigravity-cli");
-  fs.mkdirSync(tokenDir, { recursive: true });
-  const tokenFile = path.join(tokenDir, "antigravity-oauth-token");
-  fs.writeFileSync(tokenFile, JSON.stringify(credential.agyTokenFile), { mode: 0o600 });
-  const env: NodeJS.ProcessEnv = { ...base, HOME: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
-  delete env.ANTIGRAVITY_CONFIG_REL_DIR;
-  if (platform === "win32") env.USERPROFILE = home;
-  return { home, env, cleanup: () => { try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* swept later */ } } };
+  // R1 S3: any failure after mkdtempSync removes the fresh temp home before
+  // rethrowing, so a half-built isolated home (possibly with a token) never lingers.
+  try {
+    // Rework small fix 2: honor a SAFE ANTIGRAVITY_CONFIG_REL_DIR source (aligned
+    // with agy-resolve.agyCliLogDir): a relative dir that stays inside paths.homeDir.
+    // The destination is ALWAYS <home>/.gemini and the variable is removed from the
+    // isolated env, so agy and parseIsolatedAccount read/write the same
+    // <home>/.gemini/antigravity-cli/ directory during the isolated run.
+    // R1 S2: the home root itself ("." / "sub/..") is REJECTED — only strict
+    // subdirectories qualify; an unsafe custom source falls back to .gemini, and
+    // a symlinked/non-directory .gemini skips the copy entirely (clean token-only home).
+    const rel = base.ANTIGRAVITY_CONFIG_REL_DIR;
+    const homeRoot = path.resolve(paths.homeDir);
+    const candidate = typeof rel === "string" && rel.trim() && !path.isAbsolute(rel) ? path.resolve(homeRoot, rel) : null;
+    const defaultSrc = path.join(paths.homeDir, ".gemini");
+    const preferred = candidate && candidate.startsWith(homeRoot + path.sep) ? path.join(paths.homeDir, rel as string) : defaultSrc;
+    const geminiSrc = safeRecipeSource(preferred, homeRoot) ??
+      (preferred === defaultSrc ? null : safeRecipeSource(defaultSrc, homeRoot));
+    const geminiDst = path.join(home, ".gemini");
+    if (geminiSrc) copyRecipe(geminiSrc, geminiDst);
+    const tokenDir = path.join(geminiDst, "antigravity-cli");
+    fs.mkdirSync(tokenDir, { recursive: true });
+    const tokenFile = path.join(tokenDir, "antigravity-oauth-token");
+    fs.writeFileSync(tokenFile, JSON.stringify(credential.agyTokenFile), { mode: 0o600 });
+    const env: NodeJS.ProcessEnv = { ...base, HOME: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
+    delete env.ANTIGRAVITY_CONFIG_REL_DIR;
+    if (platform === "win32") env.USERPROFILE = home;
+    return { home, env, cleanup: () => { try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* swept later */ } } };
+  } catch (error) {
+    try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* best effort */ }
+    throw error;
+  }
 }
 
 const AUTH_EMAIL_RE = /applyAuthResult:\s*email=([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g;

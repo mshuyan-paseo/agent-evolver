@@ -4,7 +4,7 @@ import type { EvolverConfig, ReviewerFeedback, RunnerSpec } from "../types.js";
 import { getRunnerFailureClassification, isQuotaExhaustedText, isQuotaRunnerError, markQuotaRunnerError, RUNNER_FAILURE_GUIDANCE } from "./runner-diagnostics.js";
 import { DEFAULT_QUOTA_RETRY_DELAY_MS, pokeAntigravityAccounts } from "./quota-retry.js";
 import { acceptLintRepair, buildLintRepairPrompt, buildReviewerRepairPrompt, LintRepairPromptError, parseEvolutionProposal, parseLintRepairPatch, parseReviewerFeedback, selectLintRepairTargets, type LintRepairContext, type ReviewerRepairContext } from "./prompts.js";
-import { getFailedAccountTrace, runWithAccountSelection, type AccountRunTrace } from "./account-run.js";
+import { attachFailedAccountTrace, getFailedAccountTrace, mergeAccountTraces, runWithAccountSelection, type AccountRunTrace } from "./account-run.js";
 
 /**
  * P11 (§13 layered convergence, rework defect 1) — ORCHESTRATION layer.
@@ -28,7 +28,7 @@ export {
   type AccountSession,
 } from "./runner-invoke.js";
 export { runWithAccountSelection, type AccountRunOptions } from "./account-run.js";
-import type { RunnerExecutionOptions } from "./runner-invoke.js";
+import type { AccountSession, RunnerExecutionOptions } from "./runner-invoke.js";
 
 /** Stable human-readable identifier for the runner that produced an output. */
 function runnerLabel(spec: RunnerSpec): string {
@@ -83,7 +83,29 @@ export function fallbackAttemptedOnFailure(error: unknown): boolean | undefined 
   return error instanceof Error ? failedFallbackAttempts.get(error) : undefined;
 }
 
+/** R1 S7: record one stage's trace into the run-scoped session (exactly once per stage). */
+function recordSessionTrace(session: AccountSession | undefined, trace: AccountRunTrace | undefined): void {
+  if (session && trace) session.accountTrace = mergeAccountTraces(session.accountTrace, trace);
+}
+
 export async function runWithOptionalFallback<T = unknown>(
+  runnerConfig: { primary: RunnerSpec; fallback: RunnerSpec | null },
+  prompt: string,
+  opts: FallbackRunOptions<T> = {}
+): Promise<FallbackRunResult<T>> {
+  try {
+    const result = await runWithOptionalFallbackInner(runnerConfig, prompt, opts);
+    recordSessionTrace(opts.accountSession, result.accountTrace);
+    return result;
+  } catch (error) {
+    // A failed stage still contributes its switch history to the evolution trace
+    // (e.g. a lint repair that marked an account before failing to produce a patch).
+    recordSessionTrace(opts.accountSession, getFailedAccountTrace(error));
+    throw error;
+  }
+}
+
+async function runWithOptionalFallbackInner<T = unknown>(
   runnerConfig: { primary: RunnerSpec; fallback: RunnerSpec | null },
   prompt: string,
   opts: FallbackRunOptions<T> = {}
@@ -110,6 +132,10 @@ export async function runWithOptionalFallback<T = unknown>(
         } else {
           parseFailures.add(error);
         }
+        // R1 S4: a provider-mode parse failure (INCLUDING quota-worded output that
+        // was just marked as a quota error) carries the executed account trace, so
+        // the gate below never pokes the account plugin or runs a second round.
+        if (executed.trace.source === "provider") attachFailedAccountTrace(error, executed.trace);
         throw error;
       }
     }
@@ -165,16 +191,18 @@ export async function runWithOptionalFallback<T = unknown>(
   const primaryTrace = getFailedAccountTrace(primaryErr);
   try {
     const result = await attempt(runnerConfig.fallback, true);
-    if (primaryTrace) {
-      result.accountTrace = result.accountTrace
-        ? { ...result.accountTrace, switches: [...primaryTrace.switches, ...result.accountTrace.switches] }
-        : primaryTrace;
-    }
+    const merged = mergeAccountTraces(primaryTrace, result.accountTrace);
+    if (merged) result.accountTrace = merged;
     return result;
   } catch (fallbackErr) {
     if (fallbackErr instanceof Error) {
       failedFallbackAttempts.set(fallbackErr, true);
       if (parseFailures.has(primaryErr) && parseFailures.has(fallbackErr)) invalidRunnerOutput.add(fallbackErr);
+      // R1 S7: when primary AND fallback both failed, the thrown error keeps the
+      // merged switch history so describeEvolutionFailure still reports the
+      // primary's account trajectory.
+      const merged = mergeAccountTraces(primaryTrace, getFailedAccountTrace(fallbackErr));
+      if (merged) attachFailedAccountTrace(fallbackErr, merged);
     }
     throw fallbackErr;
   }
@@ -191,11 +219,16 @@ export async function invokeReviewer(
   config: EvolverConfig,
   prompt: string,
   opts?: RunnerExecutionOptions
-): Promise<{ output: string; runnerUsed: string } | null> {
+): Promise<{ output: string; runnerUsed: string; accountTrace?: AccountRunTrace } | null> {
   const spec = config.runner.reviewer;
   if (!spec) return null;
   const executed = await runWithAccountSelection(spec, prompt, opts ?? {});
-  return { output: executed.output, runnerUsed: runnerLabel(spec) };
+  // R1 S7: the reviewer's account trace is surfaced so the gate can accumulate it
+  // into the run-scoped session (antigravity attempts only; others bypass selection).
+  return {
+    output: executed.output, runnerUsed: runnerLabel(spec),
+    ...(spec.adapter === "antigravity-cli" ? { accountTrace: executed.trace } : {}),
+  };
 }
 
 /** A configured independent reviewer must explicitly approve without blockers. */
@@ -209,6 +242,9 @@ export async function runReviewerGate(
   try {
     const review = await invokeReviewer(config, buildPrompt(), opts);
     if (!review) throw new Error("Configured reviewer returned no result");
+    // R1 S7: the reviewer gate is a stage of the same evolution — accumulate its
+    // account trace into the run-scoped session.
+    recordSessionTrace(opts?.accountSession, review.accountTrace);
     phase = "response validation";
     const feedback = parseReviewerFeedback(review.output);
     if (feedback.approved && feedback.blockingIssues.length === 0) return feedback;
@@ -217,11 +253,15 @@ export async function runReviewerGate(
       approved: false,
       blockingIssues: feedback.blockingIssues.length ? feedback.blockingIssues : ["Reviewer did not explicitly approve publication"],
     };
-  } catch {
+  } catch (error) {
+    recordSessionTrace(opts?.accountSession, getFailedAccountTrace(error));
     if (phase === "invocation" && opts?.propagateInvocationFailure) {
       // The ordinary gate deliberately drops raw provider text. Preserve that
       // boundary when scoped callers need a shared-failure signal instead.
-      throw new Error("Configured reviewer runner invocation failed");
+      const wrapped = new Error("Configured reviewer runner invocation failed");
+      const trace = getFailedAccountTrace(error);
+      if (trace) attachFailedAccountTrace(wrapped, trace);
+      throw wrapped;
     }
     // Runner errors can contain prompt arguments or raw model output.
     return { approved: false, blockingIssues: [`Reviewer ${phase} failed`], warnings: [], notes: "Failed closed" };

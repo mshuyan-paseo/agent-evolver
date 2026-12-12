@@ -92,11 +92,14 @@ export class AccountProviderConnection {
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => this.onData(chunk));
     socket.on("error", (err) => this.failWaiter(err));
-    socket.on("close", () => this.failWaiter(new Error("connection closed")));
+    // R1 S5: a peer-initiated close/EOF must mark the connection closed so the
+    // orchestration reconnects instead of issuing credentials on a dead socket.
+    socket.on("end", () => { this.closed = true; this.failWaiter(new Error("connection closed")); });
+    socket.on("close", () => { this.closed = true; this.failWaiter(new Error("connection closed")); });
   }
 
   /** Rework defect 2: a timed-out connection is desynced and must never be reused. */
-  get isClosed(): boolean { return this.closed; }
+  get isClosed(): boolean { return this.closed || this.socket.destroyed; }
 
   static async connect(discovery: Discovery, opts: ConnectOptions = {}): Promise<AccountProviderConnection> {
     const timeoutMs = opts.timeoutMs ?? 5000;
@@ -107,12 +110,18 @@ export class AccountProviderConnection {
       s.once("error", (err) => { clearTimeout(timer); reject(err); });
     });
     const conn = new AccountProviderConnection(socket, timeoutMs, opts.refreshTimeoutMs);
-    // F3-p11 §3.1(1): hello success answers {ok:true, contractVersion:1}.
-    const hello = await conn.send({ op: "hello", token: discovery.token, contractVersion: 1 });
-    if (hello?.error?.code === "UNAUTHORIZED") throw new ProviderRequestError("UNAUTHORIZED", "unauthorized");
-    if (hello?.error?.code === "VERSION_MISMATCH") throw new ProviderRequestError("VERSION_MISMATCH", "version mismatch");
-    if (!hello || hello.ok !== true || hello.contractVersion !== 1) throw new ProviderRequestError("HELLO_FAILED", "unexpected hello response");
-    return conn;
+    try {
+      // F3-p11 §3.1(1): hello success answers {ok:true, contractVersion:1}.
+      const hello = await conn.send({ op: "hello", token: discovery.token, contractVersion: 1 });
+      if (hello?.error?.code === "UNAUTHORIZED") throw new ProviderRequestError("UNAUTHORIZED", "unauthorized");
+      if (hello?.error?.code === "VERSION_MISMATCH") throw new ProviderRequestError("VERSION_MISMATCH", "version mismatch");
+      if (!hello || hello.ok !== true || hello.contractVersion !== 1) throw new ProviderRequestError("HELLO_FAILED", "unexpected hello response");
+      return conn;
+    } catch (error) {
+      // R1 S5: a failed handshake must not leak a half-open server connection.
+      conn.close();
+      throw error;
+    }
   }
 
   private onData(chunk: string): void {
@@ -165,7 +174,12 @@ export class AccountProviderConnection {
     return response;
   }
 
-  listAccounts(): Promise<ProviderListResult> { return this.request("listAccounts"); }
+  /**
+   * R1 O1: the server's managed backend allows up to 15s for listAccounts
+   * (managed-backend.ts listAccountsWithCurrent default). The client budget must
+   * cover it instead of starving at the generic 5s request timeout.
+   */
+  listAccounts(): Promise<ProviderListResult> { return this.request("listAccounts", {}, Math.max(this.timeoutMs, 15_000)); }
   /** Contract §2.3: the server budget is 8s/account, 20s total — allow headroom. */
   refreshQuota(ids: string[]): Promise<ProviderListResult> {
     return this.request("refreshQuota", { ids }, this.refreshTimeoutMs ?? Math.max(this.timeoutMs, 25_000));

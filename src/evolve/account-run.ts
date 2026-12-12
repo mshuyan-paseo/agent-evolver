@@ -18,7 +18,7 @@ import { selectCandidates, quotaNeedsRefresh } from "./account-select.js";
 import {
   readAccountMarks, addEligibilityMark, acquireLease, releaseLease, pruneLeases, isLeaseActive,
 } from "./account-marks.js";
-import { createIsolatedHome, verifyIsolation, cleanupStaleHomes } from "./account-isolation.js";
+import { createIsolatedHome, verifyIsolation, cleanupStaleHomes, type IsolatedHome } from "./account-isolation.js";
 import type { RunnerSpec, AccountRunTrace, AccountSwitch } from "../types.js";
 
 // §13: the trace types live in the neutral types module (acyclic graph); re-exported here so
@@ -35,6 +35,39 @@ export interface AccountRunResult { output: string; trace: AccountRunTrace; }
 const failedAccountTraces = new WeakMap<object, AccountRunTrace>();
 export function getFailedAccountTrace(error: unknown): AccountRunTrace | undefined {
   return error instanceof Error ? failedAccountTraces.get(error) : undefined;
+}
+
+/**
+ * R1 S4/S7: associate an account trace with a failed attempt's error (e.g. a
+ * provider-mode parse failure, or the merged primary+fallback trace when both
+ * failed) so gating and failure reports keep the switch history.
+ */
+export function attachFailedAccountTrace(error: unknown, trace: AccountRunTrace): void {
+  if (error instanceof Error) failedAccountTraces.set(error, trace);
+}
+
+/**
+ * R1 S7: pure merge of two stage traces from ONE evolution (main proposal →
+ * lint repair → reviewer gate → reviewer repair). Switches accumulate in order;
+ * the final usedEmail/source/degradeReason/quotaSource come from the latest
+ * SUCCESSFUL stage (a provider trace with usedEmail, or a degraded global-login
+ * trace). A failed stage contributes its switches without overwriting the last
+ * successful attribution. Never contains tokens.
+ */
+export function mergeAccountTraces(
+  base: AccountRunTrace | undefined, next: AccountRunTrace | undefined,
+): AccountRunTrace | undefined {
+  if (!base) return next ? { ...next, switches: [...next.switches] } : undefined;
+  if (!next) return { ...base, switches: [...base.switches] };
+  const nextSucceeded = next.source === "global-login" || next.usedEmail !== undefined;
+  const winner = nextSucceeded ? next : base;
+  return {
+    source: winner.source,
+    ...(winner.degradeReason !== undefined ? { degradeReason: winner.degradeReason } : {}),
+    ...(winner.usedEmail !== undefined ? { usedEmail: winner.usedEmail } : {}),
+    switches: [...base.switches, ...next.switches],
+    quotaSource: winner.quotaSource,
+  };
 }
 
 /** Shared Chinese wording for account-switch reasons (report + retro/journal use one source). */
@@ -186,8 +219,12 @@ export async function runWithAccountSelection(
         failWithTrace(error);
       }
       attempts += 1;
-      const isolated = createIsolatedHome(paths, credential, opts.env ?? process.env);
+      // R1 S3: createIsolatedHome lives INSIDE the try so a creation failure still
+      // releases the lease; the nested finally guarantees cleanup even when
+      // releaseLease throws (no live token residue in runner-work).
+      let isolated: IsolatedHome | null = null;
       try {
+        isolated = createIsolatedHome(paths, credential, opts.env ?? process.env);
         const output = await invokeRunner(spec, prompt, { ...opts, isolatedHome: isolated, isolatedAccount: account.email });
         const verification = verifyIsolation(isolated.home, account.email);
         if (!verification.ok) {
@@ -197,7 +234,18 @@ export async function runWithAccountSelection(
         if (opts.accountSession) opts.accountSession.lastSuccessful = { id: account.id, email: account.email };
         return { output, trace: { source: "provider", usedEmail: account.email, switches, quotaSource } };
       } catch (error) {
+        // R1 S1: the FAILURE branch must verify isolation BEFORE classification,
+        // marking or switching. Proof that another account actually ran => always
+        // an isolation failure; eligibility/quota without proof of the selected
+        // account (no cli.log) => never mark, never switch. auth / non-switch
+        // categories keep their behavior when nothing can be confirmed.
+        const verification = isolated ? verifyIsolation(isolated.home, account.email) : null;
         const category = getRunnerFailureClassification(error)?.category;
+        if (verification && !verification.ok &&
+            (verification.actual !== null || category === "eligibility" || category === "quota")) {
+          failWithTrace(new Error("隔离校验失败：隔离运行实际账号 " + (verification.actual ?? "无法确认")
+            + " 与所选账号 " + account.email + " 不一致或无法证实，本次运行判为失败"));
+        }
         if (category === "eligibility") {
           addEligibilityMark(paths, {
             accountId: account.id, email: account.email, reason: "eligibility",
@@ -212,8 +260,7 @@ export async function runWithAccountSelection(
         // other categories (network/timeout/unknown) or isolation failure: no switch.
         failWithTrace(error);
       } finally {
-        releaseLease(paths, account.id);
-        isolated.cleanup();
+        try { releaseLease(paths, account.id); } finally { isolated?.cleanup(); }
       }
     }
     failWithTrace(lastError ?? new Error("没有可用的 agy 账号（全部被排除、标记或租用）"));

@@ -13,11 +13,12 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
 import { resolvePaths, resolveProjectPrivatePaths } from "../dist/paths.js";
 import { createDefaultConfig, saveConfig } from "../dist/config.js";
 import { enableProject } from "../dist/commands/project.js";
 import { loadAccountProvider, providerDiscoveryPath, DEGRADE_LABELS, type ProviderAccount, type Discovery } from "../dist/evolve/account-provider.js";
-import { readAccountMarks } from "../dist/evolve/account-marks.js";
+import { readAccountMarks, accountMarksPath } from "../dist/evolve/account-marks.js";
 import { runWithAccountSelection } from "../dist/evolve/account-run.js";
 import { runWithOptionalFallback, runLintRepair, runReviewerRepair, runReviewerGate, type AccountSession } from "../dist/evolve/runners.js";
 import { runEvolve } from "../dist/evolve/evolver.js";
@@ -552,7 +553,7 @@ test("P11 journal stores the account trace in run-log details (no tokens)", (t) 
   assert.ok(!JSON.stringify(entries[0]).includes(TOKEN_SIGNATURE_ACCESS));
 });
 
-test("P11 plugin/core twin consistency: degradation labels, discovery formula and marks file name cannot drift", () => {
+test("P11/R1 O7 plugin/core twin consistency: labels, discovery formula and marks BEHAVIOR matrix", async (t) => {
   const coreSrc = fs.readFileSync(path.resolve(import.meta.dirname, "../src/evolve/account-provider.ts"), "utf8");
   const pluginSrc = fs.readFileSync(path.resolve(import.meta.dirname, "../paseo-plugin/server/account-marks.ts"), "utf8");
   const extractLabels = (src: string, name: string): Record<string, string> => {
@@ -573,8 +574,57 @@ test("P11 plugin/core twin consistency: degradation labels, discovery formula an
   }
   const coreMarks = fs.readFileSync(path.resolve(import.meta.dirname, "../src/evolve/account-marks.ts"), "utf8");
   assert.ok(coreMarks.includes('"agy-account-marks.json"') && pluginSrc.includes('"agy-account-marks.json"'), "marks file name must match");
-  assert.ok(coreMarks.includes('m.reason === "eligibility"') && pluginSrc.includes('value.reason === "eligibility"'),
-    "both sides must keep ONLY eligibility marks");
+  assert.ok(coreMarks.includes('"agy-account-marks.lock"') && pluginSrc.includes('"agy-account-marks.lock"'),
+    "R1 B1: both sides must lock the SAME dedicated agy-account-marks.lock file");
+
+  // R1 O7: upgrade from substring assertions to a BEHAVIORAL deepEqual matrix —
+  // the core (dist) and the plugin (self-contained server module, loaded at
+  // runtime via Node type stripping) must accept/reject exactly the same data.
+  const plugin = await import(pathToFileURL(path.resolve(import.meta.dirname, "../paseo-plugin/server/account-marks.ts")).href);
+  const { paths } = tmpPaths(t);
+  const file = accountMarksPath(paths);
+  assert.equal(plugin.accountMarksFile(paths.evolverHome), file, "both sides must address the same marks file");
+  assert.equal(plugin.accountMarksLockFile(paths.evolverHome), path.join(paths.privateDir, "agy-account-marks.lock"),
+    "both sides must address the same lock file");
+  const full = { accountId: uuid(), email: "twin@b.com", reason: "eligibility", detail: "Eligibility check failed", markedAt: "2026-12-12T03:00:00.000Z", runId: "2026-12-12" };
+  const lease = { accountId: full.accountId, pid: process.pid, startedAt: new Date().toISOString() };
+  const omit = (key: string) => { const copy: Record<string, unknown> = { ...full }; delete copy[key]; return copy; };
+  const scenarios: Array<{ name: string; marks: unknown[]; leases: unknown[]; wantMarks: unknown[]; wantLeases: unknown[] }> = [
+    { name: "normal mark + lease", marks: [full], leases: [lease], wantMarks: [full], wantLeases: [lease] },
+    { name: "missing detail", marks: [omit("detail")], leases: [], wantMarks: [], wantLeases: [] },
+    { name: "missing markedAt", marks: [omit("markedAt")], leases: [], wantMarks: [], wantLeases: [] },
+    { name: "missing runId", marks: [omit("runId")], leases: [], wantMarks: [], wantLeases: [] },
+    { name: "missing email", marks: [omit("email")], leases: [], wantMarks: [], wantLeases: [] },
+    { name: "missing accountId", marks: [omit("accountId")], leases: [], wantMarks: [], wantLeases: [] },
+    { name: "wrong reason", marks: [{ ...full, reason: "auth" }], leases: [], wantMarks: [], wantLeases: [] },
+    { name: "non-string accountId", marks: [{ ...full, accountId: 123 }], leases: [], wantMarks: [], wantLeases: [] },
+    { name: "non-string detail", marks: [{ ...full, detail: null }], leases: [], wantMarks: [], wantLeases: [] },
+    { name: "null / primitive entries", marks: [null, "mark", 7], leases: [null, 7], wantMarks: [], wantLeases: [] },
+    { name: "mixed valid + invalid", marks: [full, { ...full, accountId: uuid(), reason: "auth" }, null], leases: [{ bad: true }, lease], wantMarks: [full], wantLeases: [lease] },
+    { name: "invalid lease shapes", marks: [], leases: [{ accountId: "x", pid: 1.5, startedAt: "s" }, { accountId: "x", pid: 1, startedAt: 5 }, { accountId: 9, pid: 1, startedAt: "s" }], wantMarks: [], wantLeases: [] },
+    { name: "absent arrays default empty", marks: [], leases: [], wantMarks: [], wantLeases: [] },
+  ];
+  for (const s of scenarios) {
+    const content = s.name === "absent arrays default empty" ? "{}" : JSON.stringify({ marks: s.marks, leases: s.leases });
+    fs.writeFileSync(file, content);
+    const core = readAccountMarks(paths);
+    const plug = plugin.readAccountMarksFile(file);
+    assert.deepEqual(core.marks, plug.marks, s.name + ": core/plugin marks must behave identically");
+    assert.deepEqual(core.leases, plug.leases, s.name + ": core/plugin leases must behave identically");
+    assert.deepEqual(core.marks, s.wantMarks, s.name + ": expected marks");
+    assert.deepEqual(core.leases, s.wantLeases, s.name + ": expected leases");
+  }
+  // R1 O6: corrupt / invalid-type files fail CLOSED on BOTH sides, bytes preserved.
+  for (const bad of ["{bad json", "[]", "null", '"str"', '{"marks": "x", "leases": []}', '{"marks": [], "leases": {}}']) {
+    fs.writeFileSync(file, bad);
+    assert.throws(() => readAccountMarks(paths), /fail-closed/, "core must reject: " + bad);
+    assert.throws(() => plugin.readAccountMarksFile(file), /fail-closed/, "plugin must reject: " + bad);
+    assert.equal(fs.readFileSync(file, "utf8"), bad, "corrupt content must never be overwritten");
+  }
+  // Missing file means empty on both sides.
+  fs.rmSync(file, { force: true });
+  assert.deepEqual(readAccountMarks(paths), { marks: [], leases: [] });
+  assert.deepEqual(plugin.readAccountMarksFile(file), { marks: [], leases: [] });
 });
 
 test("P11 end-to-end credential zero-leak: report, retro and journal never contain token signatures", async (t) => {

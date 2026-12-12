@@ -93,6 +93,10 @@ const marksDegraded = evolverAccountMarksRpc.output.parse({
   provider: { available: false, reason: "discovery-missing", label: "账号提供接口未启用（发现文件不存在），已降级为全局登录模式" },
   error: null,
 });
+// R1 O6/O7: the server-side fail-closed result (corrupt/unreadable marks file).
+const marksRpcFailed = evolverAccountMarksRpc.output.parse({
+  ok: false, marks: [], provider: null, error: "无法读取账号标记，请检查数据目录是否可访问。",
+});
 
 function setup(opts: { status?: any; config?: any; inspect?: any; statusThrows?: boolean; configThrows?: boolean } = {}) {
   resetHarness();
@@ -652,6 +656,25 @@ test("P11 agy accounts error: RPC failure renders an error row, structure clean"
   assertCleanStructure(r.toJSON());
   // The row double is opaque: the error detail lives in the row's error prop.
   assert.ok(r.root.findAllByProps({ error: "daemon offline" }).length > 0, "error detail must render");
+  // R1 O7: the provider hint must switch to the explicit unknown state instead of
+  // showing "读取中…" forever next to the error row.
+  const text = new Set<string>(); collectText(r.toJSON(), text);
+  assert.ok(text.has("状态未知（读取失败）"), "error-state provider hint must render");
+  assert.ok(!text.has("读取中…"), "the loading hint must not persist after a read failure");
+  await unmountStructure(r);
+});
+
+test("P11/R1 O7 agy accounts ok:false result: fixed error row + unknown-state hint, structure clean", async () => {
+  setupMarks(async () => marksRpcFailed);
+  const r = await renderFullScreen();
+  await switchTab(r, 3);
+  await settleUntil(r, (t) => t.has("无法读取账号标记"));
+  assertCleanStructure(r.toJSON());
+  assert.ok(r.root.findAllByProps({ error: "无法读取账号标记，请检查数据目录是否可访问。" }).length > 0,
+    "the server's fixed fail-closed error must render");
+  const text = new Set<string>(); collectText(r.toJSON(), text);
+  assert.ok(text.has("状态未知（读取失败）"), "error-state provider hint must render");
+  assert.ok(!text.has("读取中…"), "the loading hint must not persist after a read failure");
   await unmountStructure(r);
 });
 
