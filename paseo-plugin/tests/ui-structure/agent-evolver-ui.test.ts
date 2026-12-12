@@ -21,7 +21,7 @@ import { SettingsCard, SettingsRow } from "@getpaseo/plugin/client/ui";
 import {
   evolverStatusRpc, evolverConfigGetRpc, evolverConfigSchema, evolverInspectRpc,
   evolverLogsRpc, evolverProjectRpc, evolverSchedulerRpc, evolverEvolveRpc, evolverCredentialsRpc, evolverDoctorRpc,
-  projectListEntrySchema, runLogEntrySchema,
+  evolverAccountMarksRpc, projectListEntrySchema, runLogEntrySchema,
 } from "../../shared/contracts.ts";
 import { evolverReportsRpc, reportMetadataSchema } from "../../shared/reports.ts";
 
@@ -77,6 +77,23 @@ const inspectFull = evolverInspectRpc.output.parse({
   recentRetros: [], rollbackTags: ["v1.0.0"], error: null,
 });
 
+// P11: agy account marks stubs (real zod schemas; provider available / degraded).
+const p11MarkA = {
+  accountId: "11111111-1111-4111-8111-111111111111", email: "marked-a@example.com", reason: "eligibility",
+  detail: "Eligibility check failed", markedAt: "2026-12-12T03:00:00Z", runId: "2026-12-12",
+};
+const p11MarkB = {
+  accountId: "22222222-2222-4222-8222-222222222222", email: "marked-b@example.com", reason: "eligibility",
+  detail: "Eligibility check failed", markedAt: "2026-12-11T03:00:00Z", runId: "2026-12-11",
+};
+const marksEmpty = evolverAccountMarksRpc.output.parse({ ok: true, marks: [], provider: { available: true }, error: null });
+const marksFull = evolverAccountMarksRpc.output.parse({ ok: true, marks: [p11MarkA, p11MarkB], provider: { available: true }, error: null });
+const marksDegraded = evolverAccountMarksRpc.output.parse({
+  ok: true, marks: [],
+  provider: { available: false, reason: "discovery-missing", label: "账号提供接口未启用（发现文件不存在），已降级为全局登录模式" },
+  error: null,
+});
+
 function setup(opts: { status?: any; config?: any; inspect?: any; statusThrows?: boolean; configThrows?: boolean } = {}) {
   resetHarness();
   harness.rpcImpls["evolver.status"] = async () => {
@@ -97,6 +114,7 @@ function setup(opts: { status?: any; config?: any; inspect?: any; statusThrows?:
   harness.rpcImpls["evolver.credentials"] = async () => evolverCredentialsRpc.output.parse({ ok: true, error: null });
   harness.rpcImpls["evolver.doctor"] = async () => evolverDoctorRpc.output.parse({ ok: true, reportOk: true, checks: [], error: null });
   harness.rpcImpls["evolver.reports"] = async () => evolverReportsRpc.output.parse({ ok: true, action: "list", reports: [], lastSeenReportId: null });
+  harness.rpcImpls["evolver.account-marks"] = async () => marksEmpty;
 }
 
 function withQuery(element: ReactElement): ReactElement {
@@ -330,7 +348,7 @@ function collectText(node: any, out: Set<string>): void {
   for (const child of node.children ?? []) collectText(child, out);
 }
 
-test("coverage: all 14 interface files render distinctive content across tabs/modals", async () => {
+test("coverage: all 15 interface files render distinctive content across tabs/modals", async () => {
   setup();
   const text = new Set<string>();
   const r = await renderFullScreen();
@@ -371,6 +389,7 @@ test("coverage: all 14 interface files render distinctive content across tabs/mo
     "reports.tsx": "进化报告",
     "methodology-modal.tsx": "核心原则",
     "common.tsx": "规则生成",
+    "agy-accounts.tsx": "账号提供接口",
   };
   for (const [file, marker] of Object.entries(expected)) {
     assert.ok(text.has(marker), file + " must render distinctive content: " + marker);
@@ -532,4 +551,124 @@ test("P9 plugin-settings generation tab: not-installed (empty) and config-loadin
   await switchTab(loading, 1);
   assertCleanStructure(loading.toJSON());
   await unmountStructure(loading);
+});
+
+// ===========================================================================
+// P11: agy 账号标记分区 G2 scenarios — empty / with marks / clearing / error /
+// degraded / compact, plus the real clear + clear-all interactions.
+// ===========================================================================
+
+function setupMarks(impl: (input?: any) => Promise<any>) {
+  setupFull();
+  harness.rpcImpls["evolver.account-marks"] = impl;
+}
+
+test("P11 agy accounts empty: provider running hint + empty state, structure clean", async () => {
+  setupMarks(async () => marksEmpty);
+  const r = await renderFullScreen();
+  await switchTab(r, 3);
+  await settleUntil(r, (t) => t.has("暂无被标记账号"));
+  assertCleanStructure(r.toJSON());
+  const text = new Set<string>(); collectText(r.toJSON(), text);
+  assert.ok(text.has("账号提供接口"), "provider status row must render");
+  assert.ok(text.has("运行中：进化前自动选择额度充足的账号"), "available provider hint must render");
+  await unmountStructure(r);
+});
+
+test("P11 agy accounts with marks: email/reason/time/source-run render, structure clean", async () => {
+  setupMarks(async () => marksFull);
+  const r = await renderFullScreen();
+  await switchTab(r, 3);
+  await settleUntil(r, (t) => t.has("marked-a@example.com"));
+  assertCleanStructure(r.toJSON());
+  const text = new Set<string>(); collectText(r.toJSON(), text);
+  assert.ok(text.has("marked-a@example.com") && text.has("marked-b@example.com"));
+  assert.ok([...text].some((x) => x.includes("资格失败，已永久标记") && x.includes("来源运行 2026-12-12")),
+    "mark hint must carry reason + source run");
+  assert.ok([...text].some((x) => x.includes("来源运行 2026-12-11")));
+  assert.ok(text.has("全部清除"), "clear-all action must render when marks exist");
+  await unmountStructure(r);
+});
+
+test("P11 agy accounts clear interaction: per-account clear and clear-all call the RPC and refresh", async () => {
+  const calls: any[] = [];
+  let marks = [p11MarkA, p11MarkB];
+  setupMarks(async (input) => {
+    calls.push(input);
+    if (input?.action === "clear") marks = marks.filter((m) => m.accountId !== input.accountId);
+    if (input?.action === "clear-all") marks = [];
+    return evolverAccountMarksRpc.output.parse({ ok: true, marks, provider: { available: true }, error: null });
+  });
+  const r = await renderFullScreen();
+  await switchTab(r, 3);
+  await settleUntil(r, (t) => t.has("marked-a@example.com"));
+  await clickButton(r, "marked-a@example.com: 清除");
+  await settleUntil(r, (t) => !t.has("marked-a@example.com"));
+  assert.ok(calls.some((c) => c.action === "clear" && c.accountId === p11MarkA.accountId), "clear RPC must carry the accountId");
+  const text = new Set<string>(); collectText(r.toJSON(), text);
+  assert.ok(text.has("marked-b@example.com"), "the other mark must remain");
+  assertCleanStructure(r.toJSON());
+  await clickButton(r, "清除全部标记: 全部清除");
+  await settleUntil(r, (t) => t.has("暂无被标记账号"));
+  assert.ok(calls.some((c) => c.action === "clear-all"), "clear-all RPC must fire");
+  assertCleanStructure(r.toJSON());
+  await unmountStructure(r);
+});
+
+test("P11 agy accounts clearing state: busy label while the mutation is pending, structure clean", async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  setupMarks(async (input) => {
+    if (input?.action === "clear") {
+      await gate;
+      return evolverAccountMarksRpc.output.parse({ ok: true, marks: [p11MarkB], provider: { available: true }, error: null });
+    }
+    return marksFull;
+  });
+  const r = await renderFullScreen();
+  await switchTab(r, 3);
+  await settleUntil(r, (t) => t.has("marked-a@example.com"));
+  const buttons = r.root.findAllByProps({ accessibilityRole: "button" });
+  const target = buttons.find((b: any) => b.props.accessibilityLabel === "marked-a@example.com: 清除");
+  assert.ok(target, "clear button must exist");
+  await act(async () => { target.props.onPress(); await Promise.resolve(); });
+  // Deterministic convergence: flush until the pending-mutation label renders
+  // (the gate stays unresolved, so the busy state cannot disappear on its own).
+  await settleUntil(r, (t) => t.has("清除中…"));
+  const text = new Set<string>(); collectText(r.toJSON(), text);
+  assert.ok(text.has("清除中…"), "busy label must render while clearing");
+  assertCleanStructure(r.toJSON());
+  await act(async () => { release(); await Promise.resolve(); });
+  await settle(r);
+  assertCleanStructure(r.toJSON());
+  await unmountStructure(r);
+});
+
+test("P11 agy accounts error: RPC failure renders an error row, structure clean", async () => {
+  setupMarks(async () => { throw new Error("daemon offline"); });
+  const r = await renderFullScreen();
+  await switchTab(r, 3);
+  await settleUntil(r, (t) => t.has("无法读取账号标记"));
+  assertCleanStructure(r.toJSON());
+  // The row double is opaque: the error detail lives in the row's error prop.
+  assert.ok(r.root.findAllByProps({ error: "daemon offline" }).length > 0, "error detail must render");
+  await unmountStructure(r);
+});
+
+test("P11 agy accounts degraded: explicit degradation reason renders, structure clean", async () => {
+  setupMarks(async () => marksDegraded);
+  const r = await renderFullScreen();
+  await switchTab(r, 3);
+  await settleUntil(r, (t) => t.has("账号提供接口未启用（发现文件不存在），已降级为全局登录模式"));
+  assertCleanStructure(r.toJSON());
+  await unmountStructure(r);
+});
+
+test("P11 agy accounts compact with marks: structure clean", async () => {
+  setupMarks(async () => marksFull);
+  const r = await renderFullScreen(true);
+  await switchTab(r, 3);
+  await settleUntil(r, (t) => t.has("marked-a@example.com"));
+  assertCleanStructure(r.toJSON());
+  await unmountStructure(r);
 });

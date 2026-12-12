@@ -393,6 +393,33 @@ export const evolverProjectRpc = defineRpc({
   output: z.object({ ok: z.boolean(), data: z.union([record, z.array(record)]).nullable(), message: z.string(), error }),
 });
 
+/** P11: a permanent eligibility mark on an agy account (auth/quota are never permanently marked). */
+export const accountMarkSchema = z.object({
+  accountId: z.string(), email: z.string(), reason: z.literal("eligibility"),
+  detail: z.string(), markedAt: z.string(), runId: z.string(),
+});
+/** P11: account-provider v1 availability; degradation carries its explicit reason + Chinese label. */
+export const accountProviderStatusSchema = z.union([
+  z.object({ available: z.literal(true) }),
+  z.object({
+    available: z.literal(false),
+    reason: z.enum(["discovery-missing", "discovery-invalid", "pid-dead", "connect-failed", "unauthorized", "version-mismatch", "hello-failed"]),
+    label: z.string(),
+  }),
+]);
+export const evolverAccountMarksRpc = defineRpc({
+  name: "evolver.account-marks",
+  input: z.union([
+    z.strictObject({ action: z.literal("list") }),
+    z.strictObject({ action: z.literal("clear"), accountId: text }),
+    z.strictObject({ action: z.literal("clear-all") }),
+  ]),
+  output: z.object({ ok: z.boolean(), marks: z.array(accountMarkSchema), provider: accountProviderStatusSchema.nullable(), error }),
+});
+export type AccountMark = z.infer<typeof accountMarkSchema>;
+export type AccountProviderStatus = z.infer<typeof accountProviderStatusSchema>;
+export type AccountMarksResult = z.infer<typeof evolverAccountMarksRpc.output>;
+
 export type EvolverConfig = z.infer<typeof evolverConfigSchema>;
 export type Schedule = z.infer<typeof scheduleSchema>;
 export type WorkspaceChoice = z.infer<typeof workspaceSchema>;

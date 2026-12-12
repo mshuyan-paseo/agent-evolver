@@ -44,8 +44,10 @@ import {
   evolverReviewApplyRpc,
   evolverCoreInstallRpc,
   evolverCoreUninstallRpc,
+  evolverAccountMarksRpc,
   type CoreAutoUpgrade,
 } from "./shared/contracts.ts";
+import { manageAccountMarks } from "./server/account-marks.ts";
 import { manageEvolverCredentials, runEvolverReleaseRollback, saveEvolverPluginConfig, writeEvolverHttpsCredential } from "./server/rule-settings.ts";
 import { requireCompatibleCore } from "./server/control-plane.ts";
 import { syncModelSchema } from "./shared/sync-model.ts";
@@ -281,6 +283,11 @@ export default function contribute(server: PluginServerContext) {
     return { ...result, fallbackScheduler: fallback.status() };
   });
   server.handle(evolverLogsRpc, async (input) => getEvolverLogs(input, await readValues()));
+  // P11: agy account marks (list is read-only; clearing requires valid plugin settings).
+  server.handle(evolverAccountMarksRpc, async (input) => {
+    const values = await (input.action === "list" ? readValues() : requireValues());
+    return manageAccountMarks(input, { evolverHome: values.evolverHome });
+  });
   server.handle(evolverReportsRpc, async (input) => {
     const result = await manageEvolverReports(input, await (input.action === "list" ? readValues() : requireValues()));
     if (input.action === "list") reports?.check();

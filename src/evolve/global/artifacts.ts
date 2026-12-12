@@ -10,9 +10,10 @@ import {
   writeManifest,
 } from "../../pack/manifest.js";
 import type { SyncNowResult } from "../../sync/syncer.js";
-import type { EvolverConfig, EvolutionProposal, HardenSuggestion, LintResult, ReviewerFeedback, VersionScorecard } from "../../types.js";
+import type { AccountRunTrace, EvolverConfig, EvolutionProposal, HardenSuggestion, LintResult, ReviewerFeedback, VersionScorecard } from "../../types.js";
 import { copyTreePreservingLinks, writeFileAtomic } from "../../utils/fs.js";
 import { copyTrackedWorkTree, gitHasChanges, gitResolveRepoRoot, isGitRepo } from "../../utils/git.js";
+import { renderAccountTraceLines } from "../account-run.js";
 
 export function assertCleanPackRepo(packDir: string): void {
   if (isGitRepo(packDir) && gitHasChanges(packDir)) {
@@ -107,6 +108,8 @@ interface RetroInfo {
   note: string;
   runnerUsed?: string;
   usedFallback?: boolean;
+  /** P11: agy account-selection trace for the retro/journal (never contains tokens). */
+  accountTrace?: AccountRunTrace;
   reviewerOutcome?: ReviewerFeedback | null;
   hardenSuggestions?: HardenSuggestion[];
   reviewArtifactPath?: string | null;
@@ -133,6 +136,9 @@ export function writeRetroReport(retroPath: string, info: RetroInfo): void {
     lines.push(
       `- **Runner**: \`${info.runnerUsed}\` (usedFallback: ${info.usedFallback ? "yes" : "no"})`
     );
+  }
+  if (info.accountTrace) {
+    lines.push(...renderAccountTraceLines(info.accountTrace));
   }
   if (info.reviewerOutcome) {
     const r = info.reviewerOutcome;

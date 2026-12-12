@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { redactText } from "../collect/redactor.js";
 import { getGlobalDenylistPatterns } from "../config.js";
-import { invokeRunner, supportsRuleDecisions, type RunnerExecutionOptions } from "../evolve/runners.js";
+import { runWithAccountSelection, supportsRuleDecisions, type RunnerExecutionOptions } from "../evolve/runners.js";
 import { parseRunnerObject } from "../evolve/prompts.js";
 import { ForwardRevertOverlap, ForwardRevertValidationError, type InverseConflict, type InverseChoices } from "../pack/forward-revert.js";
 import { rollbackPack, selectRuleReleaseCommit, type RollbackOptions } from "../pack/publish.js";
@@ -25,7 +25,8 @@ async function decide(config: EvolverConfig, paths: EvolverPaths, overlap: Inver
   for (const runner of [config.runner.primary, config.runner.fallback, config.runner.reviewer]) {
     if (!runner || !supportsRuleDecisions(runner)) continue;
     try {
-      const output = parseRunnerObject(await invokeRunner(runner, prompt, { ...runnerOpts, paths, ruleDecision: true }));
+      // P11 rework defect 1: rule decisions select/isolate an account too.
+      const output = parseRunnerObject((await runWithAccountSelection(runner, prompt, { ...runnerOpts, paths, ruleDecision: true })).output);
       if (Object.keys(output).length === 1 && (output.choice === "keep" || output.choice === "undo")) return output.choice;
     } catch { /* Underlying CLI logs retain only structured, redacted diagnostics. */ }
   }

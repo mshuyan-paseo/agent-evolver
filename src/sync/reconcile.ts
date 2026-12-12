@@ -5,7 +5,7 @@ import path from "node:path";
 import { redactText } from "../collect/redactor.js";
 import { getGlobalDenylistPatterns } from "../config.js";
 import { parseRunnerObject } from "../evolve/prompts.js";
-import { invokeRunner, supportsRuleDecisions, type RunnerExecutionOptions } from "../evolve/runners.js";
+import { runWithAccountSelection, supportsRuleDecisions, type RunnerExecutionOptions } from "../evolve/runners.js";
 import { lintPack } from "../pack/lint.js";
 import { inspectRuleRemote, requireRuleRemote, ruleGitEnv, validateRuleRemote } from "../pack/git-transport.js";
 import { parseCoreSections, parseManifest, prependChangelogEntry, readManifest } from "../pack/manifest.js";
@@ -243,7 +243,9 @@ async function resolveConflicts(conflicts: Conflict[], config: EvolverConfig, op
   ].filter(Boolean).join("\n");
   let output: string;
   try {
-    output = await invokeRunner(runner, prompt, { ...opts, ruleDecision: true });
+    // P11 rework defect 1: rule decisions select/isolate an account too (the
+    // global login may be print-mode ineligible). ruleDecision + paths flow through.
+    output = (await runWithAccountSelection(runner, prompt, { ...opts, ruleDecision: true })).output;
   } catch (error) {
     // Runner errors can include a command line with the private prompt or provider body.
     throw new MergeRunnerUnavailable("No configured merge runner completed successfully");

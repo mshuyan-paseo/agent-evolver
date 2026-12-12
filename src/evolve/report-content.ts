@@ -3,6 +3,9 @@ import type { ProjectEvolveResult } from "./project-evolver.js";
 import type { ReportContent, ReportMetadata, ReportOutcome } from "./reports.js";
 import { isQuotaRunnerError, getRunnerFailureClassification, RUNNER_FAILURE_GUIDANCE, type RunnerFailureCategory } from "./runner-diagnostics.js";
 import { fallbackAttemptedOnFailure } from "./runners.js";
+import { DEGRADE_LABELS } from "./account-provider.js";
+// P11: one shared wording source for report + retro/journal (account-run).
+import { ACCOUNT_SWITCH_LABELS, getFailedAccountTrace } from "./account-run.js";
 
 type Result = EvolveResult | ProjectEvolveResult;
 type Mode = ReportMetadata["mode"];
@@ -166,8 +169,16 @@ export function describeEvolutionFailure(error: unknown): NonNullable<ReportRun[
   const message = error instanceof Error ? error.message : String(error);
   const attempted = fallbackAttemptedOnFailure(error);
   const technicalDetail = failureTechnicalDetail(error);
-  const withDetail = (failure: { reason: string; autoHandling: string; optionalHint?: string; needsAction?: string }) =>
-    technicalDetail ? { ...failure, technicalDetail } : failure;
+  // P11 (dispatch §2.3): a failed run still reports its agy switch history.
+  const failedTrace = getFailedAccountTrace(error);
+  const switchNote = failedTrace?.switches.length
+    ? "本次 agy 换号轨迹：" + failedTrace.switches
+      .map((s) => text(s.email) + "（" + (ACCOUNT_SWITCH_LABELS[s.reason] ?? text(s.reason)) + "）").join(" → ") + "。"
+    : undefined;
+  const withDetail = (failure: { reason: string; autoHandling: string; optionalHint?: string; needsAction?: string }) => {
+    const optionalHint = [failure.optionalHint, switchNote].filter(Boolean).join(" ") || undefined;
+    return { ...failure, ...(technicalDetail ? { technicalDetail } : {}), ...(optionalHint ? { optionalHint } : {}) };
+  };
   // P8 items 1-2: centralized classification drives reason, handling and the
   // concrete user action. Non-transient failures never promise auto-retry.
   const classification = findRunnerClassification(error);
@@ -310,6 +321,29 @@ export function renderEvolutionReport(run: ReportRun): ReportContent {
       reach.sessionsAttributedToOlder + " 个。观察期共记录 " + totalIncidents + " 个失误、" +
       negativeSideEffects.userCorrectionCount + " 次用户纠正，未按版本计算失误率。"];
   }));
+  // P11 (§13): account usage covers global AND project evolution results.
+  const accountItems = named.flatMap(({ projectName, result }) => {
+    const accountTrace = result.accountTrace;
+    if (!accountTrace) return [];
+    const prefix = named.length > 1 ? text(projectName) + "：" : "";
+    const items: string[] = [];
+    if (accountTrace.source === "provider") {
+      items.push(prefix + "来源：账号插件接口（provider）。" +
+        (accountTrace.usedEmail ? "所用账号：" + text(accountTrace.usedEmail) + "。" : "未选出可用账号。"));
+      items.push("额度数据：" + (accountTrace.quotaSource === "live" ? "实时（live）。"
+        : accountTrace.quotaSource === "cached" ? "缓存值（cached，刷新超时，已注明）。" : "无。"));
+    } else {
+      items.push(prefix + "来源：全局登录（降级）。原因：" +
+        text(accountTrace.degradeReason ? DEGRADE_LABELS[accountTrace.degradeReason] : "未知") + "。");
+    }
+    if (accountTrace.switches.length) {
+      items.push("换号轨迹：" + accountTrace.switches
+        .map((s) => text(s.email) + "（" + (ACCOUNT_SWITCH_LABELS[s.reason] ?? text(s.reason)) + "）")
+        .join(" → ") + "。");
+    }
+    return items;
+  });
+  section("账号使用", accountItems);
   if (push) {
     const merged = push.status === "merged" ? "已合并后推送" : "已推送";
     const mergedFiles = push.aiMergedFiles.length ? "。AI 合并：" + push.aiMergedFiles.map((file) => text(file)).join("、") : "";

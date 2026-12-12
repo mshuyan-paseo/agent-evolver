@@ -13,6 +13,7 @@ import { SyncRoleControl, type useSyncRoles } from "./sync-roles.tsx";
 import { Projects } from "./projects.tsx";
 import { EvolveScheduleSection, RecentRuns, SchedulerSection } from "./schedule-logs.tsx";
 import { ReportsSection } from "./reports.tsx";
+import { AgyAccountsSection } from "./agy-accounts.tsx";
 
 const evolveRunCommands = ["evolve", "collect", "eval", "review", "project"] as const;
 const applyRunCommands = ["sync", "subscribe", "rollback"] as const;
@@ -159,6 +160,7 @@ export function MaintenanceTab({ host, theme, status, config, syncModelV2, confi
           value={settings.values.injectTools} onValueChange={(injectTools) => save({ injectTools })} disabled={saving} />
       </SettingsCard>
     </SettingsSection> : <SettingsUnavailable title="插件设置" settings={settings} theme={theme} />}
+    <AgyAccountsSection host={host} cliReady={Boolean(status?.cliPath)} theme={theme} />
     <RecentRuns host={host} cliReady={Boolean(status?.cliPath)} commands={maintenanceRunCommands} theme={theme} />
   </>;
 }

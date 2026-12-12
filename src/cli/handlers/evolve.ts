@@ -131,6 +131,8 @@ async function executeEvolve({ flags, config, globalVersion, logRun, paths }: Cl
     if (effectiveScope === "global" && !projectDir) {
       const res = await runEvolve(config, paths, options);
       report.global = res;
+      // P11: journal the account-selection trace (emails/reasons only; never tokens).
+      if (res.accountTrace) log.details = { ...(log.details ?? {}), accountTrace: res.accountTrace };
       log.summary = "Evolution: " + res.action;
       if (res.action === "lint_rejected") {
         log.status = "error";
@@ -163,6 +165,11 @@ async function executeEvolve({ flags, config, globalVersion, logRun, paths }: Cl
     report.scopedStatus = res.status;
     report.push = res.push;
     log.details.scopedStatus = res.status;
+    // P11: journal account-selection traces for the global unit and each project unit.
+    if (res.global?.accountTrace) log.details.accountTrace = res.global.accountTrace;
+    const projectAccounts = res.projects.flatMap((p) => p.result.accountTrace
+      ? [{ projectId: p.projectId, projectName: p.projectName, accountTrace: p.result.accountTrace }] : []);
+    if (projectAccounts.length) log.details.projectAccounts = projectAccounts;
     log.summary = "Scoped evolution " + res.status + " (" + res.units.filter((unit) => unit.status === "completed").length +
       " completed, " + res.units.filter((unit) => unit.status === "failed").length + " failed)";
     if (!res.ok) {

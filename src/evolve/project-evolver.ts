@@ -30,6 +30,7 @@ import {
   type ProjectPrivatePaths,
 } from "../paths.js";
 import type {
+  AccountRunTrace,
   CandidateItem,
   EvolverConfig,
   EvolutionProposal,
@@ -46,6 +47,8 @@ import type {
 } from "../types.js";
 import { writeFileAtomic, writeJsonAtomic } from "../utils/fs.js";
 import { withFileLock, withFileLockSync } from "../utils/lock.js";
+import type { execCliSync } from "../utils/proc.js";
+import { renderAccountTraceLines } from "./account-run.js";
 import { addDaysToDateString, formatDateInTimezone, isValidDateString } from "../utils/time.js";
 import {
   gateNewPrinciples,
@@ -78,6 +81,7 @@ import {
   runReviewerGate,
   runReviewerRepair,
   runWithOptionalFallback,
+  type AccountSession,
 } from "./runners.js";
 import type { RedactOptions } from "../collect/redactor.js";
 import {
@@ -316,6 +320,8 @@ export interface ProjectEvolveOptions {
   mockHandler?: (prompt: string) => string;
   propagateInvocationFailure?: boolean;
   deferAutomaticPublication?: boolean;
+  /** P11 test seam: inject the CLI executor (fake agy) — never used by the CLI itself. */
+  execCli?: typeof execCliSync;
 }
 
 export class ProjectEvolutionFailure extends Error {
@@ -346,6 +352,8 @@ export interface ProjectEvolveResult {
   updatedFiles?: string[];
   usedFallback?: boolean;
   runnerUsed?: string;
+  /** P11: agy account-selection trace (source/degradation/switches/quota); never contains tokens. */
+  accountTrace?: AccountRunTrace;
   reviewWindow?: { from: string; to: string; truncated?: boolean };
 }
 
@@ -409,6 +417,7 @@ async function runProjectEvolveInner(
         ...(reviewWindow ? ["- **Review Window**: " + reviewWindow.from + " ~ " + reviewWindow.to + (reviewWindow.truncated ? " (capped at 30 days)" : "")] : []),
         "- **Note**: " + (note ?? action),
         ...(evidenceNote ? ["- **Evidence**: " + evidenceNote] : []),
+        ...(details.accountTrace ? renderAccountTraceLines(details.accountTrace) : []),
         ...(details.newVersion ? ["- **Version**: " + details.newVersion] : []),
         ...(details.proposal ? ["", "## Analysis Summary", "", details.proposal.analysisSummary] : []),
         "",
@@ -499,9 +508,13 @@ async function runProjectEvolveInner(
     config, paths, project, mode: opts.mode, date, coreMarkdown: core,
     manifest: currentManifest, incidents, candidates, scorecard, recentScorecards, recentRetros, reviewWindow,
   });
+  // P11 (§13): project evolution selects/isolates an agy account through the same layered
+  // orchestration; a run-scoped session reuses the successful account for lint/reviewer repairs.
+  const accountSession: AccountSession = {};
   const run = await runWithOptionalFallback(config.runner, prompt, {
     paths, mockHandler: opts.mockHandler, parseAndValidate: parseEvolutionProposal,
     beforeInvoke: () => assertEvolutionEnabled(config, paths),
+    runId: date, accountSession, execCli: opts.execCli,
   });
   const originalProposal = run.parsed ?? parseEvolutionProposal(run.output);
   const gate = () => {
@@ -520,7 +533,7 @@ async function runProjectEvolveInner(
   let currentCandidates = gated.candidates;
   let proposal = gated.proposal;
   let gateDetails = gated.gatedDowngrades.length ? { gatedDowngrades: gated.gatedDowngrades } : {};
-  let details = { proposal, ...gateDetails, runnerUsed: run.runnerUsed, usedFallback: run.usedFallback };
+  let details = { proposal, ...gateDetails, runnerUsed: run.runnerUsed, usedFallback: run.usedFallback, accountTrace: run.accountTrace };
   if (!opts.dryRun) persistHardenSuggestions(privatePaths, scorecard, proposal, "project");
 
   const hasPackEdits = proposal.principleChanges.length > 0 || proposal.skillUpdates.length > 0;
@@ -544,7 +557,7 @@ async function runProjectEvolveInner(
           const repair = await runLintRepair(config.runner, {
             mode: opts.mode, date, originalProposal: activeProposal, lintIssues: staged.lint.issues,
             coreMarkdown: core, manifest: currentManifest,
-          }, { paths, mockHandler: opts.mockHandler, beforeInvoke: () => assertEvolutionEnabled(config, paths) });
+          }, { paths, mockHandler: opts.mockHandler, beforeInvoke: () => assertEvolutionEnabled(config, paths), accountSession, runId: date, execCli: opts.execCli });
           const repaired = repair.parsed!;
           staged = stageProjectProposal(stageContext, `${tag}-repair`, repaired);
           activeProposal = repaired;
@@ -553,6 +566,7 @@ async function runProjectEvolveInner(
             ...gateDetails,
             runnerUsed: repair.runnerUsed,
             usedFallback: details.usedFallback || repair.usedFallback,
+            accountTrace: details.accountTrace,
           };
           note = "Lint repair " + (staged.lint.ok ? "passed" : "failed") + " after: " + firstIssues;
         } catch (error) {
@@ -581,7 +595,7 @@ async function runProjectEvolveInner(
         stagedManifest, scorecard, incidents, candidates: currentCandidates,
         redactOpts,
       }), { paths, mockHandler: opts.mockHandler, beforeInvoke: () => assertEvolutionEnabled(config, paths),
-        propagateInvocationFailure: opts.propagateInvocationFailure });
+        propagateInvocationFailure: opts.propagateInvocationFailure, accountSession, runId: date, execCli: opts.execCli });
       if (!reviewerOutcome || reviewerOutcome.approved) break;
 
       const currentBlockingKey = blockingIssuesKey(reviewerOutcome);
@@ -607,7 +621,7 @@ async function runProjectEvolveInner(
           incidents,
           candidates: currentCandidates,
           redactOpts,
-        }, { paths, mockHandler: opts.mockHandler, beforeInvoke: () => assertEvolutionEnabled(config, paths) });
+        }, { paths, mockHandler: opts.mockHandler, beforeInvoke: () => assertEvolutionEnabled(config, paths), accountSession, runId: date, execCli: opts.execCli });
         revisedRaw = revision.parsed ?? parseEvolutionProposal(revision.output);
         details = {
           ...details,
@@ -632,7 +646,7 @@ async function runProjectEvolveInner(
       }
       proposal = reGated.proposal;
       gateDetails = reGated.gatedDowngrades.length ? { gatedDowngrades: reGated.gatedDowngrades } : {};
-      details = { proposal, ...gateDetails, runnerUsed: details.runnerUsed, usedFallback: details.usedFallback };
+      details = { proposal, ...gateDetails, runnerUsed: details.runnerUsed, usedFallback: details.usedFallback, accountTrace: details.accountTrace };
 
       if (proposal.bumpLevel === "none" || (!proposal.principleChanges.length && !proposal.skillUpdates.length)) {
         return complete(finish("no_change", details, "Proposal converged to no pack changes after reviewer feedback"));

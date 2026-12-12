@@ -13,10 +13,11 @@ import { readPendingRuleConflicts } from "../sync/conflict-state.js";
 import { readAppliedRuleChange, recordAppliedRuleChange } from "../sync/rule-publication.js";
 import { rollbackRulePackLocked } from "../sync/rollback-decision.js";
 import type {
-  EvolveResult as CanonicalEvolveResult, CrossProjectSignal, EvolverConfig, EvolutionProposal,
+  AccountRunTrace, EvolveResult as CanonicalEvolveResult, CrossProjectSignal, EvolverConfig, EvolutionProposal,
   EvolutionScope, LintResult, ProjectEvolutionEntry, ReviewerFeedback,
 } from "../types.js";
 import { isGitRepo } from "../utils/git.js";
+import type { execCliSync } from "../utils/proc.js";
 import { withFileLock, withFileLockSync } from "../utils/lock.js";
 import { formatDateInTimezone, isValidDateString } from "../utils/time.js";
 import {
@@ -45,6 +46,7 @@ import {
   runReviewerGate,
   runReviewerRepair,
   runWithOptionalFallback,
+  type AccountSession,
 } from "./runners.js";
 import { assertCleanPackRepo, assertCompleteSync, assertSeparateGlobalPack, pubLabel, stageGlobalProposal, writeRetroReport } from "./global/artifacts.js";
 import {
@@ -86,6 +88,8 @@ export interface EvolveOptions {
   /** Scoped execution cannot activate or push global changes after a unit fails. */
   deferAutomaticPublication?: boolean;
   propagateInvocationFailure?: boolean;
+  /** P11 test seam: inject the CLI executor (fake agy) — never used by the CLI itself. */
+  execCli?: typeof execCliSync;
 }
 
 const EMPTY_COLLECT_SUMMARY: CollectSummary = {
@@ -317,9 +321,9 @@ async function runEvolveInner(
       const proposed = await proposeGlobalChanges(context, work);
       const { proposal } = proposed;
       if (proposal.bumpLevel === "none" || !(proposal.principleChanges.length || proposal.skillUpdates.length)) {
-        result = { ...finishWithoutGlobalEdits(context, proposed), ...reportEvidence };
+        result = { ...finishWithoutGlobalEdits(context, proposed), ...reportEvidence, ...(proposed.accountTrace ? { accountTrace: proposed.accountTrace } : {}) };
       } else {
-        result = { ...await stageAndFinishGlobalEvolution(context, work, proposed), ...reportEvidence };
+        result = { ...await stageAndFinishGlobalEvolution(context, work, proposed), ...reportEvidence, ...(proposed.accountTrace ? { accountTrace: proposed.accountTrace } : {}) };
       }
     }
   }
@@ -578,11 +582,18 @@ async function proposeGlobalChanges(context: GlobalRun, work: GlobalWork) {
 
   // Primary runner with parse-aware fallback: invalid JSON from the primary
   // also triggers the fallback retry when one is configured.
+  // P11 (§13): runWithOptionalFallback routes every antigravity attempt through
+  // account selection internally (layered convergence — no per-call-site injection).
+  // A run-scoped session lets later lint/reviewer repairs reuse the successful account.
+  const accountSession: AccountSession = {};
   const run = await runWithOptionalFallback(config.runner, prompt, {
     paths,
     beforeInvoke: () => assertEvolutionEnabled(config, paths),
     mockHandler: opts.mockHandler,
     parseAndValidate: (raw) => parseEvolutionProposal(raw),
+    runId: dateStr,
+    accountSession,
+    execCli: opts.execCli,
   });
   const originalProposal = run.parsed ?? parseEvolutionProposal(run.output);
   const gate = () => {
@@ -608,6 +619,7 @@ async function proposeGlobalChanges(context: GlobalRun, work: GlobalWork) {
 
   return {
     coreMarkdown, manifest, gated, proposal, gateDetails, usedFallback: run.usedFallback, runnerUsed: run.runnerUsed,
+    accountTrace: run.accountTrace, accountSession,
   };
 }
 
@@ -627,6 +639,7 @@ function finishWithoutGlobalEdits(context: GlobalRun, proposed: GlobalProposal):
       note: evidenceNote ?? "Findings absorbed into candidates/evals without mutating methodology pack.",
       runnerUsed,
       usedFallback,
+      accountTrace: proposed.accountTrace,
       hardenSuggestions: mergeHardenSuggestions(scorecard, proposal),
     });
   }
@@ -648,6 +661,8 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
   const { incidents, crossProjectSignals } = work;
   const { coreMarkdown, manifest, gated } = proposed;
   let { proposal, gateDetails, runnerUsed, usedFallback } = proposed;
+  // §13: reuse the main proposal's successful account for lint/reviewer repairs in this run.
+  const accountSession = proposed.accountSession;
   let currentCandidates = gated.candidates;
 
   // Stage pack edits in an isolated temp directory before running lint hard gate
@@ -679,7 +694,7 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
         try {
           const repair = await runLintRepair(config.runner, {
             mode: opts.mode, date: dateStr, originalProposal: currentProposal, lintIssues: currentLint.issues, coreMarkdown, manifest,
-          }, { paths, mockHandler: opts.mockHandler, beforeInvoke: () => assertEvolutionEnabled(config, paths) });
+          }, { paths, mockHandler: opts.mockHandler, beforeInvoke: () => assertEvolutionEnabled(config, paths), accountSession, runId: dateStr, execCli: opts.execCli });
           const repaired = repair.parsed!;
           const fresh = path.join(baseDir, "repaired");
           version = state.stage(fresh, repaired);
@@ -713,6 +728,7 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
           note: "Proposed pack changes failed deterministic lint hard gate and were safely discarded. " + lintRepairNote,
           runnerUsed,
           usedFallback,
+          accountTrace: proposed.accountTrace,
           hardenSuggestions: mergeHardenSuggestions(scorecard, proposal),
         });
       }
@@ -747,7 +763,7 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
         candidates: currentCandidates,
         redactOpts,
       }), { paths, mockHandler: opts.mockHandler, beforeInvoke: () => assertEvolutionEnabled(config, paths),
-        propagateInvocationFailure: opts.propagateInvocationFailure });
+        propagateInvocationFailure: opts.propagateInvocationFailure, accountSession, runId: dateStr, execCli: opts.execCli });
       if (!reviewerOutcome || reviewerOutcome.approved) break;
 
       const currentBlockingKey = blockingIssuesKey(reviewerOutcome);
@@ -772,7 +788,7 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
           incidents,
           candidates: currentCandidates,
           redactOpts,
-        }, { paths, mockHandler: opts.mockHandler, beforeInvoke: () => assertEvolutionEnabled(config, paths) });
+        }, { paths, mockHandler: opts.mockHandler, beforeInvoke: () => assertEvolutionEnabled(config, paths), accountSession, runId: dateStr, execCli: opts.execCli });
         revisedRaw = revision.parsed ?? parseEvolutionProposal(revision.output);
         usedFallback ||= revision.usedFallback;
         runnerUsed = revision.runnerUsed;
@@ -829,6 +845,7 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
             note: "Revised proposal after reviewer feedback failed deterministic lint hard gate. " + lintRepairNote,
             runnerUsed,
             usedFallback,
+            accountTrace: proposed.accountTrace,
             hardenSuggestions: mergeHardenSuggestions(scorecard, proposal),
           });
         }
@@ -860,6 +877,7 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
           note: `Independent reviewer rejected v${nextVersion}: ${reviewerOutcome.blockingIssues.join("; ")}. Live pack unchanged.${stopReasonNote}`,
           runnerUsed,
           usedFallback,
+          accountTrace: proposed.accountTrace,
           reviewerOutcome,
           hardenSuggestions: mergeHardenSuggestions(scorecard, proposal),
         });
@@ -879,7 +897,7 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
       };
     }
 
-    const verified = { proposal, runnerUsed, usedFallback, stagingPack, nextVersion, lint, lintRepairNote, reviewerOutcome, gateDetails };
+    const verified = { proposal, runnerUsed, usedFallback, stagingPack, nextVersion, lint, lintRepairNote, reviewerOutcome, gateDetails, accountTrace: proposed.accountTrace };
     if (opts.dryRun || evidenceNote || opts.deferAutomaticPublication || config.publish.mode === "review") {
       return queueGlobalReview(context, verified, manifest.packVersion);
     }
@@ -899,11 +917,13 @@ interface VerifiedGlobalProposal {
   lintRepairNote: string;
   reviewerOutcome: ReviewerFeedback | null;
   gateDetails: GlobalProposal["gateDetails"];
+  /** P11: account-selection trace of the main proposal run (never contains tokens). */
+  accountTrace?: AccountRunTrace;
 }
 
 function queueGlobalReview(context: GlobalRun, verified: VerifiedGlobalProposal, baseVersion: string): EvolveResult {
   const { config, paths, opts, packDir, dateStr, assertCurrentBase, retroPath, scorecard, evidenceNote, failedSources, reviewWindow } = context;
-  const { proposal, runnerUsed, usedFallback, stagingPack, nextVersion, lint, lintRepairNote, reviewerOutcome, gateDetails } = verified;
+  const { proposal, runnerUsed, usedFallback, stagingPack, nextVersion, lint, lintRepairNote, reviewerOutcome, gateDetails, accountTrace } = verified;
 
   let reviewArtifactPath: string | null = null;
   let reviewBranch: string | null = null;
@@ -939,6 +959,7 @@ function queueGlobalReview(context: GlobalRun, verified: VerifiedGlobalProposal,
       note: `Staged v${nextVersion} passed lint${reviewerOutcome ? " and independent review" : ""}. ${evidenceNote ?? (opts.deferAutomaticPublication ? "Scoped evidence did not permit automatic publication." : 'publish.mode="review" paused auto-publish.')} Review branch: ${reviewBranch ?? "(none — repo has no commits)"}; artifact: ${reviewArtifactPath}. ${lintRepairNote}`,
       runnerUsed,
       usedFallback,
+      accountTrace,
       reviewerOutcome,
       reviewArtifactPath,
       reviewBranch,
@@ -965,7 +986,7 @@ function queueGlobalReview(context: GlobalRun, verified: VerifiedGlobalProposal,
 
 async function publishGlobalProposal(context: GlobalRun, verified: VerifiedGlobalProposal, baseVersion: string): Promise<EvolveResult> {
   const { config, paths, opts, packDir, dateStr, assertCurrentBase, retroPath, scorecard, reviewWindow } = context;
-  const { proposal, runnerUsed, usedFallback, stagingPack, nextVersion, lintRepairNote, reviewerOutcome, gateDetails } = verified;
+  const { proposal, runnerUsed, usedFallback, stagingPack, nextVersion, lintRepairNote, reviewerOutcome, gateDetails, accountTrace } = verified;
 
   // Keep publish, deployment, and compensation serialized against pulls and review applies.
   const published = withPackWriteLock<EvolveResult>(config, paths, (sync) => {
@@ -1016,6 +1037,7 @@ async function publishGlobalProposal(context: GlobalRun, verified: VerifiedGloba
           note,
           runnerUsed,
           usedFallback,
+          accountTrace,
           reviewerOutcome,
           hardenSuggestions: mergeHardenSuggestions(scorecard, proposal),
         });
@@ -1039,6 +1061,7 @@ async function publishGlobalProposal(context: GlobalRun, verified: VerifiedGloba
         note: `Published ${pub.tag} but post-publish sync failed (${(syncErr as Error).message}); automatically rolled back to ${rb.restoredFromTag} as ${rb.newTag}.${compensationNote}${rollbackPushNote}`,
         runnerUsed,
         usedFallback,
+        accountTrace,
         reviewerOutcome,
         hardenSuggestions: mergeHardenSuggestions(scorecard, proposal),
       });
@@ -1076,6 +1099,7 @@ async function publishGlobalProposal(context: GlobalRun, verified: VerifiedGloba
       note: `Published ${pub.tag} and synced across enabled targets. ${lintRepairNote}`,
       runnerUsed,
       usedFallback,
+      accountTrace,
       reviewerOutcome,
       hardenSuggestions: mergeHardenSuggestions(scorecard, proposal),
     });

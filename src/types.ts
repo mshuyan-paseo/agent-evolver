@@ -1,3 +1,20 @@
+import type { DegradeReason } from "./evolve/account-provider.js";
+
+/**
+ * P11 (§13): account-selection trace types live here (the neutral types module) so the
+ * import graph stays acyclic — account-run imports them from types, never the reverse.
+ * account-provider is a leaf (node builtins only), so types -> account-provider adds no cycle.
+ * The trace never contains tokens.
+ */
+export interface AccountSwitch { email: string; reason: string; }
+export interface AccountRunTrace {
+  source: "provider" | "global-login";
+  degradeReason?: DegradeReason;
+  usedEmail?: string;
+  switches: AccountSwitch[];
+  quotaSource: "live" | "cached" | "none";
+}
+
 export type SourceName = "claude" | "antigravity" | "dsh" | "opencode" | "codex";
 
 export interface FailedSource {
@@ -631,6 +648,8 @@ export interface EvolveResult {
   usedFallback?: boolean;
   /** Identifier of the runner that actually produced the proposal. */
   runnerUsed?: string;
+  /** P11: agy account-selection trace (source/degradation/switches/quota); never contains tokens. */
+  accountTrace?: AccountRunTrace;
   /** Independent reviewer outcome, when runner.reviewer is configured. */
   reviewerOutcome?: ReviewerFeedback | null;
   /** Path to the persisted review artifact, when review mode produced one. */
