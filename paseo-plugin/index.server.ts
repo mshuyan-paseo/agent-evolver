@@ -2,8 +2,9 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import fs from "node:fs";
 import os from "node:os";
 import {
+  buildEvolverToolsHint,
   createEvolverTools,
-  EVOLVER_TOOLS_HINT,
+  selectEvolverTools,
   shouldInjectEvolverTools,
 } from "./server/agent-tools.ts";
 import {
@@ -223,13 +224,15 @@ export default function contribute(server: PluginServerContext) {
     if (disposed) return;
     const values = await readValues();
     if (values.injectTools === false || !shouldInjectEvolverTools(request)) return;
+    // Honour the open's capabilities: a session that drops tools or blocks some
+    // of them gets neither the tool nor a prompt line steering toward it.
+    const allowedTools = selectEvolverTools(createEvolverTools({ readSettings: requireCoreWrites }), request.capabilities);
+    if (allowedTools.length === 0) return undefined;
+    const hint = request.capabilities.appendSystemPrompt ? buildEvolverToolsHint(allowedTools.map((tool) => tool.name)) : undefined;
     return {
       ...request,
-      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), EVOLVER_TOOLS_HINT],
-      tools: [
-        ...request.tools,
-        ...createEvolverTools({ readSettings: requireCoreWrites }),
-      ],
+      appendSystemPrompt: hint ? [...(request.appendSystemPrompt ?? []), hint] : request.appendSystemPrompt,
+      tools: [...request.tools, ...allowedTools],
     };
   });
 

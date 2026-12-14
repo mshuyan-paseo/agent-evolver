@@ -24,9 +24,12 @@ import { evolverAccountMarksRpc } from "../shared/contracts.ts";
 import net from "node:net";
 import crypto from "node:crypto";
 import {
+  buildEvolverToolsHint,
   createEvolverTools,
   EVOLVER_TOOLS_HINT,
+  selectEvolverTools,
   shouldInjectEvolverTools,
+  type EvolverToolCapabilities,
 } from "../server/agent-tools.ts";
 import {
   getEvolverStatus,
@@ -1914,6 +1917,87 @@ test("EVOLVER_TOOLS_HINT is exactly three guidance lines without CORE.md content
   assert.ok(EVOLVER_TOOLS_HINT.length < 600);
 });
 
+test("selectEvolverTools honours tools: false and disabledTools", () => {
+  const tools = createEvolverTools();
+  const names = (list: AgentToolDefinition[]) => list.map((tool) => tool.name);
+  const all = ["evolver_record_mistake", "evolver_methodology_lookup", "evolver_sync_methodology"];
+  const caps = (patch: Partial<EvolverToolCapabilities>): EvolverToolCapabilities =>
+    ({ tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: false, ...patch });
+  assert.deepEqual(names(selectEvolverTools(tools, caps({}))), all);
+  assert.deepEqual(selectEvolverTools(tools, caps({ tools: false })), []);
+  assert.deepEqual(names(selectEvolverTools(tools, caps({ disabledTools: ["evolver_sync_methodology", "evolver_record_mistake"] }))),
+    ["evolver_methodology_lookup"]);
+  assert.deepEqual(selectEvolverTools(tools, caps({ disabledTools: all })), []);
+  // Unknown disabled names never remove an evolver tool.
+  assert.deepEqual(names(selectEvolverTools(tools, caps({ disabledTools: ["other_plugin_tool"] }))), all);
+});
+
+test("buildEvolverToolsHint only describes the tools an open keeps", () => {
+  const all = ["evolver_record_mistake", "evolver_methodology_lookup", "evolver_sync_methodology"];
+  assert.equal(buildEvolverToolsHint(all), EVOLVER_TOOLS_HINT);
+  const forbidden: Record<string, RegExp> = {
+    evolver_record_mistake: /evolver_methodology_lookup|evolver_sync_methodology/,
+    evolver_methodology_lookup: /evolver_record_mistake|evolver_sync_methodology/,
+    evolver_sync_methodology: /evolver_record_mistake|evolver_methodology_lookup/,
+  };
+  for (const [name, others] of Object.entries(forbidden)) {
+    const hint = buildEvolverToolsHint([name]);
+    assert.equal(hint.split("\n").length, 1);
+    assert.ok(hint.includes(name));
+    assert.doesNotMatch(hint, others);
+  }
+  assert.equal(buildEvolverToolsHint([]), "");
+  assert.equal(buildEvolverToolsHint(["unknown_tool"]), "");
+  // Order follows the canonical table, not the caller's order.
+  assert.equal(buildEvolverToolsHint([...all].reverse()), EVOLVER_TOOLS_HINT);
+});
+
+test("agent.open.before injects only capability-allowed tools and matching guidance", async (t) => {
+  const sandbox = await makeSandbox();
+  t.after(() => rm(sandbox.root, { recursive: true, force: true }));
+  type OpenRequest = { background: boolean; purpose: string; tools: AgentToolDefinition[]; capabilities: EvolverToolCapabilities; appendSystemPrompt?: string[] };
+  type OpenResult = { tools: AgentToolDefinition[]; appendSystemPrompt?: string[] };
+  type Hook = (input: { request: OpenRequest }) => Promise<OpenResult | undefined>;
+  let hook!: Hook;
+  const stop = contribute({
+    registerSettings: () => ({ read: async () => ({ status: "ready", values: { cliPath: sandbox.cli, evolverHome: sandbox.home, injectTools: true } }) }),
+    addHook: (_name: string, callback: Hook) => { hook = callback; return () => {}; },
+    handle: () => {},
+  } as unknown as Parameters<typeof contribute>[0]);
+  t.after(stop);
+  const full: EvolverToolCapabilities = { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: false };
+  const base = { background: false, purpose: "interactive", tools: [] as AgentToolDefinition[], appendSystemPrompt: ["existing"] };
+  const names = (result: OpenResult | undefined) => result?.tools.map((tool) => tool.name);
+  const all = ["evolver_record_mistake", "evolver_methodology_lookup", "evolver_sync_methodology"];
+
+  const open = await hook({ request: { ...base, capabilities: full } });
+  assert.deepEqual(names(open), all);
+  assert.deepEqual(open?.appendSystemPrompt, ["existing", EVOLVER_TOOLS_HINT]);
+
+  // tools: false attaches nothing, so the open is left untouched.
+  assert.equal(await hook({ request: { ...base, capabilities: { ...full, tools: false } } }), undefined);
+  // Every evolver tool disabled also leaves the open untouched.
+  assert.equal(await hook({ request: { ...base, capabilities: { ...full, disabledTools: all } } }), undefined);
+
+  // A partially blocked open keeps only the allowed tools and their guidance lines.
+  const partial = await hook({ request: { ...base, capabilities: { ...full, disabledTools: ["evolver_sync_methodology"] } } });
+  assert.deepEqual(names(partial), ["evolver_record_mistake", "evolver_methodology_lookup"]);
+  assert.deepEqual(partial?.appendSystemPrompt, ["existing", buildEvolverToolsHint(["evolver_record_mistake", "evolver_methodology_lookup"])]);
+  assert.doesNotMatch(partial!.appendSystemPrompt!.at(-1)!, /evolver_sync_methodology/);
+
+  // appendSystemPrompt: false keeps the tools but never adds guidance.
+  const noPrompt = await hook({ request: { ...base, capabilities: { ...full, appendSystemPrompt: false } } });
+  assert.deepEqual(names(noPrompt), all);
+  assert.deepEqual(noPrompt?.appendSystemPrompt, ["existing"]);
+  const noPromptNoBase = await hook({ request: { background: false, purpose: "interactive", tools: [], capabilities: { ...full, appendSystemPrompt: false } } });
+  assert.deepEqual(names(noPromptNoBase), all);
+  assert.equal(noPromptNoBase?.appendSystemPrompt, undefined);
+
+  // Tools already attached by the host or other plugins are preserved ahead of the evolver ones.
+  const existing = { name: "other_plugin_tool", description: "kept" } as AgentToolDefinition;
+  assert.deepEqual(names(await hook({ request: { ...base, tools: [existing], capabilities: full } })), ["other_plugin_tool", ...all]);
+});
+
 test("runCliJson parses mock CLI JSON, propagates AGENT_EVOLVER_HOME, and rejects on failure", async () => {
   const sandbox = await makeSandbox();
   try {
@@ -2331,8 +2415,9 @@ test("Wave 11B re-reads injected tool permissions and resolves invocation cwd an
   let enabled = true;
   let reads = 0;
   let cliPath = sandbox.cli;
-  type Hook = (input: { request: { background: boolean; purpose: string; tools: AgentToolDefinition[] } }) =>
-    Promise<{ tools: AgentToolDefinition[] } | undefined>;
+  type Hook = (input: { request: { background: boolean; purpose: string; tools: AgentToolDefinition[];
+    capabilities: EvolverToolCapabilities; appendSystemPrompt?: string[] } }) =>
+    Promise<{ tools: AgentToolDefinition[]; appendSystemPrompt?: string[] } | undefined>;
   let hook!: Hook;
   const stop = contribute({
     registerSettings: () => ({ read: async () => {
@@ -2343,7 +2428,8 @@ test("Wave 11B re-reads injected tool permissions and resolves invocation cwd an
     handle: () => {},
   } as unknown as Parameters<typeof contribute>[0]);
   t.after(stop);
-  const request = { background: false, purpose: "interactive", tools: [] };
+  const capabilities: EvolverToolCapabilities = { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: false };
+  const request = { background: false, purpose: "interactive", tools: [], capabilities };
   const tools = (await hook({ request }))?.tools;
   assert.ok(tools);
   const context = { ...makeToolContext(makeFakePaseo(), "fixture", sandbox.home), cwd: sandbox.root };

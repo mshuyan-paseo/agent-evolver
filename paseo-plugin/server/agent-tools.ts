@@ -1,5 +1,5 @@
 import path from "node:path";
-import { defineAgentTool, type AgentToolContext, type AgentToolDefinition, type AgentToolResult } from "@getpaseo/plugin/server";
+import { defineAgentTool, type AgentToolContext, type AgentToolDefinition, type AgentToolResult, type PluginSessionOpenCapabilities } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { EvolverLookupResult } from "../shared/contracts.ts";
 import {
@@ -10,16 +10,44 @@ import {
 } from "./evolver-bridge.ts";
 
 /**
- * Three-line tool guidance appended to top-level interactive sessions.
+ * Per-tool guidance lines keyed by tool name, in injection order.
  * CORE.md itself is NEVER injected here: each agent's native global rules
  * file stays the single write source of the charter; the plugin only offers
  * on-demand lookup.
  */
-export const EVOLVER_TOOLS_HINT = [
-  "发现自身失误、返工或用户纠偏时，调用 evolver_record_mistake（summary 必填，严重失误传 severity: \"high\"，项目失误可传 scope: \"project\"）。",
-  "需要核对方法论时，调用 evolver_methodology_lookup 按 ID、技能名或关键词检索全局 P-*/methodology-* 与项目 PP-*/project-*。",
-  "用户明确要求同步方法论时，调用 evolver_sync_methodology 从规则仓库检查更新并部署到本机（force: true 强制重新部署）。",
-].join("\n");
+const EVOLVER_TOOL_HINTS: readonly (readonly [toolName: string, guidance: string])[] = [
+  ["evolver_record_mistake", "发现自身失误、返工或用户纠偏时，调用 evolver_record_mistake（summary 必填，严重失误传 severity: \"high\"，项目失误可传 scope: \"project\"）。"],
+  ["evolver_methodology_lookup", "需要核对方法论时，调用 evolver_methodology_lookup 按 ID、技能名或关键词检索全局 P-*/methodology-* 与项目 PP-*/project-*。"],
+  ["evolver_sync_methodology", "用户明确要求同步方法论时，调用 evolver_sync_methodology 从规则仓库检查更新并部署到本机（force: true 强制重新部署）。"],
+];
+
+/** Three-line tool guidance appended to top-level interactive sessions when every tool is available. */
+export const EVOLVER_TOOLS_HINT = buildEvolverToolsHint(EVOLVER_TOOL_HINTS.map(([toolName]) => toolName));
+
+/**
+ * Guidance for exactly the tools an open keeps. Lines a tool the session cannot
+ * call are left out so the prompt never steers the model toward a disabled tool.
+ */
+export function buildEvolverToolsHint(allowedToolNames: readonly string[]): string {
+  const allowed = new Set(allowedToolNames);
+  return EVOLVER_TOOL_HINTS
+    .filter(([toolName]) => allowed.has(toolName))
+    .map(([, guidance]) => guidance)
+    .join("\n");
+}
+
+/** Effective capabilities of an `agent.open.before` request that bound tool injection; the host's own contract. */
+export type EvolverToolCapabilities = PluginSessionOpenCapabilities;
+
+/** The evolver tools this open may deliver: none when tools are off, otherwise minus the disabled names. */
+export function selectEvolverTools(
+  tools: AgentToolDefinition[],
+  capabilities: EvolverToolCapabilities,
+): AgentToolDefinition[] {
+  if (!capabilities.tools) return [];
+  const disabled = new Set(capabilities.disabledTools);
+  return tools.filter((tool) => !disabled.has(tool.name));
+}
 
 export interface EvolverToolInjectionRequest {
   background: boolean;
