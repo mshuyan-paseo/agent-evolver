@@ -17,7 +17,7 @@ import {
 import { compareSemver, isOlderSemver, pluginVersion } from "../shared/version.ts";
 import * as bridge from "../server/evolver-bridge.ts";
 import {
-  manageAccountMarks, accountMarksFile, type AccountMark,
+  manageAccountMarks, accountMarksFile, parseAccountMarksResult, type AccountMark,
 } from "../server/account-marks.ts";
 import { evolverAccountMarksRpc } from "../shared/contracts.ts";
 import crypto from "node:crypto";
@@ -3558,4 +3558,80 @@ test("P11 marks: accountMarksFile resolves the core private marks path", async (
   const home = await mkdtemp(path.join(os.tmpdir(), "evolver-p11-path-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   assert.equal(accountMarksFile(home), path.join(home, "private", "agy-account-marks.json"));
+});
+
+// v0.13.0: account-marks.ts is validated by a hand-written structural twin of the zod
+// output contract (the module itself must stay free of third-party runtime imports, see
+// the next test). It must reject exactly what zod rejects and map every rejection to the
+// fixed read/write error, while accepting every legitimate degraded provider reason.
+
+const P11_DEGRADED_REASONS = ["discovery-missing", "discovery-invalid", "pid-dead", "connect-failed", "unauthorized", "version-mismatch", "hello-failed"] as const;
+
+test("P11 marks validator: every degraded provider reason is accepted and extra keys are stripped", () => {
+  const mark = p11Mark(crypto.randomUUID(), "v@b.com");
+  for (const reason of P11_DEGRADED_REASONS) {
+    const parsed = parseAccountMarksResult({ ok: false, marks: [mark], provider: { available: false, reason, label: "标签" }, error: "x", extra: 1 });
+    assert.deepEqual(parsed, { ok: false, marks: [mark], provider: { available: false, reason, label: "标签" }, error: "x" });
+  }
+  // Extra keys on marks and on an available provider are dropped like z.object does.
+  assert.deepEqual(parseAccountMarksResult({ ok: true, marks: [{ ...mark, extra: true }], provider: { available: true, extra: 1 }, error: null }),
+    { ok: true, marks: [mark], provider: { available: true }, error: null });
+  // The zod contract agrees on both sides.
+  evolverAccountMarksRpc.output.parse(parseAccountMarksResult({ ok: true, marks: [mark], provider: null, error: null }));
+});
+
+test("P11 marks validator: malformed payloads are rejected and mapped to the fixed read/write error", async (t) => {
+  const good = { ok: true, marks: [], provider: { available: true }, error: null };
+  const invalid: unknown[] = [
+    null, [], "string",
+    { ...good, ok: "yes" },            // non-boolean ok
+    { ...good, marks: {} },            // marks not an array
+    { ...good, error: 42 },            // error neither null nor string
+    { ...good, provider: { available: "true" } },                       // provider shape
+    { ...good, provider: { available: false, reason: "made-up", label: "x" } }, // unknown reason
+    { ...good, provider: { available: false, reason: "pid-dead" } },   // label missing
+    { ...good, provider: { available: false, reason: "pid-dead", label: 7 } },
+    { ...good, provider: "available" },
+    { ...good, marks: [{ ...p11Mark(crypto.randomUUID(), "a@b.com"), reason: "quota" }] },
+    { ...good, marks: [{ ...p11Mark(crypto.randomUUID(), "a@b.com"), email: 1 }] },
+    { ...good, marks: ["not-a-mark"] },
+  ];
+  for (const body of invalid) {
+    assert.throws(() => parseAccountMarksResult(body), /Invalid account-marks CLI output/, JSON.stringify(body));
+    // Through the wrapper: list -> read error, clear-all -> write error, no raw detail leaks.
+    const f = await marksCliFixture(t, { body });
+    const list = await manageAccountMarks({ action: "list" }, f.opts);
+    assert.deepEqual(list, { ok: false, marks: [], provider: null, error: "无法读取账号标记，请检查数据目录是否可访问。" });
+    const write = await manageAccountMarks({ action: "clear-all" }, f.opts);
+    assert.equal(write.error, "无法更新账号标记，请检查数据目录是否可写。");
+  }
+});
+
+test("P11 marks: account-marks.ts has zero third-party runtime imports and loads without node_modules", async (t) => {
+  const plugin = path.resolve(import.meta.dirname, "..");
+  const source = await readFile(path.join(plugin, "server", "account-marks.ts"), "utf8");
+  // Static rule: every runtime import is node:* or a relative sibling; zod and the shared
+  // contracts are imported as TYPES only (erased at runtime).
+  const runtimeImports = [...source.matchAll(/^import\s(?!type\b)([^;]+?)\sfrom\s["']([^"']+)["'];/gm)].map((m) => m[2]);
+  assert.ok(runtimeImports.length > 0);
+  for (const specifier of runtimeImports) {
+    assert.ok(specifier.startsWith("node:") || specifier.startsWith("./"), `unexpected runtime import: ${specifier}`);
+    assert.notEqual(specifier, "../shared/contracts.ts");
+  }
+  assert.match(source, /import type \{ z \} from "zod";/);
+  assert.match(source, /import type \{[^}]*evolverAccountMarksRpc[^}]*\} from "..\/shared\/contracts.ts";/);
+
+  // Isolated check: the module and its two runtime siblings are copied WITHOUT node_modules
+  // and WITHOUT shared/contracts.ts, then imported by a fresh Node (strip-types) process.
+  const isolated = await mkdtemp(path.join(os.tmpdir(), "evolver-p11-isolated-"));
+  t.after(() => rm(isolated, { recursive: true, force: true }));
+  await mkdir(path.join(isolated, "server"));
+  for (const file of ["account-marks.ts", "cli-process.ts", "bridge-fs.ts"]) {
+    await copyFile(path.join(plugin, "server", file), path.join(isolated, "server", file));
+  }
+  assert.equal(fs.existsSync(path.join(isolated, "node_modules")), false);
+  const entry = path.join(isolated, "server", "account-marks.ts");
+  const script = `const m = await import(${JSON.stringify(pathToFileURL(entry).href)}); if (typeof m.manageAccountMarks !== "function" || typeof m.parseAccountMarksResult !== "function") process.exit(3);`;
+  const result = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { encoding: "utf8", cwd: isolated });
+  assert.equal(result.status, 0, `isolated import failed:\n${result.stderr}`);
 });
