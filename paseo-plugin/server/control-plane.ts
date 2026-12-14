@@ -14,7 +14,7 @@ import { cleanDetail } from "./core-lifecycle.ts";
 import type { EvolverBridgeOptions, PaseoApi } from "./types.ts";
 import { parseRetroName } from "./retro-names.ts";
 import { privateRuleUrl } from "../shared/sync-model.ts";
-import { readLooseConfig } from "./bridge-fs.ts";
+import { normalizeProjectPath, readLooseConfig } from "./bridge-fs.ts";
 
 type ConfigGet = z.infer<typeof evolverConfigGetRpc.output>;
 type ConfigSave = z.infer<typeof evolverConfigSaveRpc.output>;
@@ -93,6 +93,9 @@ async function listWorkspaces(paseo?: ConfigSdk | null): Promise<ConfigGet["work
       for (const item of response.entries) {
         const workspace = record(item);
         if (!workspace) continue;
+        // Internal workspaces and ones being archived are not selectable project sources for
+        // the "add project" dropdown (same exclusion as cross-host's list_target_projects).
+        if (workspace.internal === true || str(workspace.archivingAt)) continue;
         const cwd = str(workspace.workspaceDirectory) ?? str(workspace.cwd) ?? str(workspace.projectRootPath);
         const parsed = workspaceSchema.safeParse({
           workspaceId: workspace.workspaceId ?? workspace.id,
@@ -132,6 +135,11 @@ async function listWorkspaces(paseo?: ConfigSdk | null): Promise<ConfigGet["work
  * never discards the workspaces already collected. The synthesized choice reuses
  * the project id as its selection key and the project root as its cwd — the client
  * only reads cwd to enable the project, so no real workspace is required.
+ *
+ * v0.13.1: dedupe by normalized cwd as well. A projectless active workspace
+ * (projectId: null, Paseo 0.21.4) does not mark its project as active, so the same
+ * directory could otherwise appear twice — once via the workspace, once via the
+ * registered empty project.
  */
 async function appendEmptyProjects(
   paseo: ConfigSdk | null | undefined,
@@ -142,6 +150,7 @@ async function appendEmptyProjects(
   const projects = paseo?.projects;
   if (!projects?.list) return;
   try {
+    const seenCwds = new Set(result.map((entry) => normalizeProjectPath(entry.cwd)));
     const response = await projects.list();
     for (const item of response?.projects ?? []) {
       const project = record(item);
@@ -149,6 +158,8 @@ async function appendEmptyProjects(
       const projectId = str(project.projectId);
       const cwd = str(project.projectRootPath);
       if (!projectId || !cwd || activeProjectIds.has(projectId) || seen.has(projectId)) continue;
+      const normalizedCwd = normalizeProjectPath(cwd);
+      if (seenCwds.has(normalizedCwd)) continue;
       const parsed = workspaceSchema.safeParse({
         workspaceId: projectId,
         title: str(project.projectCustomName) ?? str(project.projectDisplayName) ?? projectId,
@@ -156,6 +167,7 @@ async function appendEmptyProjects(
       });
       if (!parsed.success) continue;
       seen.add(parsed.data.workspaceId);
+      seenCwds.add(normalizedCwd);
       result.push(parsed.data);
     }
   } catch {

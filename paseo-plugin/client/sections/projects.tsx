@@ -147,7 +147,7 @@ export function Projects({ host, theme, cliReady, defaultScope, workspaces, sync
           options={[{ value: "", label: "手动填写路径" }, ...workspaces.map((item) => ({ value: item.workspaceId, label: item.title }))]}
           onValueChange={setWorkspace} disabled={disabled} theme={theme} />
         {work ? <SettingsRow label="项目路径" hint={work.cwd} />
-          : <InputRow label="项目路径" hint="本机上的项目目录" initialValue="" onChangeText={setDir} disabled={disabled} theme={theme} stacked />}
+          : <InputRow label="项目路径" hint="本机上的项目目录" initialValue={dir} onChangeText={setDir} disabled={disabled} theme={theme} stacked />}
         <InputRow label="名称" hint="可选，默认用目录名" initialValue="" onChangeText={setName} disabled={disabled} theme={theme} stacked />
         <SelectRow<PublishMode> label="新规则生效方式" value={publishMode} options={modes} onValueChange={setMode} disabled={disabled} theme={theme} />
         <MoreOptions summary={"同步技能" + (syncSkills ? "开" : "关") + " · 写入 Claude 项目规则" + (syncClaudeProjectRules ? "开" : "关")}

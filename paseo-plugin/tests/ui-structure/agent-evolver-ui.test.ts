@@ -713,3 +713,53 @@ test("P11 agy accounts compact with marks: structure clean", async () => {
   assertCleanStructure(r.toJSON());
   await unmountStructure(r);
 });
+
+// ---- v0.13.1: uncontrolled InputRow remount must keep the draft visual value ----
+
+test("add-project dialog keeps the typed path draft when switching back to manual entry", async () => {
+  setup();
+  const r = await renderFullScreen();
+  await switchTab(r, 1);
+  await act(async () => { r.root.findAllByProps({ accessibilityLabel: "添加项目" })[0].props.onPress(); });
+  const pathInput = () => r.root.findAll((n: any) => n.type === "TextInput" && n.props?.accessibilityLabel === "项目路径")[0];
+  const radioByText = (label: string) => {
+    const node = r.root.findAll((n: any) =>
+      n.type === "Text" && n.props?.children === label && n.parent?.props?.accessibilityRole === "radio")[0];
+    assert.ok(node, `expected a radio choice labelled ${label}`);
+    assert.ok(node.parent, `the radio choice ${label} must have a pressable parent`);
+    return node.parent;
+  };
+  assert.ok(pathInput(), "the manual path input renders");
+  await act(async () => { pathInput().props.onChangeText("/draft/project"); });
+  // Selecting a workspace replaces the manual input with a read-only row.
+  await act(async () => { r.root.findAllByProps({ accessibilityLabel: "工作区: 手动填写路径" })[0].props.onPress(); });
+  await act(async () => { radioByText("Workspace").props.onPress(); });
+  assert.equal(pathInput(), undefined, "selecting a workspace unmounts the manual input");
+  // Switching back to manual remounts the input: it must show the preserved draft, not "".
+  await act(async () => { r.root.findAllByProps({ accessibilityLabel: "工作区: Workspace" })[0].props.onPress(); });
+  await act(async () => { radioByText("手动填写路径").props.onPress(); });
+  assert.ok(pathInput(), "the manual input remounts");
+  assert.equal(pathInput().props.defaultValue, "/draft/project",
+    "the remounted input must show the typed draft, not an empty value");
+  assertCleanStructure(r.toJSON());
+  await unmountStructure(r);
+});
+
+test("collapsing and re-expanding custom paths keeps the unsaved path drafts", async () => {
+  setup();
+  const r = await renderFullScreen();
+  await switchTab(r, 3);
+  const input = (label: string) => r.root.findAll((n: any) => n.type === "TextInput" && n.props?.accessibilityLabel === label)[0];
+  await act(async () => { r.root.findAllByProps({ accessibilityLabel: "自定义路径: 展开" })[0].props.onPress(); });
+  assert.ok(input("核心命令路径"), "expanding reveals the path inputs");
+  await act(async () => { input("核心命令路径").props.onChangeText("/custom/cli.js"); });
+  await act(async () => { input("数据目录").props.onChangeText("/custom/home"); });
+  await act(async () => { r.root.findAllByProps({ accessibilityLabel: "自定义路径: 收起" })[0].props.onPress(); });
+  assert.equal(input("核心命令路径"), undefined, "collapsing unmounts the inputs");
+  await act(async () => { r.root.findAllByProps({ accessibilityLabel: "自定义路径: 展开" })[0].props.onPress(); });
+  assert.equal(input("核心命令路径").props.defaultValue, "/custom/cli.js",
+    "the remounted input must show the unsaved draft, not the stale saved value");
+  assert.equal(input("数据目录").props.defaultValue, "/custom/home");
+  assertCleanStructure(r.toJSON());
+  await unmountStructure(r);
+});

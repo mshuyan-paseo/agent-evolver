@@ -119,8 +119,8 @@ function CoreWithPaths({ host, status, coreDisabled, values, disabled, theme, sa
       onSave={() => save({ cliPath: cliPath.trim(), evolverHome: evolverHome.trim() })} />}>
     <MoreOptions title="自定义路径" summary={custom ? "已自定义" : "自动查找"}
       open={pathsOpen} onToggle={() => setPathsOpen((old) => !old)} theme={theme} />
-    {pathsOpen && <InputRow label="核心命令路径" hint="留空自动查找" initialValue={values.cliPath} onChangeText={setCliPath} disabled={disabled} theme={theme} stacked />}
-    {pathsOpen && <InputRow label="数据目录" hint="留空使用默认目录" initialValue={values.evolverHome} onChangeText={setHome} disabled={disabled} theme={theme} stacked />}
+    {pathsOpen && <InputRow label="核心命令路径" hint="留空自动查找" initialValue={cliPath} onChangeText={setCliPath} disabled={disabled} theme={theme} stacked />}
+    {pathsOpen && <InputRow label="数据目录" hint="留空使用默认目录" initialValue={evolverHome} onChangeText={setHome} disabled={disabled} theme={theme} stacked />}
     {pathsOpen && custom && <ActionRow label="恢复自动查找" actionLabel="恢复" disabled={disabled}
       onPress={() => save({ cliPath: "", evolverHome: "" })} theme={theme} />}
   </CoreSection>;

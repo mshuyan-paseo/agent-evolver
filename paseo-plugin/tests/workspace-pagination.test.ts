@@ -211,3 +211,97 @@ test("empty projects are merged across every workspace page", async (t) => {
   const config = await getEvolverConfig(opts, sdk);
   assert.deepEqual(config.workspaces.map((w) => w.workspaceId), ["w1", "w2", "p3"]);
 });
+
+// ---------------------------------------------------------------------------
+// v0.13.1: internal/archiving exclusion, normalized-cwd dedupe, and projectless
+// (Paseo 0.21.4) workspace compatibility.
+// ---------------------------------------------------------------------------
+
+test("internal and archiving workspaces are excluded from the dropdown", async (t) => {
+  const opts = await fixture(t);
+  const sdk = {
+    workspaces: {
+      list: async () => ({
+        entries: [
+          wsEntry("w-ok", "p1"),
+          { ...wsEntry("w-internal", "p1"), internal: true },
+          { ...wsEntry("w-archiving", "p1"), archivingAt: "2026-12-14T00:00:00.000Z" },
+          { ...wsEntry("w-not-archiving", "p1"), archivingAt: null },
+        ],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      }),
+    },
+  } as unknown as PaseoApi;
+  const config = await getEvolverConfig(opts, sdk);
+  assert.deepEqual(config.workspaces.map((w) => w.workspaceId), ["w-ok", "w-not-archiving"]);
+});
+
+test("a projectless workspace with null project fields stays selectable via its directory", async (t) => {
+  const opts = await fixture(t);
+  const dir = path.join(os.tmpdir(), "ae-projectless");
+  const sdk = {
+    workspaces: {
+      list: async () => ({
+        entries: [
+          { id: "w-free", name: "free", projectId: null, project: null, projectRootPath: null, workspaceDirectory: dir },
+        ],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      }),
+    },
+  } as unknown as PaseoApi;
+  const config = await getEvolverConfig(opts, sdk);
+  assert.deepEqual(config.workspaces.map((w) => w.workspaceId), ["w-free"]);
+  assert.equal(config.workspaces[0].cwd, dir);
+});
+
+test("a registered empty project sharing a projectless workspace's directory is not duplicated", async (t) => {
+  const opts = await fixture(t);
+  const dir = path.join(os.tmpdir(), "ae-shared-dir");
+  const sdk = {
+    workspaces: {
+      list: async () => ({
+        entries: [
+          { id: "w-free", name: "free", projectId: null, project: null, projectRootPath: null, workspaceDirectory: dir },
+        ],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      }),
+    },
+    projects: {
+      list: async () => ({
+        projects: [
+          { projectId: "p-empty", projectDisplayName: "Empty", projectRootPath: dir },
+          { projectId: "p-other", projectDisplayName: "Other", projectRootPath: path.join(os.tmpdir(), "ae-other") },
+        ],
+      }),
+    },
+  } as unknown as PaseoApi;
+  const config = await getEvolverConfig(opts, sdk);
+  assert.deepEqual(config.workspaces.map((w) => w.workspaceId), ["w-free", "p-other"],
+    "the same directory must appear once, via the active workspace");
+});
+
+test("cwd dedupe normalizes trailing separators and duplicate empty projects", async (t) => {
+  const opts = await fixture(t);
+  const dir = path.join(os.tmpdir(), "ae-norm-dir");
+  const sdk = {
+    workspaces: {
+      list: async () => ({
+        entries: [wsEntry("w1", "p-active")],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      }),
+    },
+    projects: {
+      list: async () => ({
+        projects: [
+          // Same directory as w1's workspaceDirectory (path.join(tmpdir, "w1")) with a trailing sep.
+          { projectId: "p-trailing", projectDisplayName: "Trailing", projectRootPath: path.join(os.tmpdir(), "w1") + path.sep },
+          { projectId: "p-empty-a", projectDisplayName: "A", projectRootPath: dir },
+          { projectId: "p-empty-b", projectDisplayName: "B", projectRootPath: dir + path.sep },
+        ],
+      }),
+    },
+  } as unknown as PaseoApi;
+  const config = await getEvolverConfig(opts, sdk);
+  assert.deepEqual(config.workspaces.map((w) => w.workspaceId), ["w1", "p-empty-a"],
+    "normalized cwd dedupe covers active workspaces and earlier empty-project merges alike");
+});

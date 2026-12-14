@@ -297,3 +297,86 @@ test('release runs the real plugin build:check gate and aborts on violations wit
   assert.equal(git('tag', '--list'), 'v0.10.6');
   assert.equal(git('status', '--porcelain'), '');
 });
+
+// v0.13.1: the full dual-directory gate set runs after the idempotent tag check.
+test('blocks release when the root npm test fails and leaves worktree, HEAD and tags untouched', (t) => {
+  const { cwd, git, read, run } = fixture(t);
+  const rootPkgPath = join(cwd, 'package.json');
+  const pkg = JSON.parse(readFileSync(rootPkgPath, 'utf8'));
+  pkg.scripts = { test: 'node -e "process.exit(1)"' };
+  writeFileSync(rootPkgPath, JSON.stringify(pkg, null, 2) + '\n');
+  git('add', '.');
+  git('commit', '-qm', 'Root test failure stub');
+  const head = git('rev-parse', 'HEAD');
+  const result = run('patch');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Root test failed/);
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.equal(git('tag', '--list'), '');
+  assert.equal(git('status', '--porcelain'), '');
+  assert.equal(read('package.json').version, '0.10.5');
+});
+
+test('blocks release when the plugin typecheck fails', (t) => {
+  const { cwd, git, run } = fixture(t);
+  const pluginPkgPath = join(cwd, 'paseo-plugin/package.json');
+  const pkg = JSON.parse(readFileSync(pluginPkgPath, 'utf8'));
+  pkg.scripts = { typecheck: 'node -e "process.exit(1)"', 'build:check': 'node -e "process.exit(0)"' };
+  writeFileSync(pluginPkgPath, JSON.stringify(pkg, null, 2) + '\n');
+  git('add', '.');
+  git('commit', '-qm', 'Plugin typecheck failure stub');
+  const head = git('rev-parse', 'HEAD');
+  const result = run('patch');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Plugin typecheck failed/);
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.equal(git('tag', '--list'), '');
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('blocks release when the plugin npm test fails', (t) => {
+  const { cwd, git, run } = fixture(t);
+  const pluginPkgPath = join(cwd, 'paseo-plugin/package.json');
+  const pkg = JSON.parse(readFileSync(pluginPkgPath, 'utf8'));
+  pkg.scripts = { 'build:check': 'node -e "process.exit(0)"', test: 'node -e "process.exit(1)"' };
+  writeFileSync(pluginPkgPath, JSON.stringify(pkg, null, 2) + '\n');
+  git('add', '.');
+  git('commit', '-qm', 'Plugin test failure stub');
+  const head = git('rev-parse', 'HEAD');
+  const result = run('patch');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Plugin test failed/);
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.equal(git('tag', '--list'), '');
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('an idempotent re-release returns before the dual-directory gates (no gate re-run)', (t) => {
+  // Each gate script appends one byte to .git/gate-runs (inside .git, so the worktree stays
+  // clean). Plugin scripts run with cwd=paseo-plugin, hence the ../ prefix.
+  const rootMarker = "require('fs').appendFileSync(require('path').join('.git','gate-runs'),'1')";
+  const pluginMarker = "require('fs').appendFileSync(require('path').join('..','.git','gate-runs'),'1')";
+  const { cwd, git, run } = fixture(t);
+  const rootPkgPath = join(cwd, 'package.json');
+  const rootPkg = JSON.parse(readFileSync(rootPkgPath, 'utf8'));
+  rootPkg.scripts = { test: `node -e "${rootMarker}"` };
+  writeFileSync(rootPkgPath, JSON.stringify(rootPkg, null, 2) + '\n');
+  const pluginPkgPath = join(cwd, 'paseo-plugin/package.json');
+  const pluginPkg = JSON.parse(readFileSync(pluginPkgPath, 'utf8'));
+  pluginPkg.scripts = {
+    typecheck: `node -e "${pluginMarker}"`,
+    'build:check': `node -e "${pluginMarker}"`,
+    test: `node -e "${pluginMarker}"`,
+  };
+  writeFileSync(pluginPkgPath, JSON.stringify(pluginPkg, null, 2) + '\n');
+  git('add', '.');
+  git('commit', '-qm', 'Gate marker stubs');
+  const first = run('patch');
+  assert.equal(first.status, 0, first.stderr);
+  const markerPath = join(cwd, '.git', 'gate-runs');
+  assert.equal(readFileSync(markerPath, 'utf8'), '1111', 'all four gates ran exactly once');
+  const again = run('0.10.6');
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /already released/);
+  assert.equal(readFileSync(markerPath, 'utf8'), '1111', 'the idempotent path skips the gates');
+});

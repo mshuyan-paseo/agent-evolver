@@ -204,34 +204,44 @@ function requireCleanDev() {
   }
 }
 
-// COMMON-R6 §4.1: the plugin build:check gate (canonical import boundary + UI
-// contract) is a release blocker. The worktree is clean and equal to `base`
-// here, so checking the working tree is checking the released tree. Repos
-// whose plugin package.json declares no build:check script skip the gate.
-function requirePluginBuildCheck(base) {
-  const pluginPkg = readJson(base, PLUGIN_PACKAGE);
-  if (!pluginPkg.scripts || !pluginPkg.scripts['build:check']) return;
-  const pluginDir = join(cwd, 'paseo-plugin');
+// COMMON-R6 §4.1 (upgraded for v0.13.1): after the idempotent tag check, run the FULL
+// dual-directory gate set — the root npm test (build + typecheck + unit + serial) plus the
+// plugin's typecheck / build:check (canonical import boundary + UI contract) / npm test
+// (which includes test:ui-structure). The worktree is clean and equal to `base` here, so
+// checking the working tree is checking the released tree. Scripts a package.json does not
+// define are skipped (minimal fixtures, e.g. the release selftest); an already-released tag
+// returns before any gate runs.
+function runNpmScriptIn(dir, scriptName, label) {
   const npmExecPath = process.env.npm_execpath;
   let result;
   if (npmExecPath && /\.(?:c|m)?js$/i.test(npmExecPath)) {
-    result = spawnSync(process.execPath, [npmExecPath, 'run', 'build:check'], {
-      cwd: pluginDir, encoding: 'utf8', windowsHide: true,
+    result = spawnSync(process.execPath, [npmExecPath, 'run', scriptName], {
+      cwd: dir, encoding: 'utf8', windowsHide: true,
     });
   } else if (process.platform === 'win32') {
-    result = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm.cmd', 'run', 'build:check'], {
-      cwd: pluginDir, encoding: 'utf8', windowsHide: true,
+    result = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm.cmd', 'run', scriptName], {
+      cwd: dir, encoding: 'utf8', windowsHide: true,
     });
   } else {
-    result = spawnSync('npm', ['run', 'build:check'], {
-      cwd: pluginDir, encoding: 'utf8', windowsHide: true,
+    result = spawnSync('npm', ['run', scriptName], {
+      cwd: dir, encoding: 'utf8', windowsHide: true,
     });
   }
-  if (result.error) throw new Error('Plugin build:check could not run: ' + result.error.message);
+  if (result.error) throw new Error(label + ' could not run: ' + result.error.message);
   if (result.status !== 0) {
-    throw new Error('Plugin build:check failed (release aborted):\n' +
+    throw new Error(label + ' failed (release aborted):\n' +
       ((result.stderr || result.stdout || '').trim() || 'exit ' + result.status));
   }
+}
+
+function runReleaseChecks(base) {
+  const rootPkg = readJson(base, PACKAGE);
+  const pluginPkg = readJson(base, PLUGIN_PACKAGE);
+  const pluginDir = join(cwd, 'paseo-plugin');
+  if (rootPkg.scripts && rootPkg.scripts.test) runNpmScriptIn(cwd, 'test', 'Root test');
+  if (pluginPkg.scripts && pluginPkg.scripts.typecheck) runNpmScriptIn(pluginDir, 'typecheck', 'Plugin typecheck');
+  if (pluginPkg.scripts && pluginPkg.scripts['build:check']) runNpmScriptIn(pluginDir, 'build:check', 'Plugin build:check');
+  if (pluginPkg.scripts && pluginPkg.scripts.test) runNpmScriptIn(pluginDir, 'test', 'Plugin test');
 }
 
 function publishLocalRefs(base, commit, tagRef, tagObject) {
@@ -263,7 +273,6 @@ function release(input) {
   cwd = git(['rev-parse', '--show-toplevel']);
   requireCleanDev();
   const base = git(['rev-parse', 'HEAD']);
-  requirePluginBuildCheck(base);
   const { version, current, edits } = prepareMetadata(base, input);
   const tag = 'v' + version;
   const tagRef = 'refs/tags/' + tag;
@@ -280,6 +289,7 @@ function release(input) {
   }
   if (version === current) throw new Error('This version is already in package.json without a matching release tag');
 
+  runReleaseChecks(base);
   const tree = createTree(base, edits);
   const message = 'Release ' + tag;
   const commit = git(['commit-tree', tree, '-p', base, '-m', message]);
