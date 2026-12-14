@@ -99,7 +99,7 @@ function ControlPlane({ theme, host, layout }: PluginSurfaceProps) {
     {tab === "generation" && <GenerationTab {...stage} roles={roles} providerCatalog={config.data?.providerCatalog}
       workspaces={config.data?.workspaces ?? []} pluginSettings={pluginSettings} openReport={openReport} />}
     {tab === "subscription" && <SubscriptionTab {...stage} roles={roles} />}
-    {tab === "maintenance" && <MaintenanceTab {...stage} pluginSettings={pluginSettings} roleBusy={roles.blocked} />}
+    {tab === "maintenance" && <MaintenanceTab {...stage} pluginSettings={pluginSettings} roleBusy={roles.blocked} providerCatalog={config.data?.providerCatalog} />}
     <SyncRoleDialogs roles={roles} theme={theme} />
     {report && supportsReports(status.data?.coreVersion) &&
       <ReportModal key={report.id} host={host.id} id={report.id} sourceHost={report.host}

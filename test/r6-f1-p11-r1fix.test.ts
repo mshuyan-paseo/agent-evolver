@@ -32,7 +32,6 @@ import {
 import { runWithAccountSelection, getFailedAccountTrace, mergeAccountTraces } from "../dist/evolve/account-run.js";
 import { runWithOptionalFallback } from "../dist/evolve/runners.js";
 import { createIsolatedHome } from "../dist/evolve/account-isolation.js";
-import { withFileLockSync } from "../dist/utils/lock.js";
 import { runEvolve } from "../dist/evolve/evolver.js";
 import { describeEvolutionFailure, renderEvolutionReport, type ReportRun } from "../dist/evolve/report-content.js";
 import { appendJsonl } from "../dist/utils/fs.js";
@@ -182,14 +181,15 @@ async function waitFor(cond: () => boolean, timeoutMs = 5000): Promise<void> {
 }
 
 // ===========================================================================
-// B1: real multi-process barrier race + plugin/core cross-protocol lock.
+// B1: real multi-process barrier race + the single shared core marks lock.
 // ===========================================================================
 
 /**
  * Worker run in a REAL child process. Operations:
  *  acquire / release / mark — barrier-synchronized marks RMW against the core dist;
- *  hold-core / hold-plugin  — hold the dedicated marks lock via the core or the
- *                             plugin protocol for holdMs, proving cross-blocking.
+ *  hold-core               — hold the dedicated marks lock via the core protocol for
+ *                            holdMs, proving the CLI clear (which the plugin delegates
+ *                            to) blocks on the same lock.
  */
 const WORKER_SRC = `
 import fs from "node:fs";
@@ -207,20 +207,14 @@ const waitFile = (file, timeoutMs) => {
     Atomics.wait(sleeper, 0, 0, 5);
   }
 };
-if (operation === "hold-core" || operation === "hold-plugin") {
+if (operation === "hold-core") {
   const lockPath = path.join(paths.privateDir, "agy-account-marks.lock");
   const holdMs = Number(holdMsArg || 400);
-  const run = () => {
+  const { withFileLockSync } = await import(pathToFileURL(path.join(distRoot, "utils", "lock.js")).href);
+  withFileLockSync(lockPath, () => {
     fs.writeFileSync(path.join(barrierDir, "held-" + workerId), String(process.pid));
     Atomics.wait(sleeper, 0, 0, holdMs);
-  };
-  if (operation === "hold-core") {
-    const { withFileLockSync } = await import(pathToFileURL(path.join(distRoot, "utils", "lock.js")).href);
-    withFileLockSync(lockPath, run, { timeoutMs: 10000 });
-  } else {
-    const plugin = await import(pathToFileURL(pluginMarksFile).href);
-    plugin.withAccountMarksLockSync(lockPath, run, { timeoutMs: 10000 });
-  }
+  }, { timeoutMs: 10000 });
   fs.writeFileSync(path.join(barrierDir, "released-" + workerId), "1");
   process.exit(0);
 }
@@ -264,6 +258,31 @@ function spawnWorker(t: TestContext, base: string, paths: ReturnType<typeof reso
   return { child, exit, stderr: () => err };
 }
 
+const CLI_ENTRY = path.resolve(import.meta.dirname, "../dist/cli.js");
+
+/**
+ * Run the authoritative `account-marks` CLI subcommand in a real child process —
+ * the same path the plugin wrapper now delegates to (the in-process plugin lock /
+ * probe twin was removed). PASEO_HOME is isolated so the probe never touches the
+ * host ~/.paseo; with no discovery file it degrades to global-login.
+ */
+function runCliMarks(paths: ReturnType<typeof resolvePaths>, ...args: string[]): Promise<{ ok: boolean; marks: any[]; provider: any; error: string | null; status: number | null }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI_ENTRY, "account-marks", ...args, "--json", "--evolver-home", paths.evolverHome], {
+      env: { ...process.env, PASEO_HOME: path.join(paths.homeDir, ".paseo") },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout!.on("data", (d) => { out += String(d); });
+    child.on("error", () => resolve({ ok: false, marks: [], provider: null, error: "spawn failed", status: null }));
+    child.on("close", (code) => {
+      let parsed: any;
+      try { parsed = JSON.parse(out); } catch { parsed = { ok: false, marks: [], provider: null, error: "unparseable" }; }
+      resolve({ ...parsed, status: code });
+    });
+  });
+}
+
 const fullMark = (accountId: string, email: string) => ({
   accountId, email, reason: "eligibility" as const, detail: "Eligibility check failed",
   markedAt: new Date().toISOString(), runId: "r1fix",
@@ -295,16 +314,17 @@ test("R1 B1: two REAL processes race acquireLease on the same account through a 
   assert.equal(readAccountMarks(paths).leases.filter((l) => l.accountId === accountId).length, 0, "winner released after the barrier");
 });
 
-test("R1 B1: plugin clear-all racing core acquireLease never loses the concurrent lease (5 rounds)", async (t) => {
+test("R1 B1: CLI clear-all racing core acquireLease never loses the concurrent lease (5 rounds)", async (t) => {
   const { base, paths } = tmpPaths(t);
-  const plugin = await import(pathToFileURL(PLUGIN_MARKS_FILE).href);
   for (let round = 0; round < 5; round++) {
     const markId = uuid(), leaseId = uuid();
     fs.writeFileSync(accountMarksPath(paths), JSON.stringify({ marks: [fullMark(markId, "clearme@b.com")], leases: [] }));
     const barrierDir = path.join(base, `barrier-clear-${round}`);
     const worker = spawnWorker(t, base, paths, leaseId, barrierDir, "w", "acquire");
     await waitForFile(path.join(barrierDir, "ready-w"));
-    const clearing = plugin.manageAccountMarks({ action: "clear-all" }, { evolverHome: paths.evolverHome, probe: async () => ({ available: true }) });
+    // The plugin now delegates to this CLI subcommand, which clears under the SAME
+    // core lock the worker uses — so a concurrent acquireLease is never lost.
+    const clearing = runCliMarks(paths, "clear-all");
     fs.writeFileSync(path.join(barrierDir, "go"), "1");
     const cleared = await clearing;
     await waitForFile(path.join(barrierDir, "result-w"));
@@ -320,9 +340,8 @@ test("R1 B1: plugin clear-all racing core acquireLease never loses the concurren
   }
 });
 
-test("R1 B1: plugin clear racing core releaseLease never revives the cleared mark (5 rounds)", async (t) => {
+test("R1 B1: CLI clear racing core releaseLease never revives the cleared mark (5 rounds)", async (t) => {
   const { base, paths } = tmpPaths(t);
-  const plugin = await import(pathToFileURL(PLUGIN_MARKS_FILE).href);
   for (let round = 0; round < 5; round++) {
     const markId = uuid(), leaseId = uuid();
     const barrierDir = path.join(base, `barrier-revive-${round}`);
@@ -333,7 +352,7 @@ test("R1 B1: plugin clear racing core releaseLease never revives the cleared mar
       marks: [fullMark(markId, "revive@b.com")],
       leases: [{ accountId: leaseId, pid: childPid, startedAt: new Date().toISOString() }],
     }));
-    const clearing = plugin.manageAccountMarks({ action: "clear", accountId: markId }, { evolverHome: paths.evolverHome, probe: async () => ({ available: true }) });
+    const clearing = runCliMarks(paths, "clear", "--account-id", markId);
     fs.writeFileSync(path.join(barrierDir, "go"), "1");
     const cleared = await clearing;
     await waitForFile(path.join(barrierDir, "result-w"));
@@ -346,31 +365,25 @@ test("R1 B1: plugin clear racing core releaseLease never revives the cleared mar
   }
 });
 
-test("R1 B1: core and plugin lock protocols block each other and wait in order on the SAME lock file", async (t) => {
+test("R1 B1: the CLI clear shares the core marks lock — a held core lock blocks it until release", async (t) => {
   const { base, paths } = tmpPaths(t);
-  const plugin = await import(pathToFileURL(PLUGIN_MARKS_FILE).href);
   const lockPath = accountMarksLockPath(paths);
-  assert.equal(plugin.accountMarksLockFile(paths.evolverHome), lockPath, "both sides must use the identical lock path");
-
-  // Core holds -> plugin waits and times out; after release the plugin acquires.
-  const dirA = path.join(base, "barrier-hold-core");
-  const holderA = spawnWorker(t, base, paths, uuid(), dirA, "h", "hold-core", 400);
-  await waitForFile(path.join(dirA, "held-h"));
-  assert.throws(() => plugin.withAccountMarksLockSync(lockPath, () => "never", { timeoutMs: 150 }), /Timed out after 150ms/);
-  await waitForFile(path.join(dirA, "released-h"));
-  assert.equal(await holderA.exit, 0, holderA.stderr());
-  assert.equal(plugin.withAccountMarksLockSync(lockPath, () => "plugin-acquired", { timeoutMs: 5000 }), "plugin-acquired");
-  assert.equal(fs.existsSync(lockPath), false, "plugin release must remove the lock file");
-
-  // Plugin holds -> core waits and times out; after release the core acquires.
-  const dirB = path.join(base, "barrier-hold-plugin");
-  const holderB = spawnWorker(t, base, paths, uuid(), dirB, "h", "hold-plugin", 400);
-  await waitForFile(path.join(dirB, "held-h"));
-  assert.throws(() => withFileLockSync(lockPath, () => "never", { timeoutMs: 150 }), /Timed out after 150ms/);
-  await waitForFile(path.join(dirB, "released-h"));
-  assert.equal(await holderB.exit, 0, holderB.stderr());
-  assert.equal(withFileLockSync(lockPath, () => "core-acquired", { timeoutMs: 5000 }), "core-acquired");
-  assert.equal(fs.existsSync(lockPath), false, "core release must remove the lock file");
+  fs.writeFileSync(accountMarksPath(paths), JSON.stringify({ marks: [fullMark(uuid(), "lock@b.com")], leases: [] }));
+  // There is now a SINGLE lock protocol (the core's). The plugin delegates to the CLI,
+  // which locks the identical file: a held core lock must block the CLI clear.
+  const dir = path.join(base, "barrier-hold-core");
+  const holder = spawnWorker(t, base, paths, uuid(), dir, "h", "hold-core", 2000);
+  await waitForFile(path.join(dir, "held-h"));
+  const clearing = runCliMarks(paths, "clear-all");
+  await delay(800); // the CLI has started and must be blocked on the held lock
+  assert.equal(readAccountMarks(paths).marks.length, 1, "the CLI clear must block while the core holds the lock");
+  await waitForFile(path.join(dir, "released-h"));
+  const cleared = await clearing;
+  assert.equal(cleared.ok, true);
+  assert.deepEqual(cleared.marks, []);
+  assert.equal(await holder.exit, 0, holder.stderr());
+  assert.equal(fs.existsSync(lockPath), false, "the lock is released after the CLI clear");
+  assert.deepEqual(readAccountMarks(paths).marks, []);
 });
 
 // ===========================================================================
@@ -393,21 +406,21 @@ test("R1 O6: every core marks RMW refuses a corrupt file and preserves its bytes
   assert.equal(fs.readFileSync(file, "utf8"), corrupt, "core must never overwrite the corrupt file");
 });
 
-test("R1 O6: plugin list/clear/clear-all fail closed on a corrupt file with fixed wording, bytes preserved", async (t) => {
+test("R1 O6: CLI list/clear/clear-all fail closed on a corrupt file with fixed wording, bytes preserved", async (t) => {
   const { paths } = tmpPaths(t);
-  const plugin = await import(pathToFileURL(PLUGIN_MARKS_FILE).href);
   const file = accountMarksPath(paths);
   const corrupt = "{corrupt permanent marks — do not overwrite";
   fs.writeFileSync(file, corrupt);
-  for (const input of [{ action: "list" }, { action: "clear", accountId: uuid() }, { action: "clear-all" }] as const) {
-    const result = await plugin.manageAccountMarks(input, { evolverHome: paths.evolverHome, probe: async () => ({ available: true }) });
-    assert.equal(result.ok, false, input.action + " must fail closed");
+  const id = uuid();
+  for (const args of [["list"], ["clear", "--account-id", id], ["clear-all"]]) {
+    const result = await runCliMarks(paths, ...args);
+    assert.equal(result.ok, false, args[0] + " must fail closed");
     assert.deepEqual(result.marks, []);
     assert.equal(result.provider, null);
-    const expected = input.action === "list" ? "无法读取账号标记，请检查数据目录是否可访问。" : "无法更新账号标记，请检查数据目录是否可写。";
+    const expected = args[0] === "list" ? "无法读取账号标记，请检查数据目录是否可访问。" : "无法更新账号标记，请检查数据目录是否可写。";
     assert.equal(result.error, expected);
     assert.ok(!result.error.includes(paths.privateDir), "error must not echo private paths");
-    assert.equal(fs.readFileSync(file, "utf8"), corrupt, "plugin must never overwrite the corrupt file");
+    assert.equal(fs.readFileSync(file, "utf8"), corrupt, "the CLI must never overwrite the corrupt file");
   }
 });
 

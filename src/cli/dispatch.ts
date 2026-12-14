@@ -5,6 +5,7 @@ import * as evolution from "./handlers/evolve.js";
 import * as tools from "./handlers/tools.js";
 import { recovery } from "./handlers/recovery.js";
 import { credentials } from "./handlers/credentials.js";
+import { accountMarks } from "./handlers/account-marks.js";
 import { recordEvolutionPreflightFailure, report } from "./handlers/report.js";
 import { resolveRunTrigger } from "../utils/run-log.js";
 import type { ScheduledEntryStage } from "../types.js";
@@ -16,6 +17,7 @@ const handlers: Record<string, (context: CliContext) => void | Promise<void>> = 
   sync: setup.sync,
   recovery,
   credentials,
+  "account-marks": accountMarks,
   scheduler: setup.scheduler,
   uninstall: setup.uninstall,
   collect: evolution.collect,

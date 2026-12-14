@@ -8,8 +8,10 @@
  * R1 B1: every read-modify-write is serialized by a DEDICATED cross-process lock
  * (<privateDir>/agy-account-marks.lock). It must never reuse paths.lockFile:
  * sync/reconcile holds paths.lockFile while calling runWithAccountSelection, so
- * reusing it would deadlock in-process. The plugin settings page implements the
- * identical lock protocol on the identical file (paseo-plugin/server/account-marks.ts).
+ * reusing it would deadlock in-process. The plugin settings page no longer twins
+ * this protocol: it delegates to the `agent-evolver account-marks` CLI subcommand
+ * (src/cli/handlers/account-marks.ts), which reuses these locked helpers, so there
+ * is a single authoritative lock implementation.
  * R1 O6: a present-but-corrupt/unreadable marks file fails CLOSED (throw) — never
  * silently treated as empty, which would let the next write wipe permanent marks.
  */
@@ -64,9 +66,9 @@ export function readAccountMarks(paths: EvolverPaths): AccountMarksFile {
 }
 
 /**
- * R1 O7: behavioral twin of the plugin isMark (paseo-plugin/server/account-marks.ts)
- * and of the RPC accountMarkSchema — all six fields are required strings with
- * reason === "eligibility". Both sides must accept/reject exactly the same entries.
+ * R1 O7: behavioral twin of the RPC accountMarkSchema (paseo-plugin/shared/contracts.ts)
+ * — all six fields are required strings with reason === "eligibility". The CLI
+ * subcommand and the RPC must accept/reject exactly the same entries.
  */
 function isMark(value: unknown): value is AccountMark {
   return isRecord(value) && typeof value.accountId === "string" && typeof value.email === "string" &&
@@ -105,6 +107,21 @@ export function clearMark(paths: EvolverPaths, accountId: string): AccountMarksF
   return withFileLockSync(accountMarksLockPath(paths), () => {
     const file = readAccountMarks(paths);
     file.marks = file.marks.filter((m) => m.accountId !== accountId);
+    writeAccountMarks(paths, file);
+    return file;
+  });
+}
+
+/**
+ * Clear every mark whose email matches (trimmed, case-insensitive). Used by the
+ * `account-marks clear --email` CLI path; the whole read-modify-write runs under
+ * the same dedicated lock so a concurrent lease/mark write is never lost.
+ */
+export function clearMarkByEmail(paths: EvolverPaths, email: string): AccountMarksFile {
+  const target = email.trim().toLowerCase();
+  return withFileLockSync(accountMarksLockPath(paths), () => {
+    const file = readAccountMarks(paths);
+    file.marks = file.marks.filter((m) => m.email.trim().toLowerCase() !== target);
     writeAccountMarks(paths, file);
     return file;
   });

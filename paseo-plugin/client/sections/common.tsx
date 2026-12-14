@@ -177,6 +177,9 @@ export function FieldRow({ label, hint, error, stacked, theme, children }: Field
 
 type RowLabel = Pick<FieldRowProps, "label" | "hint" | "error" | "theme">;
 
+// 0.21.3 收敛说明：SelectRow 与原生 SettingsSelect 属性相近，但此处保留自定义实现——
+// 它在行内联展开选项（不另开 Modal/Sheet），因此能嵌在已有 Confirm 模态内使用，且 >6 项
+// 时可滚动；原生选择器的弹层行为在这些嵌套场景下不等价，强替会损坏交互。
 export function SelectRow<Value extends string = string>({
   label, hint, error, value, options, onValueChange, disabled, theme,
 }: RowLabel & {
@@ -225,6 +228,9 @@ export function SelectRow<Value extends string = string>({
   </View>;
 }
 
+// 0.21.3 收敛说明：InputRow 保留自定义实现而非原生 SettingsInput——它支持 `stacked`
+// 整行宽布局与 `inputWidth` 自定义宽度（多处对话框在用），原生 SettingsInput 不提供这两者，
+// 无法直接等价替换；纯标准宽度的输入行才可考虑收敛。
 export function InputRow({
   label, hint, error, initialValue, onChangeText, placeholder, disabled, stacked, inputWidth, secure, theme,
 }: RowLabel & {
@@ -247,6 +253,10 @@ export function InputRow({
   </FieldRow>;
 }
 
+// 0.21.3 收敛说明：ActionRow 与原生 SettingsAction 属性一一对应（label/hint/error/
+// actionLabel/onPress/disabled），是纯标准行；但它同时被渲染进 `Divided`（要求零宿主行的
+// 自分容器）与模态体内，原生宿主行在这些位置会触发 U2/U7 卡片槽规则。原生 SettingsAction
+// 仅在作为 SettingsCard 直接子行时安全，故此处保留 FieldRow 自定义实现以兼容全部使用位置。
 export function ActionRow({ label, hint, error, actionLabel, onPress, disabled, theme }: RowLabel & {
   actionLabel: string; onPress(): void; disabled?: boolean;
 }) {

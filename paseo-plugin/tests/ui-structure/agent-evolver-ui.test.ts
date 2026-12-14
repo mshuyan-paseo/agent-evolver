@@ -678,12 +678,30 @@ test("P11/R1 O7 agy accounts ok:false result: fixed error row + unknown-state hi
   await unmountStructure(r);
 });
 
-test("P11 agy accounts degraded: explicit degradation reason renders, structure clean", async () => {
+test("P11 agy accounts degraded (antigravity configured): explicit degradation reason renders, structure clean", async () => {
   setupMarks(async () => marksDegraded);
+  // With antigravity configured, a degraded provider is a real warning and must stay explicit.
+  harness.rpcImpls["evolver.config-get"] = async () => evolverConfigGetRpc.output.parse({
+    ok: true, config: configV2, workspaces: [], providerCatalog: { "antigravity-cli": { available: true, models: [] } },
+    capabilities: { syncModel: 1, checkPush: true }, error: null,
+  });
   const r = await renderFullScreen();
   await switchTab(r, 3);
   await settleUntil(r, (t) => t.has("账号提供接口未启用（发现文件不存在），已降级为全局登录模式"));
   assertCleanStructure(r.toJSON());
+  await unmountStructure(r);
+});
+
+test("P11 agy accounts inactive (no antigravity, no provider, no marks): restrained neutral hint, no alarm", async () => {
+  setupMarks(async () => marksDegraded); // setupFull leaves providerCatalog empty → antigravity unconfigured
+  const r = await renderFullScreen();
+  await switchTab(r, 3);
+  await settleUntil(r, (t) => t.has("未启用 Antigravity 账号"));
+  assertCleanStructure(r.toJSON());
+  const text = new Set<string>(); collectText(r.toJSON(), text);
+  assert.ok(text.has("未启用 Antigravity 账号"), "restrained neutral hint must render");
+  assert.ok(!text.has("账号提供接口未启用（发现文件不存在），已降级为全局登录模式"),
+    "the degradation alarm must not render when antigravity is unconfigured and nothing is marked");
   await unmountStructure(r);
 });
 

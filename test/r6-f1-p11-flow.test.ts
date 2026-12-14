@@ -553,39 +553,20 @@ test("P11 journal stores the account trace in run-log details (no tokens)", (t) 
   assert.ok(!JSON.stringify(entries[0]).includes(TOKEN_SIGNATURE_ACCESS));
 });
 
-test("P11/R1 O7 plugin/core twin consistency: labels, discovery formula and marks BEHAVIOR matrix", async (t) => {
-  const coreSrc = fs.readFileSync(path.resolve(import.meta.dirname, "../src/evolve/account-provider.ts"), "utf8");
-  const pluginSrc = fs.readFileSync(path.resolve(import.meta.dirname, "../paseo-plugin/server/account-marks.ts"), "utf8");
-  const extractLabels = (src: string, name: string): Record<string, string> => {
-    const start = src.indexOf(name);
-    assert.ok(start >= 0, name + " must exist");
-    const end = src.indexOf("};", start);
-    assert.ok(end > start, name + " must be an object literal");
-    const entries = [...src.slice(start, end).matchAll(/"([a-z-]+)":\s*"([^"]+)"/g)].map((m) => [m[1]!, m[2]!]);
-    assert.ok(entries.length >= 7, "all seven degradation reasons must be extracted");
-    return Object.fromEntries(entries);
-  };
-  assert.deepEqual(extractLabels(pluginSrc, "ACCOUNT_DEGRADE_LABELS"), extractLabels(coreSrc, "DEGRADE_LABELS"));
-  for (const src of [coreSrc, pluginSrc]) {
-    assert.ok(src.includes('typeof env.PASEO_HOME === "string" ? env.PASEO_HOME.trim() : ""'), "PASEO_HOME trim formula must match");
-    assert.ok(src.includes('value.startsWith("~/") || value.startsWith("~\\\\")'), "tilde expansion must match");
-    assert.ok(src.includes('"plugin-data", "antigravity-accounts", "account-provider.json"'), "discovery subpath must match");
-    assert.ok(src.includes('fs.existsSync(') && src.includes('"discovery-invalid"'), "missing/invalid distinction must match");
-  }
+test("P11/R1 O7 marks behavior matrix: the single core implementation filters/fails-closed; the plugin delegates to the CLI", async (t) => {
   const coreMarks = fs.readFileSync(path.resolve(import.meta.dirname, "../src/evolve/account-marks.ts"), "utf8");
+  const pluginSrc = fs.readFileSync(path.resolve(import.meta.dirname, "../paseo-plugin/server/account-marks.ts"), "utf8");
+  // The plugin is now a THIN wrapper: it must not twin the blocking file lock nor the
+  // provider probe, and must delegate to the authoritative account-marks CLI subcommand.
+  assert.ok(!pluginSrc.includes("SharedArrayBuffer"), "the plugin must not block its main thread on a file lock");
+  assert.ok(!pluginSrc.includes("withAccountMarksLockSync"), "the plugin lock twin must be gone");
+  assert.ok(pluginSrc.includes("runCliJson") && pluginSrc.includes("account-marks"), "the plugin must delegate to the CLI");
   assert.ok(coreMarks.includes('"agy-account-marks.json"') && pluginSrc.includes('"agy-account-marks.json"'), "marks file name must match");
-  assert.ok(coreMarks.includes('"agy-account-marks.lock"') && pluginSrc.includes('"agy-account-marks.lock"'),
-    "R1 B1: both sides must lock the SAME dedicated agy-account-marks.lock file");
 
-  // R1 O7: upgrade from substring assertions to a BEHAVIORAL deepEqual matrix —
-  // the core (dist) and the plugin (self-contained server module, loaded at
-  // runtime via Node type stripping) must accept/reject exactly the same data.
   const plugin = await import(pathToFileURL(path.resolve(import.meta.dirname, "../paseo-plugin/server/account-marks.ts")).href);
   const { paths } = tmpPaths(t);
   const file = accountMarksPath(paths);
-  assert.equal(plugin.accountMarksFile(paths.evolverHome), file, "both sides must address the same marks file");
-  assert.equal(plugin.accountMarksLockFile(paths.evolverHome), path.join(paths.privateDir, "agy-account-marks.lock"),
-    "both sides must address the same lock file");
+  assert.equal(plugin.accountMarksFile(paths.evolverHome), file, "the plugin path helper addresses the core marks file");
   const full = { accountId: uuid(), email: "twin@b.com", reason: "eligibility", detail: "Eligibility check failed", markedAt: "2026-12-12T03:00:00.000Z", runId: "2026-12-12" };
   const lease = { accountId: full.accountId, pid: process.pid, startedAt: new Date().toISOString() };
   const omit = (key: string) => { const copy: Record<string, unknown> = { ...full }; delete copy[key]; return copy; };
@@ -608,23 +589,18 @@ test("P11/R1 O7 plugin/core twin consistency: labels, discovery formula and mark
     const content = s.name === "absent arrays default empty" ? "{}" : JSON.stringify({ marks: s.marks, leases: s.leases });
     fs.writeFileSync(file, content);
     const core = readAccountMarks(paths);
-    const plug = plugin.readAccountMarksFile(file);
-    assert.deepEqual(core.marks, plug.marks, s.name + ": core/plugin marks must behave identically");
-    assert.deepEqual(core.leases, plug.leases, s.name + ": core/plugin leases must behave identically");
     assert.deepEqual(core.marks, s.wantMarks, s.name + ": expected marks");
     assert.deepEqual(core.leases, s.wantLeases, s.name + ": expected leases");
   }
-  // R1 O6: corrupt / invalid-type files fail CLOSED on BOTH sides, bytes preserved.
+  // R1 O6: corrupt / invalid-type files fail CLOSED, bytes preserved.
   for (const bad of ["{bad json", "[]", "null", '"str"', '{"marks": "x", "leases": []}', '{"marks": [], "leases": {}}']) {
     fs.writeFileSync(file, bad);
     assert.throws(() => readAccountMarks(paths), /fail-closed/, "core must reject: " + bad);
-    assert.throws(() => plugin.readAccountMarksFile(file), /fail-closed/, "plugin must reject: " + bad);
     assert.equal(fs.readFileSync(file, "utf8"), bad, "corrupt content must never be overwritten");
   }
-  // Missing file means empty on both sides.
+  // Missing file means empty.
   fs.rmSync(file, { force: true });
   assert.deepEqual(readAccountMarks(paths), { marks: [], leases: [] });
-  assert.deepEqual(plugin.readAccountMarksFile(file), { marks: [], leases: [] });
 });
 
 test("P11 end-to-end credential zero-leak: report, retro and journal never contain token signatures", async (t) => {

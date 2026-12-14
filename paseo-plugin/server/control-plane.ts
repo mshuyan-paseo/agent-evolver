@@ -50,6 +50,7 @@ function optionalFlag(args: string[], flag: string, value?: string | number | bo
 
 type ConfigSdk = {
   workspaces?: Pick<PaseoApi["workspaces"], "list">;
+  projects?: Pick<PaseoApi["projects"], "list">;
   providers?: Partial<Pick<PaseoApi["providers"], "snapshot" | "waitForReady" | "listModels">>;
 };
 type Snapshot = Awaited<ReturnType<PaseoApi["providers"]["snapshot"]>>;
@@ -75,16 +76,20 @@ async function listWorkspaces(paseo?: ConfigSdk | null): Promise<ConfigGet["work
     if (!workspaces) return [];
     const result: ConfigGet["workspaces"] = [];
     const seen = new Set<string>();
+    // Projects that already have an active workspace must not be duplicated by the
+    // empty-project merge below.
+    const activeProjectIds = new Set<string>();
     // Cursors already requested: a host that serves any of them again is cycling
     // (possibly with a period > 1), not paging. Same stop contract as cross-host's
     // listAllActiveWorkspaces; an immediate-repeat check alone misses such cycles.
     const requested = new Set<string>();
     let cursor: string | undefined;
+    let ended = false;
     for (let page = 0; page < workspacePageCap; page += 1) {
       const response = await workspaces.list({
         page: { limit: workspacePageLimit, ...(cursor ? { cursor } : {}) },
       });
-      if (!response) return result;
+      if (!response) { ended = true; break; }
       for (const item of response.entries) {
         const workspace = record(item);
         if (!workspace) continue;
@@ -97,20 +102,64 @@ async function listWorkspaces(paseo?: ConfigSdk | null): Promise<ConfigGet["work
         if (!parsed.success || seen.has(parsed.data.workspaceId)) continue;
         seen.add(parsed.data.workspaceId);
         result.push(parsed.data);
+        const projectId = str(workspace.projectId);
+        if (projectId) activeProjectIds.add(projectId);
       }
       const info = response.pageInfo;
-      if (!info?.hasMore || !info.nextCursor) return result;
+      if (!info?.hasMore || !info.nextCursor) { ended = true; break; }
       if (requested.has(info.nextCursor)) {
         console.warn(`[agent-evolver] 工作区列表在第 ${page + 1} 页后返回了重复的分页游标，已停止翻页，列表可能不完整。`);
-        return result;
+        ended = true;
+        break;
       }
       requested.add(info.nextCursor);
       cursor = info.nextCursor;
     }
-    console.warn(`[agent-evolver] 工作区列表超过 ${workspacePageCap} 页仍未结束，已停止翻页，列表可能不完整。`);
+    if (!ended) {
+      console.warn(`[agent-evolver] 工作区列表超过 ${workspacePageCap} 页仍未结束，已停止翻页，列表可能不完整。`);
+    }
+    await appendEmptyProjects(paseo, result, seen, activeProjectIds);
     return result;
   } catch {
     return [];
+  }
+}
+
+/**
+ * Add registered projects that have NO active workspace to the "add project"
+ * dropdown, so an empty project can still be selected and enabled. Projects that
+ * already appear through an active workspace are skipped. A projects.list failure
+ * never discards the workspaces already collected. The synthesized choice reuses
+ * the project id as its selection key and the project root as its cwd — the client
+ * only reads cwd to enable the project, so no real workspace is required.
+ */
+async function appendEmptyProjects(
+  paseo: ConfigSdk | null | undefined,
+  result: ConfigGet["workspaces"],
+  seen: Set<string>,
+  activeProjectIds: Set<string>,
+): Promise<void> {
+  const projects = paseo?.projects;
+  if (!projects?.list) return;
+  try {
+    const response = await projects.list();
+    for (const item of response?.projects ?? []) {
+      const project = record(item);
+      if (!project) continue;
+      const projectId = str(project.projectId);
+      const cwd = str(project.projectRootPath);
+      if (!projectId || !cwd || activeProjectIds.has(projectId) || seen.has(projectId)) continue;
+      const parsed = workspaceSchema.safeParse({
+        workspaceId: projectId,
+        title: str(project.projectCustomName) ?? str(project.projectDisplayName) ?? projectId,
+        cwd,
+      });
+      if (!parsed.success) continue;
+      seen.add(parsed.data.workspaceId);
+      result.push(parsed.data);
+    }
+  } catch {
+    // The workspace list stays usable even if the project enumeration fails.
   }
 }
 

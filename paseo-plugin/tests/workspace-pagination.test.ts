@@ -140,3 +140,74 @@ test("a throwing workspace API degrades to an empty list", async (t) => {
   const sdk = { workspaces: { list: async () => { throw new Error("fixture"); } } } as unknown as PaseoApi;
   assert.deepEqual((await getEvolverConfig(opts, sdk)).workspaces, []);
 });
+
+// ---------------------------------------------------------------------------
+// Empty-project merge: registered projects with no active workspace still show
+// up in the "add project" dropdown (projects.list merged into listWorkspaces).
+// ---------------------------------------------------------------------------
+
+function wsEntry(id: string, projectId: string) {
+  return { id, name: id, projectId, workspaceDirectory: path.join(os.tmpdir(), id), projectRootPath: os.tmpdir() };
+}
+
+test("empty registered projects are appended; projects with active workspaces are not duplicated", async (t) => {
+  const opts = await fixture(t);
+  const sdk = {
+    workspaces: { list: async () => ({ entries: [wsEntry("w1", "p-active")], pageInfo: { hasMore: false, nextCursor: null, prevCursor: null } }) },
+    projects: {
+      list: async () => ({
+        projects: [
+          { projectId: "p-active", projectDisplayName: "Active", projectRootPath: path.join(os.tmpdir(), "active") },
+          { projectId: "p-empty", projectDisplayName: "Empty", projectRootPath: path.join(os.tmpdir(), "empty") },
+          { projectId: "p-renamed", projectDisplayName: "Renamed", projectCustomName: "Custom", projectRootPath: path.join(os.tmpdir(), "renamed") },
+        ],
+      }),
+    },
+  } as unknown as PaseoApi;
+  const config = await getEvolverConfig(opts, sdk);
+  assert.deepEqual(config.workspaces.map((w) => w.workspaceId), ["w1", "p-empty", "p-renamed"]);
+  const empty = config.workspaces.find((w) => w.workspaceId === "p-empty")!;
+  assert.equal(empty.title, "Empty");
+  assert.equal(empty.cwd, path.join(os.tmpdir(), "empty"));
+  const renamed = config.workspaces.find((w) => w.workspaceId === "p-renamed")!;
+  assert.equal(renamed.title, "Custom", "projectCustomName wins over projectDisplayName");
+});
+
+test("a throwing projects.list keeps the collected workspaces", async (t) => {
+  const opts = await fixture(t);
+  const sdk = {
+    workspaces: { list: async () => ({ entries: [wsEntry("w1", "p1")], pageInfo: { hasMore: false, nextCursor: null, prevCursor: null } }) },
+    projects: { list: async () => { throw new Error("projects offline"); } },
+  } as unknown as PaseoApi;
+  const config = await getEvolverConfig(opts, sdk);
+  assert.deepEqual(config.workspaces.map((w) => w.workspaceId), ["w1"]);
+});
+
+test("an older host without projects.list still lists workspaces only", async (t) => {
+  const opts = await fixture(t);
+  const sdk = { workspaces: { list: async () => ({ entries: [wsEntry("w1", "p1")], pageInfo: { hasMore: false, nextCursor: null, prevCursor: null } }) } } as unknown as PaseoApi;
+  const config = await getEvolverConfig(opts, sdk);
+  assert.deepEqual(config.workspaces.map((w) => w.workspaceId), ["w1"]);
+});
+
+test("empty projects are merged across every workspace page", async (t) => {
+  const opts = await fixture(t);
+  const pages: Record<string, Page> = {
+    null: { entries: [wsEntry("w1", "p1")], pageInfo: { hasMore: true, nextCursor: "c1", prevCursor: null } },
+    c1: { entries: [wsEntry("w2", "p2")], pageInfo: { hasMore: false, nextCursor: null, prevCursor: "c1" } },
+  };
+  const sdk = {
+    workspaces: { list: async (options?: { page?: { cursor?: string } }) => pages[options?.page?.cursor ?? "null"] },
+    projects: {
+      list: async () => ({
+        projects: [
+          { projectId: "p1", projectDisplayName: "P1", projectRootPath: path.join(os.tmpdir(), "p1") },
+          { projectId: "p2", projectDisplayName: "P2", projectRootPath: path.join(os.tmpdir(), "p2") },
+          { projectId: "p3", projectDisplayName: "P3", projectRootPath: path.join(os.tmpdir(), "p3") },
+        ],
+      }),
+    },
+  } as unknown as PaseoApi;
+  const config = await getEvolverConfig(opts, sdk);
+  assert.deepEqual(config.workspaces.map((w) => w.workspaceId), ["w1", "w2", "p3"]);
+});

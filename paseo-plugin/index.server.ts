@@ -289,7 +289,7 @@ export default function contribute(server: PluginServerContext) {
   // P11: agy account marks (list is read-only; clearing requires valid plugin settings).
   server.handle(evolverAccountMarksRpc, async (input) => {
     const values = await (input.action === "list" ? readValues() : requireValues());
-    return manageAccountMarks(input, { evolverHome: values.evolverHome });
+    return manageAccountMarks(input, { evolverHome: values.evolverHome, cliPath: values.cliPath });
   });
   server.handle(evolverReportsRpc, async (input) => {
     const result = await manageEvolverReports(input, await (input.action === "list" ? readValues() : requireValues()));

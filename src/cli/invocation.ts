@@ -22,7 +22,8 @@ export function inspectInvocation(argv: string[]): ParsedFlags & { argumentError
   const textOptions = new Set([...freeText, "backend", "command", "limit", "review", "status", "trigger",
     "scope", "mode", "project", "publish-mode", "to", "revert", "expect-head", "expect-preview", "expect-source", "branch", "confirm", "role-choice",
     "severity", "principle", "session-id", "source",
-    "since", "date", "runner", "set-runner", "set-fallback", "set-reviewer", "sources", "targets", "pack", "id"]);
+    "since", "date", "runner", "set-runner", "set-fallback", "set-reviewer", "sources", "targets", "pack", "id",
+    "email", "account-id"]);
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;

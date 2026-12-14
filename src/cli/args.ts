@@ -35,6 +35,8 @@ Commands:
   credentials https <status|store|clear>       Store reads username/token JSON from private stdin only
   credentials ssh <status|generate|select|inspect-host|trust-host> [path-or-fingerprint]
   credentials test                             Check scoped Git fetch or push access
+  account-marks <list|clear|clear-all> [--json]  Read or clear agy account eligibility marks
+             clear [--email <addr> | --account-id <id>]  Clear one mark (by email or account id)
   scheduler <status|install|refresh-existing|uninstall> [--backend auto|systemd|cron|launchd|windows-task]
   logs [--limit <n>] [--command <cmd>] [--status <status>] [--trigger <trigger>]
   report [--list | --id <id>] [--limit <n>] [--json]  View evolution reports (last 30 days)

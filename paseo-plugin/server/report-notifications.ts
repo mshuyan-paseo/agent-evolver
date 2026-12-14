@@ -52,7 +52,18 @@ export async function pollReportNotifications(deps: ReportNotificationDeps, acti
     const host = reportHostSchema.safeParse((deps.hostname ?? os.hostname()).replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 128)).data ?? "未知主机";
     const result = await deps.send({ title: "【" + host + "】新的进化报告", body, key: reportId, data: { reportId, host } });
     if (!active()) return;
+    // Paseo 0.21.0+ notification contract: handle every terminal status explicitly.
     if (result.status === "rate_limited") return "rate_limited";
+    if (result.status === "suppressed") {
+      // The user is already focused on the report's target: nothing was pushed and the
+      // key stays free. The report is effectively seen — advance the cursor below so we
+      // do not re-notify it later. Sanitized log (report id only, no body/path).
+      console.info("[agent-evolver] 报告通知：用户正聚焦相关界面，推送已抑制（reportId=" + reportId + "）");
+    } else if (result.status === "deduplicated") {
+      // The same key was already sent within the dedup window; the user already has this
+      // notification. Advance the cursor below rather than sending it again.
+      console.info("[agent-evolver] 报告通知：相同报告近期已推送，去重跳过（reportId=" + reportId + "）");
+    }
   }
   // Skip ineligible entries permanently, including entries received while notifications are off.
   deps.advance({ lastNotifiedReportId: newestReportId(unread) }, null);

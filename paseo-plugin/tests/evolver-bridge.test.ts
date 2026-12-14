@@ -17,11 +17,9 @@ import {
 import { compareSemver, isOlderSemver, pluginVersion } from "../shared/version.ts";
 import * as bridge from "../server/evolver-bridge.ts";
 import {
-  manageAccountMarks, accountMarksFile, readAccountMarksFile, probeAccountProvider,
-  providerDiscoveryPath, ACCOUNT_DEGRADE_LABELS, type AccountMark,
+  manageAccountMarks, accountMarksFile, type AccountMark,
 } from "../server/account-marks.ts";
 import { evolverAccountMarksRpc } from "../shared/contracts.ts";
-import net from "node:net";
 import crypto from "node:crypto";
 import {
   buildEvolverToolsHint,
@@ -2921,6 +2919,36 @@ test("Task B polls without historical alerts, filters and groups outcomes, and p
   assert.doesNotMatch(calls[3]!.body, /重试$|修正后|请.*重试|在 Paseo 重试/);
 });
 
+test("Task B notification suppressed/deduplicated advance the cursor with a sanitized log", async (t) => {
+  const { pollReportNotifications } = await import("../server/report-notifications.ts");
+  type Meta = import("../shared/reports.ts").ReportMetadata;
+  type State = import("../shared/reports.ts").ReportState;
+  type Deps = import("../server/report-notifications.ts").ReportNotificationDeps;
+  const report: Meta = {
+    id: "2026-12-03-121212-020-daily", createdAt: "2026-12-03T12:12:12.020Z",
+    mode: "daily", scope: "global", trigger: "paseo", outcome: "published", headline: "进化结果",
+    autoHandling: "现有规则照常生效。", needsAction: null, version: null, important: true,
+  };
+  const logs: string[] = [];
+  t.mock.method(console, "info", (...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+  for (const status of ["suppressed", "deduplicated"] as const) {
+    let state: State | null = { lastSeenReportId: null, lastNotifiedReportId: null };
+    const deps: Deps = {
+      policy: "important", hostname: "fixture-host", list: async () => [report], readState: () => state,
+      advance: (patch, initial) => { state = { ...(state ?? { lastSeenReportId: null, lastNotifiedReportId: initial }), ...patch }; },
+      send: async () => status === "suppressed" ? { status: "suppressed", reason: "focused" } : { status: "deduplicated" },
+    };
+    const before = logs.length;
+    const returned = await pollReportNotifications(deps);
+    assert.equal(returned, undefined, status + " is not a rate limit");
+    assert.equal(state!.lastNotifiedReportId, report.id, status + " must advance the cursor (report consumed)");
+    const emitted = logs.slice(before);
+    assert.equal(emitted.length, 1, status + " must emit exactly one sanitized log line");
+    assert.match(emitted[0]!, /reportId=2026-12-03-121212-020-daily/);
+    assert.ok(!emitted[0]!.includes("进化结果"), "log must not echo the notification body");
+  }
+});
+
 test("Task B reports watch directories, gate CLI calls and stop from a disposed check", async (t) => {
   const { startReportWatching } = await import("../server/report-notifications.ts");
   const { newestReportFileId } = await import("../server/reports.ts");
@@ -3439,201 +3467,95 @@ test("Task B plugin reads the exact retro for each mode and still reads the lega
 });
 
 // ===========================================================================
-// P11: agy account marks (list / clear / clear-all) + account-provider probe.
-// All state lives in temp dirs — never the real ~/.agent-evolver.
+// P11: agy account marks — the plugin is a THIN wrapper over the core
+// `agent-evolver account-marks` CLI subcommand. These tests fake the CLI to
+// verify argument marshalling, result forwarding and fail-closed error mapping.
+// The locked storage / provider probe themselves are covered against the real
+// CLI by the root test/account-marks-cli.test.ts. All state lives in temp dirs.
 // ===========================================================================
 
 const p11Mark = (accountId: string, email: string): AccountMark => ({
   accountId, email, reason: "eligibility", detail: "Eligibility check failed", markedAt: "2026-12-12T03:00:00.000Z", runId: "2026-12-12",
 });
-const p11ProbeOk = async () => ({ available: true }) as const;
 
-async function marksFixture(t: TestContext) {
-  const home = await mkdtemp(path.join(os.tmpdir(), "evolver-p11-marks-"));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  return { home, file: accountMarksFile(home), opts: { evolverHome: home, probe: p11ProbeOk } };
+/** Fake CLI that records its argv and prints a scripted JSON response. */
+async function marksCliFixture(t: TestContext, response: { body: unknown; exit?: number }) {
+  const opts = await makeCliFixture(t, [
+    'import fs from "node:fs";',
+    'import path from "node:path";',
+    'const argv = process.argv.slice(2);',
+    'const home = process.env.AGENT_EVOLVER_HOME;',
+    'fs.appendFileSync(path.join(home, "calls.jsonl"), JSON.stringify(argv) + "\\n");',
+    'process.exitCode = ' + (response.exit ?? 0) + ';',
+    'console.log(' + JSON.stringify(JSON.stringify(response.body)) + ');',
+  ].join("\n"));
+  const calls = async () => (await readFile(path.join(opts.evolverHome, "calls.jsonl"), "utf8"))
+    .trim().split("\n").map((line) => JSON.parse(line) as string[]);
+  return { opts, calls };
 }
 
-test("P11 marks: list reads the core file; clear removes one; clear-all empties; leases always preserved", async (t) => {
-  const f = await marksFixture(t);
-  const a = crypto.randomUUID(), b = crypto.randomUUID();
-  const lease = { accountId: a, pid: process.pid, startedAt: new Date().toISOString() };
-  await mkdir(path.dirname(f.file), { recursive: true });
-  await writeFile(f.file, JSON.stringify({ marks: [p11Mark(a, "a@b.com"), p11Mark(b, "b@b.com")], leases: [lease] }));
-  const listed = await manageAccountMarks({ action: "list" }, f.opts);
-  assert.equal(listed.ok, true);
-  assert.deepEqual(listed.marks.map((m) => m.email), ["a@b.com", "b@b.com"]);
-  assert.deepEqual(listed.provider, { available: true });
-  assert.equal(listed.error, null);
-  // RPC output contract parses (client and server share one schema).
-  evolverAccountMarksRpc.output.parse(listed);
-
-  const cleared = await manageAccountMarks({ action: "clear", accountId: a }, f.opts);
-  assert.equal(cleared.ok, true);
-  assert.deepEqual(cleared.marks.map((m) => m.email), ["b@b.com"]);
-  const onDisk = JSON.parse(await readFile(f.file, "utf8"));
-  assert.deepEqual(onDisk.leases, [lease], "clearing a mark must not touch leases");
-  assert.deepEqual(onDisk.marks.map((m: AccountMark) => m.email), ["b@b.com"]);
-
-  const all = await manageAccountMarks({ action: "clear-all" }, f.opts);
-  assert.equal(all.ok, true);
-  assert.deepEqual(all.marks, []);
-  const after = JSON.parse(await readFile(f.file, "utf8"));
-  assert.deepEqual(after.leases, [lease], "clear-all must not touch leases");
-  assert.deepEqual(after.marks, []);
+test("P11 marks wrapper: list marshals to the CLI and forwards the structured result", async (t) => {
+  const marks = [p11Mark(crypto.randomUUID(), "a@b.com")];
+  const body = { ok: true, marks, provider: { available: true }, error: null };
+  const f = await marksCliFixture(t, { body });
+  const result = await manageAccountMarks({ action: "list" }, f.opts);
+  assert.deepEqual(result, body);
+  evolverAccountMarksRpc.output.parse(result);
+  assert.deepEqual(await f.calls(), [["account-marks", "list", "--json"]]);
 });
 
-test("P11/R1 O6 marks: missing file lists empty; invalid entries filtered; corrupt file fails CLOSED (never overwritten)", async (t) => {
-  const f = await marksFixture(t);
-  const missing = await manageAccountMarks({ action: "list" }, f.opts);
-  assert.equal(missing.ok, true);
-  assert.deepEqual(missing.marks, []);
-  // Invalid entries (wrong reason / missing fields / wrong types) are dropped, valid ones kept.
-  await mkdir(path.dirname(f.file), { recursive: true });
-  const good = p11Mark(crypto.randomUUID(), "ok@b.com");
-  await writeFile(f.file, JSON.stringify({ marks: [good, { ...good, reason: "auth" }, { accountId: 1 }, null], leases: [{ bad: true }] }));
-  const filtered = await manageAccountMarks({ action: "list" }, f.opts);
-  assert.deepEqual(filtered.marks, [good]);
-  assert.deepEqual(readAccountMarksFile(f.file).leases, []);
-  // R1 O6 (replaces the old fail-open "corrupt recovers via clear-all" assertion):
-  // a corrupt file must fail closed on list/clear/clear-all with the fixed Chinese
-  // error (no private paths) and its bytes must stay untouched — permanent marks
-  // must never be wiped by an empty-state overwrite.
-  const corruptBytes = "{not valid JSON";
-  await writeFile(f.file, corruptBytes);
-  for (const input of [{ action: "list" }, { action: "clear", accountId: good.accountId }, { action: "clear-all" }] as const) {
-    const result = await manageAccountMarks(input, f.opts);
-    assert.equal(result.ok, false, input.action + " must fail closed on a corrupt file");
-    assert.deepEqual(result.marks, []);
-    assert.equal(result.provider, null);
-    const expected = input.action === "list" ? "无法读取账号标记，请检查数据目录是否可访问。" : "无法更新账号标记，请检查数据目录是否可写。";
-    assert.equal(result.error, expected);
-    assert.ok(!result.error!.includes(f.home), "error must not embed private paths");
-    assert.equal(await readFile(f.file, "utf8"), corruptBytes, "corrupt file must be preserved verbatim");
-  }
-  assert.throws(() => readAccountMarksFile(f.file), /fail-closed/);
+test("P11 marks wrapper: clear passes --account-id; clear-all marshals without a selector", async (t) => {
+  const id = crypto.randomUUID();
+  const body = { ok: true, marks: [], provider: { available: true }, error: null };
+  const f = await marksCliFixture(t, { body });
+  await manageAccountMarks({ action: "clear", accountId: id }, f.opts);
+  await manageAccountMarks({ action: "clear-all" }, f.opts);
+  assert.deepEqual(await f.calls(), [
+    ["account-marks", "clear", "--json", "--account-id", id],
+    ["account-marks", "clear-all", "--json"],
+  ]);
 });
 
-test("P11/R1 O6 marks: unwritable path fails safely with a fixed error; probe failure surfaces a read error", async (t) => {
-  const f = await marksFixture(t);
-  // R1 O6 (replaces the old fail-open "directory lists empty ok" assertion):
-  // a directory at the marks file path is present-but-unreadable — list AND
-  // writes must fail closed with the fixed wording, never echoing paths.
-  await mkdir(f.file, { recursive: true });
-  const list = await manageAccountMarks({ action: "list" }, f.opts);
+test("P11 marks wrapper: forwards the core fail-closed ok:false result verbatim (non-zero exit)", async (t) => {
+  const body = { ok: false, marks: [], provider: null, error: "无法读取账号标记，请检查数据目录是否可访问。" };
+  const f = await marksCliFixture(t, { body, exit: 1 });
+  const result = await manageAccountMarks({ action: "list" }, f.opts);
+  assert.deepEqual(result, body);
+  evolverAccountMarksRpc.output.parse(result);
+});
+
+test("P11 marks wrapper: a subprocess failure maps to the fixed read/write error (no raw detail)", async (t) => {
+  const f = await makeCliFixture(t, 'process.stderr.write("boom at private path"); process.exit(2);');
+  const list = await manageAccountMarks({ action: "list" }, f);
   assert.equal(list.ok, false);
   assert.deepEqual(list.marks, []);
-  assert.equal(list.error, "无法读取账号标记，请检查数据目录是否可访问。");
-  assert.ok(!list.error!.includes(f.home), "error must not embed private paths");
   assert.equal(list.provider, null);
-  const write = await manageAccountMarks({ action: "clear-all" }, f.opts);
+  assert.equal(list.error, "无法读取账号标记，请检查数据目录是否可访问。");
+  const write = await manageAccountMarks({ action: "clear-all" }, f);
   assert.equal(write.ok, false);
   assert.equal(write.error, "无法更新账号标记，请检查数据目录是否可写。");
-  assert.ok(!write.error!.includes(f.home), "error must not embed private paths");
-  assert.deepEqual(write.marks, []);
-  assert.equal(write.provider, null);
-  // A throwing probe surfaces the fixed read-error wording (no raw message).
-  const boom = await manageAccountMarks({ action: "list" }, {
-    evolverHome: f.home, probe: async () => { throw new Error("probe exploded at " + f.home); },
-  });
-  assert.equal(boom.ok, false);
-  assert.equal(boom.error, "无法读取账号标记，请检查数据目录是否可访问。");
-  assert.ok(!boom.error!.includes(f.home));
 });
 
-/** Real pipe/socket fake provider for the probe (hello per F3-p11 §3.1). */
-async function p11FakeProvider(t: TestContext, home: string, opts: { version?: number; badToken?: boolean; pid?: number } = {}) {
-  const isWin = process.platform === "win32";
-  const rand = crypto.randomBytes(4).toString("hex");
-  const address = isWin ? `\\\\.\\pipe\\p11-plugin-${process.pid}-${rand}` : path.join(home, `provider-${rand}.sock`);
-  const token = "c".repeat(64);
-  const server = net.createServer((socket) => {
-    let authed = false; let buf = "";
-    socket.setEncoding("utf8");
-    socket.on("data", (chunk: string) => {
-      buf += chunk;
-      let idx;
-      while ((idx = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, idx).trim(); buf = buf.slice(idx + 1);
-        if (!line) continue;
-        let msg: any; try { msg = JSON.parse(line); } catch { continue; }
-        if (!authed) {
-          if (msg.op === "hello" && msg.token === token && msg.contractVersion === 1) { authed = true; socket.write(JSON.stringify({ ok: true, contractVersion: 1 }) + "\n"); }
-          else if (msg.op === "hello" && msg.contractVersion !== 1) { socket.write(JSON.stringify({ error: { code: "VERSION_MISMATCH", message: "v" } }) + "\n"); socket.end(); }
-          else { socket.write(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "a" } }) + "\n"); socket.end(); }
-        }
-      }
-    });
-    socket.on("error", () => {});
-  });
-  await new Promise<void>((resolve) => server.listen(address, resolve));
-  const dir = path.join(home, ".paseo", "plugin-data", "antigravity-accounts");
-  await mkdir(dir, { recursive: true });
-  const discoveryPath = path.join(dir, "account-provider.json");
-  const write = (over: Record<string, unknown> = {}) => writeFile(discoveryPath, JSON.stringify({
-    contractVersion: opts.version ?? 1, transport: isWin ? "pipe" : "unix", address,
-    token: opts.badToken ? "d".repeat(64) : token, pid: opts.pid ?? process.pid, startedAt: new Date().toISOString(), ...over,
-  }));
-  await write();
-  t.after(() => { try { server.close(); } catch {} });
-  return { env: { ...process.env, PASEO_HOME: path.join(home, ".paseo") } as NodeJS.ProcessEnv, discoveryPath, write, address };
-}
-
-test("P11 probe: discovery formula + real hello success + every degradation reason with its label", async (t) => {
-  const home = await mkdtemp(path.join(os.tmpdir(), "evolver-p11-probe-"));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  assert.equal(providerDiscoveryPath({ PASEO_HOME: path.join(home, ".paseo") }),
-    path.join(home, ".paseo", "plugin-data", "antigravity-accounts", "account-provider.json"));
-  const f = await p11FakeProvider(t, home);
-  const ok = await probeAccountProvider({ env: f.env, timeoutMs: 3000 });
-  assert.deepEqual(ok, { available: true });
-  // unauthorized (token mismatch in discovery vs server)
-  await f.write({ token: "d".repeat(64) });
-  const unauth = await probeAccountProvider({ env: f.env, timeoutMs: 3000 });
-  assert.deepEqual(unauth, { available: false, reason: "unauthorized", label: ACCOUNT_DEGRADE_LABELS.unauthorized });
-  // version mismatch (discovery contractVersion 2)
-  await f.write({ contractVersion: 2 });
-  const version = await probeAccountProvider({ env: f.env, timeoutMs: 3000 });
-  assert.deepEqual(version, { available: false, reason: "version-mismatch", label: ACCOUNT_DEGRADE_LABELS["version-mismatch"] });
-  // pid dead
-  await f.write({ pid: 999999 });
-  const dead = await probeAccountProvider({ env: f.env, timeoutMs: 3000 });
-  assert.deepEqual(dead, { available: false, reason: "pid-dead", label: ACCOUNT_DEGRADE_LABELS["pid-dead"] });
-  // connect failed (valid discovery, nobody listening)
-  await f.write({ address: process.platform === "win32" ? `\\\\.\\pipe\\p11-absent-${process.pid}` : path.join(home, "absent.sock") });
-  const connect = await probeAccountProvider({ env: f.env, timeoutMs: 1000 });
-  assert.deepEqual(connect, { available: false, reason: "connect-failed", label: ACCOUNT_DEGRADE_LABELS["connect-failed"] });
-  // discovery invalid / missing
-  await writeFile(f.discoveryPath, "{bad json");
-  const invalid = await probeAccountProvider({ env: f.env, timeoutMs: 1000 });
-  assert.deepEqual(invalid, { available: false, reason: "discovery-invalid", label: ACCOUNT_DEGRADE_LABELS["discovery-invalid"] });
-  await rm(f.discoveryPath);
-  const missing = await probeAccountProvider({ env: f.env, timeoutMs: 1000 });
-  assert.deepEqual(missing, { available: false, reason: "discovery-missing", label: ACCOUNT_DEGRADE_LABELS["discovery-missing"] });
+test("P11 marks wrapper: an invalid CLI payload is rejected and mapped to the fixed error", async (t) => {
+  const f = await marksCliFixture(t, { body: { ok: true, marks: [{ bad: true }], provider: { available: true }, error: null } });
+  const result = await manageAccountMarks({ action: "list" }, f.opts);
+  assert.equal(result.ok, false);
+  assert.equal(result.error, "无法读取账号标记，请检查数据目录是否可访问。");
 });
 
-test("P11 probe: PASEO_HOME trim + tilde expansion; present-but-unreadable discovery is discovery-invalid", async (t) => {
-  const home = await mkdtemp(path.join(os.tmpdir(), "evolver-p11-probe-tilde-"));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  const expected = path.join(os.homedir(), "paseo-x", "plugin-data", "antigravity-accounts", "account-provider.json");
-  assert.equal(providerDiscoveryPath({ PASEO_HOME: "~/paseo-x" }), expected);
-  assert.equal(providerDiscoveryPath({ PASEO_HOME: "  ~/paseo-x  " }), expected);
-  assert.equal(providerDiscoveryPath({ PASEO_HOME: "~" }), path.join(os.homedir(), "plugin-data", "antigravity-accounts", "account-provider.json"));
-  // A directory at the discovery path: present but unreadable → discovery-invalid
-  // (same distinction as core loadAccountProvider).
-  await mkdir(path.join(home, ".paseo", "plugin-data", "antigravity-accounts", "account-provider.json"), { recursive: true });
-  const result = await probeAccountProvider({ env: { ...process.env, PASEO_HOME: path.join(home, ".paseo") }, timeoutMs: 1000 });
-  assert.deepEqual(result, { available: false, reason: "discovery-invalid", label: ACCOUNT_DEGRADE_LABELS["discovery-invalid"] });
-});
-
-test("P11 marks RPC: manageAccountMarks output satisfies the shared contract for every action", async (t) => {
-  const f = await marksFixture(t);
+test("P11 marks RPC: wrapper output satisfies the shared contract for every action", async (t) => {
   const id = crypto.randomUUID();
-  await mkdir(path.dirname(f.file), { recursive: true });
-  await writeFile(f.file, JSON.stringify({ marks: [p11Mark(id, "rpc@b.com")], leases: [] }));
+  const body = { ok: true, marks: [p11Mark(id, "rpc@b.com")], provider: { available: true }, error: null };
+  const f = await marksCliFixture(t, { body });
   for (const input of [{ action: "list" }, { action: "clear", accountId: id }, { action: "clear-all" }] as const) {
     const parsedInput = evolverAccountMarksRpc.input.parse(input);
     const result = await manageAccountMarks(parsedInput, f.opts);
     evolverAccountMarksRpc.output.parse(result);
   }
+});
+
+test("P11 marks: accountMarksFile resolves the core private marks path", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "evolver-p11-path-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  assert.equal(accountMarksFile(home), path.join(home, "private", "agy-account-marks.json"));
 });

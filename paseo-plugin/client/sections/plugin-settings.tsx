@@ -138,8 +138,8 @@ function SettingsUnavailable({ title, settings, theme }: {
   </SettingsSection>;
 }
 
-export function MaintenanceTab({ host, theme, status, config, syncModelV2, configError, configLoading, refreshConfig, pluginSettings, roleBusy }:
-  StageProps & { pluginSettings: PluginSettingsState; roleBusy: boolean }) {
+export function MaintenanceTab({ host, theme, status, config, syncModelV2, configError, configLoading, refreshConfig, pluginSettings, roleBusy, providerCatalog }:
+  StageProps & { pluginSettings: PluginSettingsState; roleBusy: boolean; providerCatalog?: ProviderCatalog }) {
   const lifecycleBusy = useCoreLifecycleBusy(host);
   const { settings, save } = pluginSettings;
   const ready = settings.status === "ready";
@@ -160,7 +160,8 @@ export function MaintenanceTab({ host, theme, status, config, syncModelV2, confi
           value={settings.values.injectTools} onValueChange={(injectTools) => save({ injectTools })} disabled={saving} />
       </SettingsCard>
     </SettingsSection> : <SettingsUnavailable title="插件设置" settings={settings} theme={theme} />}
-    <AgyAccountsSection host={host} cliReady={Boolean(status?.cliPath)} theme={theme} />
+    <AgyAccountsSection host={host} cliReady={Boolean(status?.cliPath)} theme={theme}
+      antigravityConfigured={Boolean(providerCatalog?.["antigravity-cli"]?.available)} />
     <RecentRuns host={host} cliReady={Boolean(status?.cliPath)} commands={maintenanceRunCommands} theme={theme} />
   </>;
 }

@@ -8,8 +8,14 @@ import { ActionRow, formatTime, message, queryRoot, useAction, type Theme } from
  * P11: agy 账号标记分区。列出被永久标记（仅资格失败）的账号，支持逐个清除与
  * 全部清除；同时明示账号提供接口状态——降级时展示具体原因，绝不静默。
  * 标记只影响进化选号，不改变聊天会话的全局登录。
+ *
+ * 克制原则：当本机未配置 antigravity-cli 且账号提供接口未发现、又没有任何标记
+ * 可管理时，只显示一条中性折叠提示，不再把降级原因当作告警横幅刷存在感。一旦
+ * 配置了 antigravity 或已有标记，则恢复完整的状态/标记展示。
  */
-export function AgyAccountsSection({ host, cliReady, theme }: { host: string; cliReady: boolean; theme: Theme }) {
+export function AgyAccountsSection({ host, cliReady, theme, antigravityConfigured }: {
+  host: string; cliReady: boolean; theme: Theme; antigravityConfigured?: boolean;
+}) {
   const readMarks = useRpc(evolverAccountMarksRpc);
   const marks = useQuery({
     queryKey: [...queryRoot(host), "account-marks"],
@@ -27,6 +33,16 @@ export function AgyAccountsSection({ host, cliReady, theme }: { host: string; cl
   const busy = clear.isPending || clearAll.isPending;
   const provider = data?.provider;
   const listError = marks.error ? message(marks.error) : data && !data.ok ? data.error : null;
+  const hasMarks = Boolean(data && data.ok && data.marks.length > 0);
+  // Restrained neutral state: the feature is simply inactive for this host (no
+  // antigravity, no provider, nothing to manage) — a single muted note, not an alarm.
+  if (!antigravityConfigured && provider && !provider.available && !hasMarks && !listError) {
+    return <SettingsSection title="agy 账号标记">
+      <SettingsCard>
+        <SettingsRow label="未启用 Antigravity 账号" hint="启用 Antigravity 账号提供接口后，资格失败的账号会在此标记并排除；当前使用全局登录，无需管理。" />
+      </SettingsCard>
+    </SettingsSection>;
+  }
   return <SettingsSection title="agy 账号标记">
     <SettingsCard>
       <SettingsRow label="账号提供接口"
