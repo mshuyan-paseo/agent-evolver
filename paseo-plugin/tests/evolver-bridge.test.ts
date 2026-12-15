@@ -1996,6 +1996,30 @@ test("agent.open.before injects only capability-allowed tools and matching guida
   assert.deepEqual(names(await hook({ request: { ...base, tools: [existing], capabilities: full } })), ["other_plugin_tool", ...all]);
 });
 
+// Regression for the `>=0.21.2` requirement: the host only started sending `capabilities` in 0.21.3,
+// so an older open request carries none. The hook must fall back to the fully capable defaults instead
+// of reading a member of undefined (which would fail the whole agent.open.before, a waits:true hook).
+test("agent.open.before defaults to full injection when the host sends no capabilities", async (t) => {
+  const sandbox = await makeSandbox();
+  t.after(() => rm(sandbox.root, { recursive: true, force: true }));
+  type OpenRequest = { background: boolean; purpose: string; tools: AgentToolDefinition[]; capabilities?: EvolverToolCapabilities; appendSystemPrompt?: string[] };
+  type OpenResult = { tools: AgentToolDefinition[]; appendSystemPrompt?: string[] };
+  type Hook = (input: { request: OpenRequest }) => Promise<OpenResult | undefined>;
+  let hook!: Hook;
+  const stop = contribute({
+    registerSettings: () => ({ read: async () => ({ status: "ready", values: { cliPath: sandbox.cli, evolverHome: sandbox.home, injectTools: true } }) }),
+    addHook: (_name: string, callback: Hook) => { hook = callback; return () => {}; },
+    handle: () => {},
+  } as unknown as Parameters<typeof contribute>[0]);
+  t.after(stop);
+  const all = ["evolver_record_mistake", "evolver_methodology_lookup", "evolver_sync_methodology"];
+  const request: OpenRequest = { background: false, purpose: "interactive", tools: [], appendSystemPrompt: ["existing"] };
+
+  const open = await hook({ request });
+  assert.deepEqual(open?.tools.map((tool) => tool.name), all);
+  assert.deepEqual(open?.appendSystemPrompt, ["existing", EVOLVER_TOOLS_HINT]);
+});
+
 test("runCliJson parses mock CLI JSON, propagates AGENT_EVOLVER_HOME, and rejects on failure", async () => {
   const sandbox = await makeSandbox();
   try {

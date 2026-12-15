@@ -39,13 +39,17 @@ export function buildEvolverToolsHint(allowedToolNames: readonly string[]): stri
 /** Effective capabilities of an `agent.open.before` request that bound tool injection; the host's own contract. */
 export type EvolverToolCapabilities = PluginSessionOpenCapabilities;
 
-/** The evolver tools this open may deliver: none when tools are off, otherwise minus the disabled names. */
+/**
+ * The evolver tools this open may deliver: none when tools are off, otherwise minus the disabled names.
+ * `capabilities` is optional because the host only added it in Paseo 0.21.3, while this plugin still
+ * declares `>=0.21.2`; an older host's open request omits it and must keep the fully capable default.
+ */
 export function selectEvolverTools(
   tools: AgentToolDefinition[],
-  capabilities: EvolverToolCapabilities,
+  capabilities?: EvolverToolCapabilities | null,
 ): AgentToolDefinition[] {
-  if (!capabilities.tools) return [];
-  const disabled = new Set(capabilities.disabledTools);
+  if (!(capabilities?.tools ?? true)) return [];
+  const disabled = new Set(capabilities?.disabledTools ?? []);
   return tools.filter((tool) => !disabled.has(tool.name));
 }
 
