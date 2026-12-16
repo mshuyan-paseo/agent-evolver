@@ -130,6 +130,8 @@ export function createDefaultConfig(
     paseo: {
       enabled: "auto",
       hostUrl: "http://127.0.0.1:6767",
+      // legacy v0.4 config compatibility key; unused at runtime. Kept so existing user
+      // configs and the v040-compat-logs tests keep parsing without any migration.
       pushOnlineHosts: false,
     },
     projects: {
@@ -362,6 +364,7 @@ const legacyPatchFields = {
     windowMinSessions: nonNegativeInt,
   }),
   redaction: object({ denylistPatterns: listOf(), globalDenylistPatterns: listOf() }),
+  // pushOnlineHosts: legacy v0.4 config compatibility key; unused at runtime (accepted, never read).
   paseo: object({ enabled: oneOf(["auto", "always", "off"]), hostUrl: stringField, pushOnlineHosts: booleanField }),
   projects: object({
     defaultScope: oneOf(VALID_SCOPES),

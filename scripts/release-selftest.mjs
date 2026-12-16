@@ -75,13 +75,19 @@ function fixture(t, options = {}) {
   git('add', '.');
   git('commit', '-qm', 'Initial fixture');
   const before = git('rev-parse', 'HEAD');
-  const run = (argument) => spawnSync(process.execPath, [script, argument], { cwd, env, encoding: 'utf8', windowsHide: true });
+  if (options.mainBranch) {
+    git('branch', 'main');
+  }
+  const run = (argument, extraArgs = []) => spawnSync(process.execPath, [script, ...extraArgs, argument], { cwd, env, encoding: 'utf8', windowsHide: true });
   const unchanged = (tags = '') => {
     assert.equal(git('rev-parse', 'HEAD'), before);
     assert.equal(git('tag', '--list'), tags);
     assert.equal(git('status', '--porcelain'), '');
+    if (options.mainBranch) {
+      assert.equal(git('rev-parse', 'refs/heads/main'), before, 'main must not move on a refused release');
+    }
   };
-  return { cwd, git, read, readRaw, run, unchanged };
+  return { cwd, git, read, readRaw, run, unchanged, before };
 }
 
 test('releases all 6 managed files and annotated tag cleanly, and repeating explicit version is a no-op', (t) => {
@@ -198,7 +204,7 @@ test('refuses non-dev branch, dirty worktree, and empty or prefix-only descripti
 });
 
 test('rolls back all 6 managed files and leaves dev and tag unchanged if Git rejects publishing refs', (t) => {
-  const { cwd, read, readRaw, run, unchanged } = fixture(t);
+  const { cwd, read, readRaw, run, unchanged } = fixture(t, { mainBranch: true });
   const hookDir = join(cwd, '.git', 'hooks');
   mkdirSync(hookDir, { recursive: true });
   const hook = join(hookDir, 'reference-transaction');
@@ -379,4 +385,86 @@ test('an idempotent re-release returns before the dual-directory gates (no gate 
   assert.equal(again.status, 0, again.stderr);
   assert.match(again.stdout, /already released/);
   assert.equal(readFileSync(markerPath, 'utf8'), '1111', 'the idempotent path skips the gates');
+});
+
+// --- Unified release hygiene: atomic main fast-forward + audited --skip-checks ---
+
+test('atomically advances dev, main and the annotated tag when main exists', (t) => {
+  const { git, run, before } = fixture(t, { mainBranch: true });
+  const result = run('v0.11.0');
+  assert.equal(result.status, 0, result.stderr);
+  const commit = git('rev-parse', 'HEAD');
+  assert.notEqual(commit, before);
+  assert.equal(git('rev-parse', 'refs/heads/main'), commit, 'main fast-forwards in the same transaction');
+  assert.equal(git('rev-parse', 'refs/heads/dev'), commit);
+  assert.equal(git('cat-file', '-t', 'v0.11.0'), 'tag');
+  assert.equal(git('rev-parse', 'v0.11.0^{}'), commit);
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('creates main at the release commit when main does not exist yet', (t) => {
+  const { git, run } = fixture(t);
+  assert.equal(git('for-each-ref', '--format=%(refname)', 'refs/heads/main'), '');
+  const result = run('patch');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(git('rev-parse', 'refs/heads/main'), git('rev-parse', 'HEAD'), 'main is created inside the same atomic transaction');
+});
+
+test('refuses to release when main has diverged from dev and moves no ref at all', (t) => {
+  const { cwd, git, read, run, before } = fixture(t, { mainBranch: true });
+  git('switch', '-q', 'main');
+  writeFileSync(join(cwd, 'main-only.txt'), 'divergence');
+  git('add', 'main-only.txt');
+  git('commit', '-qm', 'Main-only commit');
+  const divergedMain = git('rev-parse', 'refs/heads/main');
+  git('switch', '-q', 'dev');
+  const result = run('patch');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /main.*diverged/i);
+  assert.equal(git('rev-parse', 'HEAD'), before, 'dev did not move');
+  assert.equal(git('rev-parse', 'refs/heads/main'), divergedMain, 'main did not move');
+  assert.equal(git('tag', '--list'), '', 'no tag was created');
+  assert.equal(git('status', '--porcelain'), '', 'no half-applied worktree changes');
+  assert.equal(read('package.json').version, '0.10.5');
+  assert.equal(read('paseo-plugin/package.json').version, '0.10.5');
+});
+
+test('--skip-checks prints a loud warning and records [skip-checks] in the commit AND tag messages', (t) => {
+  const { cwd, git, run } = fixture(t);
+  const rootPkgPath = join(cwd, 'package.json');
+  const rootPkg = JSON.parse(readFileSync(rootPkgPath, 'utf8'));
+  rootPkg.scripts = { test: 'node -e "process.exit(1)"' };
+  writeFileSync(rootPkgPath, JSON.stringify(rootPkg, null, 2) + '\n');
+  const pluginPkgPath = join(cwd, 'paseo-plugin/package.json');
+  const pluginPkg = JSON.parse(readFileSync(pluginPkgPath, 'utf8'));
+  pluginPkg.scripts = {
+    typecheck: 'node -e "process.exit(1)"',
+    'build:check': 'node -e "process.exit(1)"',
+    test: 'node -e "process.exit(1)"',
+  };
+  writeFileSync(pluginPkgPath, JSON.stringify(pluginPkg, null, 2) + '\n');
+  git('add', '.');
+  git('commit', '-qm', 'Failing gate stubs');
+  const result = run('patch', ['--skip-checks']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /WARNING: --skip-checks BYPASSES/);
+  assert.match(result.stderr, /\[skip-checks\] WILL BE RECORDED/);
+  assert.ok(result.stderr.includes(String.fromCharCode(27) + '[31m'), 'warning must be ANSI red');
+  const commitMsg = git('log', '-1', '--format=%B');
+  assert.match(commitMsg, /Release v0\.10\.6 \[skip-checks\]/);
+  const tagMsg = git('tag', '-l', '--format=%(contents)', 'v0.10.6');
+  assert.match(tagMsg, /Release v0\.10\.6 \[skip-checks\]/);
+  assert.equal(git('cat-file', '-t', 'v0.10.6'), 'tag');
+});
+
+test('a normal dual-package release carries no [skip-checks] marker and runs the gates', (t) => {
+  const { git, run } = fixture(t);
+  const result = run('patch');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr.includes('[skip-checks]'), false);
+  assert.equal(result.stderr.includes('WARNING: --skip-checks'), false);
+  const commitMsg = git('log', '-1', '--format=%B');
+  assert.equal(commitMsg.includes('[skip-checks]'), false);
+  const tagMsg = git('tag', '-l', '--format=%(contents)', 'v0.10.6');
+  assert.equal(tagMsg.includes('[skip-checks]'), false);
 });

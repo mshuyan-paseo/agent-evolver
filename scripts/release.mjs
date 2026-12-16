@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const DEV = 'refs/heads/dev';
+const MAIN = 'refs/heads/main';
 const PACKAGE = 'package.json';
 const LOCK = 'package-lock.json';
 const PLUGIN_PACKAGE = 'paseo-plugin/package.json';
@@ -245,13 +246,28 @@ function runReleaseChecks(base) {
 }
 
 function publishLocalRefs(base, commit, tagRef, tagObject) {
-  // Apply only the checked fast-forward. The branch and tag then move in one ref transaction.
+  // Apply only the checked fast-forward. dev, main and the tag then move in ONE
+  // atomic ref transaction, so main can never lag behind a published release.
   requireCleanDev();
   if (git(['rev-parse', 'HEAD']) !== base) throw new Error('dev moved while preparing the release');
+  // main must be absent (created at the release commit) or fast-forwardable from
+  // base. A diverged main aborts BEFORE any worktree or ref change.
+  const oldMain = git(['for-each-ref', '--format=%(objectname)', MAIN]);
+  if (oldMain) {
+    try {
+      git(['merge-base', '--is-ancestor', MAIN, base]);
+    } catch {
+      throw new Error('refs/heads/main has diverged from dev; release refused (main only fast-forwards, no ref was moved)');
+    }
+  }
+  const mainUpdate = oldMain
+    ? 'update ' + MAIN + ' ' + commit + ' ' + oldMain
+    : 'create ' + MAIN + ' ' + commit;
   git(['read-tree', '-m', '-u', base, commit]);
   try {
     git(['update-ref', '--stdin'], {
       input: ['start', 'update ' + DEV + ' ' + commit + ' ' + base,
+        mainUpdate,
         'create ' + tagRef + ' ' + tagObject, 'prepare', 'commit', ''].join('\n'),
     });
   } catch (error) {
@@ -268,7 +284,7 @@ function publishLocalRefs(base, commit, tagRef, tagObject) {
   }
 }
 
-function release(input) {
+function release(input, { skipChecks } = {}) {
   if (process.env.GIT_INDEX_FILE) throw new Error('Unset GIT_INDEX_FILE before releasing');
   cwd = git(['rev-parse', '--show-toplevel']);
   requireCleanDev();
@@ -289,9 +305,19 @@ function release(input) {
   }
   if (version === current) throw new Error('This version is already in package.json without a matching release tag');
 
-  runReleaseChecks(base);
+  if (skipChecks) {
+    // Gate hygiene (D1-5): the emergency bypass must be loud and auditable.
+    // ANSI red + bold built from char codes (no escape-sequence ambiguity in this file).
+    const ESC = String.fromCharCode(27);
+    const RED_BOLD = ESC + '[31m' + ESC + '[1m';
+    const RESET = ESC + '[0m';
+    console.error(RED_BOLD + 'WARNING: --skip-checks BYPASSES THE typecheck / build:check / test RELEASE GATES!' + RESET);
+    console.error(RED_BOLD + 'THE AUDIT MARKER [skip-checks] WILL BE RECORDED IN THE RELEASE COMMIT AND ANNOTATED TAG.' + RESET);
+  } else {
+    runReleaseChecks(base);
+  }
   const tree = createTree(base, edits);
-  const message = 'Release ' + tag;
+  const message = 'Release ' + tag + (skipChecks ? ' [skip-checks]' : '');
   const commit = git(['commit-tree', tree, '-p', base, '-m', message]);
   git(['-c', 'core.whitespace=cr-at-eol', 'diff', '--check', base, commit]);
   const tagger = git(['var', 'GIT_COMMITTER_IDENT']);
@@ -302,13 +328,16 @@ function release(input) {
   console.log(tag + ' created at ' + commit);
 }
 
-const [, , argument, ...rest] = process.argv;
-if (!argument || rest.length || argument === '--help' || argument === '-h') {
-  console.log('Usage: node scripts/release.mjs <X.Y.Z|patch|minor|major>');
-  process.exitCode = (argument === '--help' || argument === '-h') && rest.length === 0 ? 0 : 1;
+const args = process.argv.slice(2);
+const skipChecks = args.includes('--skip-checks');
+const positional = args.filter((a) => a !== '--skip-checks');
+const argument = positional[0];
+if (!argument || positional.length !== 1 || argument === '--help' || argument === '-h') {
+  console.log('Usage: node scripts/release.mjs [--skip-checks] <X.Y.Z|patch|minor|major>');
+  process.exitCode = (argument === '--help' || argument === '-h') && positional.length <= 1 ? 0 : 1;
 } else {
   try {
-    release(argument);
+    release(argument, { skipChecks });
   } catch (error) {
     console.error('Release failed: ' + error.message);
     process.exitCode = 1;

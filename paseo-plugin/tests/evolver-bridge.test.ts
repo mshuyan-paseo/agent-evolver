@@ -1996,9 +1996,10 @@ test("agent.open.before injects only capability-allowed tools and matching guida
   assert.deepEqual(names(await hook({ request: { ...base, tools: [existing], capabilities: full } })), ["other_plugin_tool", ...all]);
 });
 
-// Regression for the `>=0.21.2` requirement: the host only started sending `capabilities` in 0.21.3,
-// so an older open request carries none. The hook must fall back to the fully capable defaults instead
-// of reading a member of undefined (which would fail the whole agent.open.before, a waits:true hook).
+// Regression for the capabilities fallback: the host only started sending `capabilities` in 0.21.3
+// (the declared floor is now >=0.21.4). An open request carrying none must still fall back to the fully
+// capable defaults instead of reading a member of undefined (which would fail the whole
+// agent.open.before, a waits:true hook).
 test("agent.open.before defaults to full injection when the host sends no capabilities", async (t) => {
   const sandbox = await makeSandbox();
   t.after(() => rm(sandbox.root, { recursive: true, force: true }));

@@ -187,6 +187,7 @@ export interface EvolverConfig {
   paseo: {
     enabled: "auto" | "always" | "off";
     hostUrl: string;
+    /** legacy v0.4 config compatibility key; unused at runtime. */
     pushOnlineHosts: boolean;
   };
   /** Dual-scope configuration for project-level self-evolution (Phase 4). */
