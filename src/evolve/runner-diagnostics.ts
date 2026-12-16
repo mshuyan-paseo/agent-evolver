@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { stripVTControlCharacters } from "node:util";
 import type { RunnerAdapterName, RunnerFailure } from "../types.js";
+import { decodeDiagnosticBytes } from "../utils/proc.js";
 
 const failureSink = new AsyncLocalStorage<(failure: RunnerFailure) => void>();
 
@@ -73,9 +74,12 @@ export function isQuotaRunnerError(error: unknown): boolean {
 export function runnerProcessError(runner: RunnerAdapterName, error: unknown, prompt: string): Error {
   const child = error as { status?: unknown; signal?: unknown; code?: unknown; stderr?: unknown; stdout?: unknown } | null;
   const stderr = child?.stderr;
-  const rawStderr = typeof stderr === "string" ? stderr : Buffer.isBuffer(stderr) ? stderr.toString("utf8") : "";
+  // EN-E2: raw bytes from a zh-CN Windows child may be GBK, not UTF-8. Decode
+  // with the shared smart decoder so the Chinese classification patterns below
+  // (额度/未登录/…) keep matching instead of degrading to `unknown`.
+  const rawStderr = typeof stderr === "string" ? stderr : Buffer.isBuffer(stderr) ? decodeDiagnosticBytes(stderr) : "";
   const stdout = child?.stdout;
-  const rawStdout = typeof stdout === "string" ? stdout : Buffer.isBuffer(stdout) ? stdout.toString("utf8") : "";
+  const rawStdout = typeof stdout === "string" ? stdout : Buffer.isBuffer(stdout) ? decodeDiagnosticBytes(stdout) : "";
   const failure: RunnerFailure = {
     runner,
     exitCode: Number.isInteger(child?.status) ? child!.status as number : null,
@@ -117,17 +121,35 @@ export interface RunnerFailureGuidance {
 
 const ELIGIBILITY_RE = /Eligibility check failed|Account ineligible/i;
 
+// EN-E5: a bare "not found" substring (e.g. "model not found", "404 page not
+// found") is NOT a missing runner command. Only command-context phrases count;
+// the sh-style "codex: not found" is recognized via a colon anchored at EOL.
+const COMMAND_NOT_FOUND_RE =
+  /\bcommand not found\b|\bnot recognized as an internal or external command\b|不是内部或外部命令|\bNo such file or directory\b|\bspawn \S+ ENOENT\b|:\s*not found\s*$/im;
+
+// EN-E5: pure rate limiting (429 / rate limit / too many requests WITHOUT quota
+// exhaustion wording) is transient. It shares the `network` category because
+// RunnerFailureCategory is a cross-module contract (report-content.ts keeps a
+// Record keyed by the union) and both classes mean "wait and auto-retry the
+// same runner" — no runner switch, no account switch, no permanent-quota alarm.
+const RATE_LIMIT_RE = /\b429\b|rate.?limit|too many requests/i;
+
+// EN-E2: structured errno fallback — network errnos classify without relying on
+// (possibly mojibake) stderr text at all.
+const NETWORK_ERRNOS = new Set(["ECONNRESET", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "EHOSTUNREACH", "ENETUNREACH"]);
+
 /** Pure classification from structured failure fields + stderr features. */
 export function classifyRunnerFailure(failure: Pick<RunnerFailure, "code" | "exitCode" | "signal" | "stderrTail">): RunnerFailureCategory {
   const stderr = failure.stderrTail ?? "";
   const code = failure.code ?? "";
-  if (code === "ENOENT" || /not found|not recognized|No such file or directory|command not found/i.test(stderr)) return "command_not_found";
+  if (code === "ENOENT" || COMMAND_NOT_FOUND_RE.test(stderr)) return "command_not_found";
   if (code === "EPERM" || code === "EACCES") return "permission";
   if (ELIGIBILITY_RE.test(stderr)) return "eligibility";
-  if (isQuotaExhaustedText(stderr) || /\b429\b|rate.?limit|too many requests/i.test(stderr)) return "quota";
+  if (isQuotaExhaustedText(stderr)) return "quota";
+  if (RATE_LIMIT_RE.test(stderr)) return "network";
   if (/not logged in|login expired|login required|re-?authenticate|sign in again|authentication failed|unauthorized|未登录|登录.{0,6}(?:失效|过期| required)/i.test(stderr)) return "auth";
   if (code === "ETIMEDOUT" || failure.signal === "SIGTERM" || failure.signal === "SIGKILL" || /timed out|timeout|ETIMEDOUT/i.test(stderr)) return "timeout";
-  if (/ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EPIPE|network|connection (?:reset|refused|closed)|socket hang up|\b50[0-9]\b/i.test(stderr)) return "network";
+  if (NETWORK_ERRNOS.has(code) || /ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EPIPE|network|connection (?:reset|refused|closed)|socket hang up|\b50[0-9]\b/i.test(stderr)) return "network";
   return "unknown";
 }
 
@@ -143,7 +165,7 @@ export const RUNNER_FAILURE_GUIDANCE: Record<RunnerFailureCategory, RunnerFailur
   quota: { retryUseful: true, transient: false, fallbackSuitable: true,
     userAction: "额度用尽或被限流。请等待额度重置后补跑；也可配置备用执行器 runner.fallback。" },
   network: { retryUseful: true, transient: true, fallbackSuitable: false,
-    userAction: "网络或瞬时错误，下次运行会自动重试。" },
+    userAction: "网络或瞬时错误（含 429 限流），下次运行会自动重试。" },
   timeout: { retryUseful: true, transient: true, fallbackSuitable: false,
     userAction: "执行超时，下次运行会自动重试。" },
   unknown: { retryUseful: false, transient: false, fallbackSuitable: true,

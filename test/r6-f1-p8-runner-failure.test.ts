@@ -54,9 +54,9 @@ test("P8 guidance marks network/timeout transient and others non-transient", () 
 test("P8 eligibility report uses the exact account wording and never promises auto-retry", () => {
   const err = runnerProcessError("antigravity-cli",
     { status: 1, stderr: "error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location." }, "prompt");
-  setRunnerFailureAccount(err, "shu43380@gmail.com");
+  setRunnerFailureAccount(err, "fixture-account@example.com");
   const report = describeEvolutionFailure(err);
-  assert.match(report.needsAction!, /agy 命令行打印模式的资格检查未通过（账号 shu43380@gmail.com）/);
+  assert.match(report.needsAction!, /agy 命令行打印模式的资格检查未通过（账号 fixture-account@example.com）/);
   assert.match(report.needsAction!, /同一账号在 Paseo 会话中可能仍可正常使用/);
   assert.match(report.needsAction!, /在 Antigravity 账号插件中把本机 agy 换到其他账号后补跑/);
   assert.match(report.needsAction!, /runner\.fallback/);
@@ -82,7 +82,7 @@ test("P8 transient network failure report promises auto-retry; command-not-found
 // ---- item 2: account attribution order ----
 test("P8 resolveAgyAccount prefers an email in stderr", (t) => {
   const paths = tmpPaths(t);
-  assert.equal(resolveAgyAccount(paths, new Date(), "ineligible account foo@bar.com"), "foo@bar.com");
+  assert.equal(resolveAgyAccount(paths, new Date(), "ineligible account foo@example.com"), "foo@example.com");
 });
 
 test("P8 resolveAgyAccount reads the single agy cli.log in the run time window", (t) => {
@@ -91,12 +91,12 @@ test("P8 resolveAgyAccount reads the single agy cli.log in the run time window",
   fs.mkdirSync(dir, { recursive: true });
   const start = new Date(2026, 11, 12, 3, 30, 5);
   fs.writeFileSync(path.join(dir, "cli-20261212_033005.log"),
-    "I1212 03:30:05.1 server_oauth.go:314] applyAuthResult: email=shu43380@gmail.com, authMethod=consumer\n" +
+    "I1212 03:30:05.1 server_oauth.go:314] applyAuthResult: email=fixture-account@example.com, authMethod=consumer\n" +
     "W1212 03:30:07.1 server_oauth.go:198] Account ineligible: location\n");
   // a stale log far outside the window must NOT be attributed
   fs.writeFileSync(path.join(dir, "cli-20261201_010101.log"),
     "applyAuthResult: email=stale@example.com, authMethod=consumer\n");
-  assert.equal(resolveAgyAccount(paths, start, "Eligibility check failed"), "shu43380@gmail.com");
+  assert.equal(resolveAgyAccount(paths, start, "Eligibility check failed"), "fixture-account@example.com");
 });
 
 test("P8 resolveAgyAccount returns 当前账号 when no log matches", (t) => {

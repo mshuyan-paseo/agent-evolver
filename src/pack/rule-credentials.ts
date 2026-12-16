@@ -6,7 +6,7 @@ import { isIP } from "node:net";
 import path from "node:path";
 import type { EvolverPaths } from "../paths.js";
 import { renameSyncWithRetry, writeFileAtomic } from "../utils/fs.js";
-import { runGit } from "../utils/git.js";
+import { runGit, stripUnsafeGitEnv } from "../utils/git.js";
 import { detectRemoteProtocol } from "./push-check.js";
 
 export interface RuleCredentialRuntime {
@@ -38,13 +38,8 @@ export function validateRuleAddress(source: string): void {
 }
 
 export function ruleCredentialEnv(runtime?: RuleCredentialRuntime): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...(runtime?.env ?? process.env), GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" };
-  for (const key of Object.keys(env)) {
-    if (/^(?:GIT_TRACE|GCM_TRACE)|^(?:GIT_CURL_VERBOSE|GIT_SSL_NO_VERIFY|GIT_ASKPASS|SSH_ASKPASS|GIT_CONFIG_PARAMETERS)$/i.test(key)) delete env[key];
-  }
-  // GIT_TRACE2_* otherwise also consult the user's persistent trace targets.
-  Object.assign(env, { GIT_TRACE2: "0", GIT_TRACE2_EVENT: "0", GIT_TRACE2_PERF: "0" });
-  return env;
+  // PK-F5: single authoritative stripping contract shared with utils/git.ts.
+  return { ...stripUnsafeGitEnv(runtime?.env ?? process.env), GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" };
 }
 
 function configureGit(env: NodeJS.ProcessEnv, pairs: Array<[string, string]>): void {
@@ -112,6 +107,23 @@ function getGitConfig(key: string, source: string, env: NodeJS.ProcessEnv, runti
 type HttpsStorage = "helper" | "private-file";
 export type RuleHttpsCredentialStatus = { configured: false } | { configured: true; storage: HttpsStorage; username: string };
 
+/**
+ * SY-01: the headless-Linux fallback persists credentials in a PRIVATE but
+ * PLAINTEXT file (0600). Surface a prominent security warning whenever this
+ * storage is selected for an install/save; doctor reports storage:"private-file"
+ * via getRuleHttpsCredentialStatus. Deduplicated per store path for probe noise.
+ */
+const warnedPlaintextStores = new Set<string>();
+function warnPlaintextCredentialStore(store: string, force = false): void {
+  if (!force && warnedPlaintextStores.has(store)) return;
+  warnedPlaintextStores.add(store);
+  process.stderr.write(
+    "⚠️ 安全告警 [security]: 未检测到可用的操作系统密钥环，HTTPS 凭据将以明文形式保存到私有文件 " + store +
+    "（目录 0700 / 文件 0600，仅当前用户可读，但磁盘上未加密）。" +
+    "建议安装 libsecret/gnome-keyring 等密钥环助手，或改用 SSH 密钥认证。" +
+    " No OS keyring available; credentials will be stored UNENCRYPTED in a private file (mode 0600). Prefer a keyring helper or SSH.\n");
+}
+
 function httpsContext(source: string): string {
   validateRuleAddress(source);
   if (!/^https:\/\//i.test(source) || source.trim() !== source || source.includes("\\")) {
@@ -159,6 +171,7 @@ export function managedHttpsTransport(source: string, paths: EvolverPaths, runti
       if (control.test(store)) throw new Error("Invalid HTTPS credential store path");
       pairs.push(["credential.helper", "store --file=" + shellWord(store)]);
       storage = "private-file";
+      warnPlaintextCredentialStore(store);
     }
   }
   configureGit(env, pairs);
@@ -211,6 +224,7 @@ export function saveRuleHttpsCredential(source: string, paths: EvolverPaths, inp
     const stored = credentialFill(account, env, runtime);
     if (stored?.username !== input.username || stored.password !== input.token) throw new Error();
   } catch { throw new Error("Cannot save managed HTTPS credential in the selected Git credential store"); }
+  if (storage === "private-file") warnPlaintextCredentialStore(path.join(paths.privateDir, "git-credentials"), true);
   return { configured: true, storage, username: input.username };
 }
 

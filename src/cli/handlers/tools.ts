@@ -65,7 +65,7 @@ export async function project({ positional, flags, config, paths, logRun }: CliC
       case "rollback":
         return rollbackProject(config, paths, { dirOrId: dir, toVersion: textFlag(flags, "to"),
           revertVersion: textFlag(flags, "revert"), preview: flags.preview === true, expectedPreview: textFlag(flags, "expect-preview"),
-          reason: textFlag(flags, "reason") });
+          reason: textFlag(flags, "reason"), force: flags.force === true });
       case "uninstall":
         return uninstallProject(config, paths, {
           dirOrId: dir, keepConfig: flags["keep-config"] === true, removePrivate: flags["remove-private"] === true,

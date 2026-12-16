@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -7,7 +9,12 @@ import zlib from "node:zlib";
 import {
   decompressMultiFrameZstd,
   decompressMultiFrameZstdBuffer,
+  hasNativeZstd,
 } from "../dist/utils/zstd.js";
+
+// Privacy contract (fix4 CO-F23): every fixture here is synthesized in
+// os.tmpdir() with node:zlib. These tests must NEVER read, decompress or depend
+// on real user session directories (~/.dsh, ~/.codex, ...) or real transcripts.
 
 test("decompressMultiFrameZstdBuffer decodes all concatenated zstd frames without truncating at frame 1", () => {
   const frame1 = zlib.zstdCompressSync(
@@ -31,7 +38,7 @@ test("decompressMultiFrameZstdBuffer decodes all concatenated zstd frames withou
   assert.equal(JSON.parse(lines[2]!).type, "assistant/message");
 });
 
-test("decompressMultiFrameZstd decodes multi-frame file on disk and real DSH session if present", () => {
+test("decompressMultiFrameZstd decodes a synthetic multi-frame session file on disk", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "evolver-zstd-test-"));
   try {
     const f = path.join(tmpDir, "session.v4.jsonl.zstd");
@@ -42,29 +49,30 @@ test("decompressMultiFrameZstd decodes multi-frame file on disk and real DSH ses
     fs.writeFileSync(f, combined);
     const decoded = decompressMultiFrameZstd(f);
     assert.equal(decoded.trim().split("\n").length, 2);
+    assert.equal(JSON.parse(decoded.trim().split("\n")[0]!).id, "s2");
+
+    // Empty files decode to the empty string without invoking any decoder.
+    const empty = path.join(tmpDir, "session.v4.jsonl.zst");
+    fs.writeFileSync(empty, Buffer.alloc(0));
+    assert.equal(decompressMultiFrameZstd(empty), "");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
 
-  // Optional read-only verification on live DSH multi-frame session if present
-  const dshSessions = path.join(os.homedir(), ".dsh", "sessions");
-  if (fs.existsSync(dshSessions)) {
-    const candidates: Array<{ p: string; size: number }> = [];
-    const walk = (dir: string, depth: number) => {
-      if (depth > 3) return;
-      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-        const p = path.join(dir, ent.name);
-        if (ent.isDirectory()) walk(p, depth + 1);
-        else if (ent.name.endsWith(".jsonl.zstd")) {
-          candidates.push({ p, size: fs.statSync(p).size });
-        }
-      }
-    };
-    walk(dshSessions, 0);
-    candidates.sort((a, b) => b.size - a.size);
-    if (candidates[0] && candidates[0].size > 1000) {
-      const text = decompressMultiFrameZstd(candidates[0].p);
-      assert.ok(text.trim().split("\n").length > 1);
-    }
-  }
+test("hasNativeZstd reflects the runtime zstd builtin", () => {
+  assert.equal(hasNativeZstd(), typeof zlib.zstdDecompressSync === "function");
+});
+
+test("invalid framing falls back to the external zstd CLI with -dc", (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "evolver-zstd-test-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const file = path.join(tmpDir, "broken.jsonl.zstd");
+  const cli = t.mock.method(childProcess, "execFileSync", () => "external fallback");
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  fs.writeFileSync(file, Buffer.from([0x28])); // not a zstd magic
+  assert.equal(decompressMultiFrameZstd(file), "external fallback");
+  assert.equal(cli.mock.callCount(), 1);
+  assert.deepEqual(cli.mock.calls[0]?.arguments.slice(0, 2), ["zstd", ["-dc", file]]);
 });

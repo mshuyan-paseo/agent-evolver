@@ -39,6 +39,14 @@ export function createFallbackScheduler(read: (signal: AbortSignal) => Promise<F
   const next = new Map<FallbackTask, number>();
   const last = new Map<FallbackTask, LastRun>();
   const running = new Set<FallbackTask>();
+  // PL-F2: global mutex queue. `running` only prevents the SAME task from
+  // overlapping; different tasks (sync/daily/weekly) due in different wakes
+  // must also never operate on the same data home concurrently.
+  let queue: Promise<void> = Promise.resolve();
+  function enqueue(work: () => Promise<void>): void {
+    const operation = queue.then(work);
+    queue = operation.then(() => {}, () => {});
+  }
   let state: Omit<FallbackSchedulerStatus, "jobs"> = { enabled: false, active: false, reason: null };
   let stop: (() => void) | undefined;
   let revision = 0;
@@ -128,10 +136,12 @@ export function createFallbackScheduler(read: (signal: AbortSignal) => Promise<F
     }
     state.active = next.size > 0;
     arm(config, token);
-    for (const [index, task] of dueJobs.entries()) {
+    for (const task of dueJobs) {
       if (!isCurrent(token) || running.has(task)) continue;
-      // Several jobs may share a minute. The preceding job can take a long time.
-      if (index > 0) {
+      enqueue(async () => {
+        if (!isCurrent(token) || running.has(task)) return;
+        // Several jobs may share a minute and a preceding queued job can take a
+        // long time: re-check the current config right before starting this one.
         let current: FallbackConfig;
         try { current = await read(abort.signal); }
         catch { current = { enabled: config.enabled, reason: "无法确认系统定时后端，Paseo 兜底已停用", identity }; }
@@ -140,15 +150,14 @@ export function createFallbackScheduler(read: (signal: AbortSignal) => Promise<F
           configure(current, token);
           return;
         }
-        config = current;
-      }
-      running.add(task);
-      try {
-        const result = await config.run!(task, abort.signal);
-        if (!abort.signal.aborted && config.identity === identity) last.set(task, { at: new Date(now).toISOString(), ...result });
-      } catch {
-        if (!abort.signal.aborted && config.identity === identity) last.set(task, { at: new Date(now).toISOString(), ok: false, message: "兜底任务未完成" });
-      } finally { running.delete(task); }
+        running.add(task);
+        try {
+          const result = await current.run!(task, abort.signal);
+          if (!abort.signal.aborted && current.identity === identity) last.set(task, { at: new Date(now).toISOString(), ...result });
+        } catch {
+          if (!abort.signal.aborted && current.identity === identity) last.set(task, { at: new Date(now).toISOString(), ok: false, message: "兜底任务未完成" });
+        } finally { running.delete(task); }
+      });
     }
   }
   return {

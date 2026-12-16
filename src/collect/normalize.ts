@@ -56,7 +56,9 @@ export function stripPromptWrappers(text: string): string {
 }
 
 export function classifyUserTurnOrigin(rawText: string, existingOrigin?: TurnOrigin): TurnOrigin {
-  if (existingOrigin && existingOrigin !== "human") return existingOrigin;
+  // An explicit origin is authoritative (e.g. DSH user/message.data.source.kind
+  // or Claude isCompactSummary): never re-derive it from text heuristics.
+  if (existingOrigin) return existingOrigin;
   // A self-closing transport annotation can prefix a separate human request.
   const unwrapped = unwrapHumanRequest(rawText);
   const text = unwrapped.replace(LEADING_SELF_CLOSING_RE, "").trim() || unwrapped;
@@ -82,7 +84,7 @@ export function cleanUserText(turn: NormalizedTurn): string {
 
 const BOOKKEEPING_TOOL_RE = /^(?:todo_write|todowrite|update_steps|manage_task|task_create|task_update|task_list)$/i;
 const EDIT_TOOL_RE = /(edit|write|replace|multi_replace|apply_patch|patch)/i;
-const EXEC_TOOL_RE = /(run_command|bash|shell|exec|terminal|command|powershell|cmd)/i;
+const EXEC_TOOL_RE = /(run_command|bash|shell|exec|terminal|command|powershell|pwsh|cmd)/i;
 const VERIFY_NAME_RE = /(test|check|tsc|build|lint|verify|validate)/i;
 
 export function classifyToolCall(tc: ToolEvent, isVerifyCmd: (cmd: string) => boolean): ToolKind {

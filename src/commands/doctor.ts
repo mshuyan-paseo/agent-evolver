@@ -9,9 +9,11 @@ import { describeRunnerFailure } from "../evolve/runner-diagnostics.js";
 import { lintPack } from "../pack/lint.js";
 import { lintProjectPack } from "../pack/project-pack.js";
 import { checkPackPushReadiness, DEFAULT_PUSH_PROBE_TIMEOUT_MS } from "../pack/push-check.js";
+import { getRuleHttpsCredentialStatus } from "../pack/rule-credentials.js";
 import type { EvolverPaths } from "../paths.js";
-import { expandTilde, resolveProjectRepoPaths } from "../paths.js";
+import { expandTilde, listOpenCodeDbs, resolveProjectRepoPaths } from "../paths.js";
 import { resolveAgyExecutable } from "../utils/agy-resolve.js";
+import { hasNativeZstd } from "../utils/zstd.js";
 import { checkSchedulerHealth, refreshSchedulerOnDrift, type SchedulerHealthOptions } from "../sync/scheduler.js";
 import { readAppliedRuleChange } from "../sync/rule-publication.js";
 import type { EvolverConfig, SyncState } from "../types.js";
@@ -159,6 +161,139 @@ function hasManagedBlock(filePath: string): boolean {
   }
 }
 
+/** Bounded file counter: existence/format signals only, never session content. */
+function countMatchingFiles(dir: string, maxDepth: number, match: (name: string) => boolean, cap = 20_000): number {
+  let count = 0;
+  const walk = (d: string, depth: number) => {
+    if (depth > maxDepth || count >= cap) return;
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (count >= cap) return;
+      if (ent.isDirectory()) walk(path.join(d, ent.name), depth + 1);
+      else if (ent.isFile() && match(ent.name)) count++;
+    }
+  };
+  walk(dir, 0);
+  return count;
+}
+
+/**
+ * Collection-source format/existence health probes (CO-F16): detect drift
+ * signals such as compressed rollouts without a zstd decoder, unsupported new
+ * physical formats, or storage backends the JSONL collectors do not read.
+ * Absence of a provider is informational, never a failure.
+ */
+function probeCollectionSources(config: EvolverConfig, paths: EvolverPaths, zstdCliAvailable: boolean): DoctorCheck[] {
+  const checks: DoctorCheck[] = [];
+  const enabled = new Set(config.sources.enabled);
+  const zstdReady = hasNativeZstd() || zstdCliAvailable;
+  const zstdNote = zstdReady ? "" :
+    " — compressed sessions exist but no zstd decoder is available (upgrade Node >= 23.8 or install the zstd CLI)";
+
+  if (enabled.has("claude")) {
+    const dir = paths.claudeProjectsDir;
+    if (!fs.existsSync(dir)) {
+      checks.push({ name: "collect-source-claude", status: "info", detail: "Claude projects directory not detected" });
+    } else {
+      const transcripts = countMatchingFiles(dir, 3, (name) => name.endsWith(".jsonl"));
+      checks.push({ name: "collect-source-claude", status: "ok", detail: `${transcripts} session transcript(s) under projects/` });
+    }
+  }
+
+  if (enabled.has("codex")) {
+    const dir = paths.codexSessionsDir;
+    if (!fs.existsSync(dir)) {
+      checks.push({ name: "collect-source-codex", status: "info", detail: "Codex sessions directory not detected" });
+    } else {
+      let plain = 0, compressed = 0, paginated = 0, migrations = 0;
+      const walk = (d: string, depth: number) => {
+        if (depth > 5 || plain + compressed + paginated >= 20_000) return;
+        let entries: fs.Dirent[];
+        try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+        for (const ent of entries) {
+          const full = path.join(d, ent.name);
+          if (ent.isDirectory()) {
+            if (ent.name === "rollout-migrations") { migrations++; continue; }
+            walk(full, depth + 1);
+          } else if (ent.isFile()) {
+            if (ent.name.endsWith(".paginated.zstd") || ent.name === "paginated.zstd") paginated++;
+            else if (ent.name.endsWith(".jsonl.zst") || ent.name.endsWith(".jsonl.zstd")) compressed++;
+            else if (ent.name.endsWith(".jsonl")) plain++;
+          }
+        }
+      };
+      walk(dir, 0);
+      const problems: string[] = [];
+      if (compressed > 0 && !zstdReady) problems.push(`${compressed} compressed rollout(s) cannot be decoded${zstdNote}`);
+      if (paginated > 0) problems.push(`${paginated} paginated.zstd rollout(s) use an unsupported physical format (safely skipped with a warning)`);
+      checks.push({
+        name: "collect-source-codex",
+        status: problems.length ? "warn" : "ok",
+        detail: problems.length ? problems.join("; ")
+          : `${plain} plain + ${compressed} compressed rollout(s)` + (migrations ? `; ${migrations} migration staging dir(s) skipped` : ""),
+      });
+    }
+  }
+
+  if (enabled.has("dsh")) {
+    const dir = paths.dshSessionsDir;
+    if (!fs.existsSync(dir)) {
+      checks.push({ name: "collect-source-dsh", status: "info", detail: "DSH sessions directory not detected" });
+    } else {
+      const sessionFiles = countMatchingFiles(dir, 4, (name) => /^session\.v\d+\.jsonl(?:\.zst|\.zstd)?$/.test(name));
+      const legacyCompressed = countMatchingFiles(dir, 4, (name) => name.endsWith(".jsonl.zstd") || name.endsWith(".jsonl.zst"));
+      const problems: string[] = [];
+      if (legacyCompressed > 0 && !zstdReady) problems.push(`compressed session files present${zstdNote}`);
+      if (fs.existsSync(path.join(dir, ".segments", "sessions.sqlite"))) {
+        problems.push("SQLite session backend detected (.segments/sessions.sqlite); the JSONL collector may miss sessions stored only in SQLite");
+      }
+      checks.push({
+        name: "collect-source-dsh",
+        status: problems.length ? "warn" : "ok",
+        detail: problems.length ? problems.join("; ") : `${sessionFiles} canonical session transcript(s)`,
+      });
+    }
+  }
+
+  if (enabled.has("antigravity")) {
+    const dir = paths.antigravityBrainDir;
+    if (!fs.existsSync(dir)) {
+      checks.push({ name: "collect-source-antigravity", status: "info", detail: "Antigravity brain directory not detected" });
+    } else {
+      let conversations = 0;
+      try {
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (conversations >= 20_000) break;
+          if (ent.isDirectory() &&
+              fs.existsSync(path.join(dir, ent.name, ".system_generated", "logs", "transcript.jsonl"))) conversations++;
+        }
+      } catch { /* unreadable directory */ }
+      const summaries = fs.existsSync(path.join(path.dirname(dir), "conversation_summaries.db"));
+      checks.push({
+        name: "collect-source-antigravity", status: "ok",
+        detail: `${conversations} conversation transcript(s); summaries database ${summaries ? "present" : "absent (parent links unavailable)"}`,
+      });
+    }
+  }
+
+  if (enabled.has("opencode")) {
+    const dbs = listOpenCodeDbs(paths);
+    const present = dbs.filter((db) => fs.existsSync(db));
+    if (present.length === 0) {
+      checks.push({ name: "collect-source-opencode", status: "info", detail: "OpenCode database not detected (main and channel variants)" });
+    } else {
+      const channels = present.filter((db) => path.basename(db) !== "opencode.db").length;
+      checks.push({
+        name: "collect-source-opencode", status: "ok",
+        detail: `${present.length} database(s) detected${channels ? ` (${channels} channel variant(s))` : ""}`,
+      });
+    }
+  }
+
+  return checks;
+}
+
 export async function runDoctor(
   config: EvolverConfig,
   paths: EvolverPaths,
@@ -202,8 +337,9 @@ export async function runDoctor(
     })
   );
 
+  const zstdProbe = probeCommand("zstd", { timeoutMs: toolTimeoutMs, pathEnv: opts?.pathEnv });
   checks.push(
-    buildCommandCheck("zstd-fallback", probeCommand("zstd", { timeoutMs: toolTimeoutMs, pathEnv: opts?.pathEnv }), {
+    buildCommandCheck("zstd-fallback", zstdProbe, {
       cmd: "zstd",
       subject: "zstd",
       failStatus: "info",
@@ -212,6 +348,34 @@ export async function runDoctor(
       trailingNote: "pure-Node multi-frame decoder active",
     })
   );
+
+  // 2b. Collection-source format/existence health (CO-F16).
+  checks.push(...probeCollectionSources(config, paths, zstdProbe.state === "ok"));
+
+  // 2c. Managed HTTPS credential storage risk (SY-01 doctor side): a headless
+  // plaintext private-file fallback must be surfaced, never silently accepted.
+  const ruleRemoteUrl = config.pack.remoteUrl?.trim();
+  if (ruleRemoteUrl && /^https:\/\//i.test(ruleRemoteUrl)) {
+    try {
+      const status = getRuleHttpsCredentialStatus(ruleRemoteUrl, paths);
+      if (status.configured && status.storage === "private-file") {
+        checks.push({
+          name: "rule-credential-storage", status: "warn",
+          detail: "Managed HTTPS credentials use the plaintext private-file fallback (headless host without an OS keyring). " +
+            "The store is owner-only (0700/0600) but NOT encrypted at rest; prefer an encrypted credential helper or cache.",
+        });
+      } else if (status.configured) {
+        checks.push({ name: "rule-credential-storage", status: "ok", detail: "Managed HTTPS credentials stored via an OS credential helper" });
+      } else {
+        checks.push({ name: "rule-credential-storage", status: "info", detail: "No managed HTTPS credential stored for the rule remote" });
+      }
+    } catch (error) {
+      checks.push({
+        name: "rule-credential-storage", status: "info",
+        detail: "Could not verify managed HTTPS credential storage: " + (error instanceof Error ? error.message : String(error)),
+      });
+    }
+  }
 
   // 3. Config & pack repository
   const hasConfig = fs.existsSync(paths.configFile);

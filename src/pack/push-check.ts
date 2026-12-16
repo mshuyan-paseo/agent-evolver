@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { expandTilde, type EvolverPaths } from "../paths.js";
 import type { EvolverConfig } from "../types.js";
+import { redactSecretTokens } from "../utils/secret-patterns.js";
 import {
   gitHasCommits,
   gitHasRemote,
@@ -49,13 +50,20 @@ export interface PushReadinessOptions {
   }) => void;
 }
 
-/** Strip embedded URL credentials, Bearer headers, and common VCS tokens before surfacing messages. */
+/**
+ * Strip embedded URL credentials, Bearer headers, and common VCS tokens before
+ * surfacing messages. The aggressive display-layer rules are kept (whole URL
+ * userinfo masking, query/fragment stripping, Bearer WITHOUT a minimum length),
+ * then the shared credential contract (PK-F1) layers sk-/AKIA/xox/xapp/Basic/
+ * PEM/github_pat/glpat coverage on top so no gate can drift from the others.
+ */
 export function redactRemoteText(text: string): string {
-  return text
+  const display = text
     .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s?#]+)@/gi, "$1***@")
     .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)[?#]\S*/gi, "$1")
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1***")
     .replace(/\b(?:(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]+|glpat-[A-Za-z0-9._-]+)\b/g, "***");
+  return redactSecretTokens(display, () => "***");
 }
 
 const scpRemote = /^(?:[^/\\:\s@]+@)?(\[[^\]\s]+\]|[^/\\:\s@]+):[^:].*$/;
@@ -261,7 +269,7 @@ export function checkPackPushReadiness(
   }
 
   if (!repoExists) {
-    const resolved = configured ? resolveGitRemote(configured) : "";
+    const resolved = configured ? resolveGitRemote(configured, packDir) : "";
     return {
       ok: false,
       code: "no_repo",
@@ -273,7 +281,7 @@ export function checkPackPushReadiness(
     };
   }
 
-  const destination = resolveGitRemote(configured || "origin");
+  const destination = resolveGitRemote(configured || "origin", packDir);
   if (!/[/:\\]/.test(destination) && !gitHasRemote(packDir, destination)) {
     const safeDestination = redactRemoteText(destination);
     return {

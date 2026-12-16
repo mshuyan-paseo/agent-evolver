@@ -112,6 +112,7 @@ export function extractFilePathsFromArgs(args: unknown, opts?: { toolName?: stri
   const out: string[] = [];
   for (const key of [
     "file_path",
+    "filePath",
     "path",
     "Path",
     "target_file",
@@ -132,7 +133,8 @@ export function extractFilePathsFromArgs(args: unknown, opts?: { toolName?: stri
     }
   }
   // Patch text embedded in object arguments (apply_patch / shell heredocs).
-  for (const key of ["patch", "input", "command"]) {
+  // OpenCode apply_patch carries the patch under `patchText` (CO-F3).
+  for (const key of ["patch", "patchText", "input", "command"]) {
     const v = obj[key];
     if (typeof v === "string" && v.includes("*** ")) {
       out.push(
@@ -145,14 +147,83 @@ export function extractFilePathsFromArgs(args: unknown, opts?: { toolName?: stri
   return [...new Set(out.filter(Boolean))];
 }
 
+/**
+ * Strip one outer shell wrapper (`bash -lc "..."`, `sh -c '...'`,
+ * `pwsh -Command "..."`, `cmd /c "..."`) so command normalization and
+ * verification detection see the real command (CO-F4). Non-wrapper input is
+ * returned unchanged; at most a few nested layers are unwrapped.
+ */
+const SHELL_WRAPPER_RE = /^(bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?\s+((?:-[^\s]+\s+|\/[cC]\s+)+)([\s\S]*)$/i;
+
+function stripOuterQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    const last = trimmed[trimmed.length - 1];
+    if (first === '"' && last === '"') return unquoteJsonString(trimmed);
+    if (first === "'" && last === "'") return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function unwrapShellOnce(value: string): string {
+  const m = SHELL_WRAPPER_RE.exec(value);
+  if (!m) return value;
+  const leader = m[1]!.toLowerCase();
+  const flags = m[2]!;
+  const inner = stripOuterQuotes(m[3] ?? "");
+  if (!inner) return value;
+  if (leader === "bash" || leader === "sh" || leader === "zsh") {
+    if (!/(?:^|\s)-[a-z]*c[a-z]*(?:\s|$)/i.test(flags)) return value;
+  } else if (leader === "pwsh" || leader === "powershell") {
+    if (!/(?:^|\s)-(?:command|c)(?:\s|$)/i.test(flags)) return value;
+  } else if (leader === "cmd") {
+    if (!/\/[cC]\s/.test(flags)) return value;
+  }
+  return inner;
+}
+
+export function unwrapShellCommand(command: string): string {
+  let value = command.trim();
+  for (let pass = 0; pass < 4; pass++) {
+    const next = unwrapShellOnce(value);
+    if (next === value) break;
+    value = next.trim();
+  }
+  return value;
+}
+
+/** Join an argv-style command array, unwrapping a leading shell wrapper. */
+function commandFromArgv(argv: readonly string[]): string | undefined {
+  if (argv.length === 0) return undefined;
+  const leader = (argv[0] ?? "").toLowerCase().replace(/\.exe$/, "").split(/[/\\]/).pop() ?? "";
+  const rest = argv.slice(1);
+  if (leader === "bash" || leader === "sh" || leader === "zsh") {
+    const idx = rest.findIndex((a) => /^-[a-z]*c[a-z]*$/i.test(a));
+    const inner = idx !== -1 ? rest[idx + 1] : undefined;
+    if (typeof inner === "string" && inner.trim()) return unwrapShellCommand(inner);
+  } else if (leader === "pwsh" || leader === "powershell") {
+    const idx = rest.findIndex((a) => /^-(?:command|c)$/i.test(a));
+    if (idx !== -1) {
+      const inner = rest.slice(idx + 1).join(" ").trim();
+      if (inner) return unwrapShellCommand(inner);
+    }
+  } else if (leader === "cmd" && rest[0] && /^\/[cC]$/i.test(rest[0])) {
+    const inner = rest.slice(1).join(" ").trim();
+    if (inner) return unwrapShellCommand(stripOuterQuotes(inner));
+  }
+  return argv.join(" ") || undefined;
+}
+
 export function extractCommandFromArgs(args: unknown, opts?: { toolName?: string }): string | undefined {
   if (typeof args === "string") {
     if (
       opts?.toolName &&
-      /(?:exec|shell|bash|command|terminal|powershell|cmd)/i.test(opts.toolName) &&
+      /(?:exec|shell|bash|command|terminal|powershell|pwsh|cmd)/i.test(opts.toolName) &&
       !/patch/i.test(opts.toolName)
     ) {
-      return unquoteJsonString(args) || undefined;
+      const value = unquoteJsonString(args);
+      return value ? unwrapShellCommand(value) || undefined : undefined;
     }
     return undefined;
   }
@@ -160,13 +231,33 @@ export function extractCommandFromArgs(args: unknown, opts?: { toolName?: string
   const obj = args as Record<string, unknown>;
   for (const key of ["command", "CommandLine", "cmd"]) {
     const v = obj[key];
-    if (typeof v === "string" && v.trim()) return unquoteJsonString(v) || undefined;
+    // Codex shell actions carry `command` as an argv array (CO-F4).
+    if (Array.isArray(v)) {
+      const argv = v.filter((item): item is string => typeof item === "string");
+      const joined = commandFromArgv(argv);
+      if (joined) return joined;
+    }
+    if (typeof v === "string" && v.trim()) {
+      const value = unquoteJsonString(v);
+      return value ? unwrapShellCommand(value) || undefined : undefined;
+    }
   }
   return undefined;
 }
 
-const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const SOURCE_AGENT_RE = /source-agent-id="([^"]+)"/gi;
+/**
+ * Explicit session-reference syntaxes only (CO-F17): the keyword must directly
+ * label the UUID (`session <id>`, `sessionId=<id>`, `会话：<id>`, `handoff → <id>`).
+ * Prose merely mentioning "session"/"会话"/"handoff" no longer sweeps every UUID
+ * in the text into handoff arcs.
+ */
+const SESSION_REF_RE = new RegExp(
+  String.raw`(?:\b(?:session(?:[_-]?id)?|handoff|source-session-id|parent-session-id)\b|会话|接力|接管)` +
+  String.raw`[ \t]*(?:id\b[ \t]*)?(?:[:=→>：]|to\b|到|给)?[ \t]*["'\x60]?` +
+  String.raw`([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b`,
+  "gi",
+);
 
 export function extractReferencedSessionIds(
   text: string,
@@ -182,12 +273,9 @@ export function extractReferencedSessionIds(
     const resolved = agentIdToSessionId?.get(raw) ?? raw;
     if (resolved !== ownSessionId) refs.add(resolved);
   }
-  if (
-    /handoff|接力|接管|session|会话|source-agent-id/i.test(text)
-  ) {
-    for (const match of text.matchAll(UUID_RE)) {
-      if (match[0] !== ownSessionId) refs.add(match[0]);
-    }
+  for (const match of text.matchAll(SESSION_REF_RE)) {
+    const id = match[1];
+    if (id && id !== ownSessionId) refs.add(id);
   }
   return [...refs];
 }

@@ -25,11 +25,19 @@ export function createEvolutionSession(run = runEvolverEvolve, onComplete: () =>
 
       const controller = new AbortController();
       active = controller;
+      // PL-F3: honour the caller's cancellation signal. The internal controller
+      // still owns dispose/busy management, but an external abort must reach the
+      // run instead of being silently replaced by the internal signal.
+      const external = opts.signal;
+      const onExternalAbort = () => controller.abort();
+      if (external?.aborted) controller.abort();
+      else external?.addEventListener("abort", onExternalAbort, { once: true });
       const runId = randomUUID();
       const response: Response = { ...idle, pending: true, runId, summary: "核心正在运行进化" };
       latest = { home, response };
 
       const complete = (result: Response) => {
+        external?.removeEventListener("abort", onExternalAbort);
         const finished = { ...result, pending: false, runId };
         if (!disposed) latest = { home, response: finished };
         active = undefined;

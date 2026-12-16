@@ -8,6 +8,7 @@ import {
   evolverReviewApplyRpc, evolverRollbackRpc, inspectCliResultSchema, reviewApplyCliResultSchema, runnerAdapterSchema,
   evolverSchedulerRpc, projectDetailsSchema, scheduleSchema, schedulerHealthSchema,
   runLogEntrySchema, workspaceSchema, type EvolverInspectResult, type ProviderCatalog,
+  type CoreAutoUpgrade,
 } from "../shared/contracts.ts";
 import { cliFlag, resolveDataHome, runCliJson } from "./cli-process.ts";
 import { cleanDetail } from "./core-lifecycle.ts";
@@ -265,6 +266,55 @@ export async function requireCompatibleCore(opts: EvolverBridgeOptions) {
     throw new Error("当前核心不能安全操作此版本的本机设置，请先升级核心。");
   }
   return stored.config;
+}
+
+/** PL-F4: write gate for the auto-upgrade core-swap window. lifecycleQueue only
+ *  serializes install/uninstall/autoUpgrade against each other; write RPCs and
+ *  agent tools need their own gate, keyed by the data home being upgraded. The
+ *  upgrade state machine (core-lifecycle autoUpgradeManagedCore onState) feeds
+ *  note(); "running" closes the gate, any terminal state opens it again. */
+export type CoreWriteGate = {
+  note(state: CoreAutoUpgrade, home: string): void;
+  /** Resolves true when no upgrade is swapping `home` (or it finished in time). */
+  waitIdle(home: string, timeoutMs: number): Promise<boolean>;
+  dispose(): void;
+};
+
+export function createCoreWriteGate(): CoreWriteGate {
+  let upgradeHome: string | undefined;
+  let waiters: Array<(idle: boolean) => void> = [];
+  const flush = (idle: boolean) => {
+    const pending = waiters;
+    waiters = [];
+    for (const resolve of pending) resolve(idle);
+  };
+  return {
+    note(state, home) {
+      if (state.state === "running") { upgradeHome = home; return; }
+      if (upgradeHome === undefined) return;
+      upgradeHome = undefined;
+      flush(true);
+    },
+    waitIdle(home, timeoutMs) {
+      if (upgradeHome === undefined || upgradeHome !== home) return Promise.resolve(true);
+      return new Promise<boolean>((resolve) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const waiter = (idle: boolean) => {
+          if (timer) clearTimeout(timer);
+          resolve(idle);
+        };
+        timer = setTimeout(() => {
+          waiters = waiters.filter((entry) => entry !== waiter);
+          resolve(false);
+        }, timeoutMs);
+        waiters.push(waiter);
+      });
+    },
+    dispose() {
+      upgradeHome = undefined;
+      flush(false);
+    },
+  };
 }
 
 export function parsePluginConfig(value: unknown) {

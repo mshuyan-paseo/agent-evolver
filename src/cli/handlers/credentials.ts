@@ -5,6 +5,7 @@ import {
   clearRuleHttpsCredential, generateRuleSshKey, getRuleHttpsCredentialStatus, getRuleSshKeyStatus,
   inspectRuleSshHost, saveRuleHttpsCredential, selectRuleSshKey, trustRuleSshHost,
 } from "../../pack/rule-credentials.js";
+import { expandTilde } from "../../paths.js";
 import { withPackReconcileLock } from "../../sync/reconcile.js";
 import { resolveGitRemote } from "../../utils/git.js";
 import { rejectUnsupportedDryRun, textFlag } from "../args.js";
@@ -53,7 +54,7 @@ export async function credentials(context: CliContext): Promise<void> {
     if (expectedSource !== undefined && expectedSource !== configured) {
       throw new Error("The configured rule repository changed; reload its settings before using credentials");
     }
-    const source = configured ? resolveGitRemote(configured) : null;
+    const source = configured ? resolveGitRemote(configured, expandTilde(cfg.pack.localRepo, paths.homeDir)) : null;
     const requireSource = () => {
       if (!source) throw new Error("Configure the rule repository address first");
       validateRuleRemote(source, cfg.pack.branch);

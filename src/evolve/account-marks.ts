@@ -14,6 +14,15 @@
  * is a single authoritative lock implementation.
  * R1 O6: a present-but-corrupt/unreadable marks file fails CLOSED (throw) — never
  * silently treated as empty, which would let the next write wipe permanent marks.
+ * EN-E6 (deep-audit-20261216): structurally-valid files may still contain single
+ * invalid mark/lease entries (e.g. written by an older schema). Those entries are
+ * no longer silently dropped: they are appended (content-deduplicated, atomic,
+ * best-effort) to <privateDir>/agy-account-marks.quarantine.json and a structured
+ * Chinese warning is emitted (counts + file category only, never entry content or
+ * emails). The returned value still contains ONLY valid entries, the main marks
+ * file bytes are never touched by a read, and corrupt/invalid-structure files
+ * still fail closed. The plugin twin (paseo-plugin/server/account-marks.ts)
+ * delegates all I/O to the core CLI and mirrors the quarantine file name.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -35,6 +44,11 @@ export function accountMarksPath(paths: EvolverPaths): string {
   return path.join(paths.privateDir, "agy-account-marks.json");
 }
 
+/** EN-E6: quarantine file for invalid entries (twin name on the plugin side). */
+export function accountMarksQuarantinePath(paths: EvolverPaths): string {
+  return path.join(paths.privateDir, "agy-account-marks.quarantine.json");
+}
+
 /** R1 B1: dedicated marks lock — distinct from paths.lockFile (see module header). */
 export function accountMarksLockPath(paths: EvolverPaths): string {
   return path.join(paths.privateDir, "agy-account-marks.lock");
@@ -42,6 +56,53 @@ export function accountMarksLockPath(paths: EvolverPaths): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+interface QuarantineEntry { kind: "mark" | "lease"; value: unknown; quarantinedAt: string; }
+
+/** Canonical content key (sorted object keys) so dedup survives key reordering. */
+function quarantineKey(kind: "mark" | "lease", value: unknown): string {
+  const canonical = JSON.stringify(value, (_key, item: unknown) =>
+    isRecord(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
+  return kind + ":" + canonical;
+}
+
+/**
+ * EN-E6: append invalid entries to the quarantine file and warn. BEST-EFFORT:
+ * any failure here is reported but must never break the main read/write flow,
+ * and the main marks file is never modified. No entry content, email or other
+ * PII is ever echoed — only counts and the quarantine file name/category.
+ * Runs without the marks lock (readAccountMarks is also called INSIDE the lock;
+ * re-locking would deadlock); writeJsonAtomic keeps the file itself consistent.
+ */
+function quarantineInvalidEntries(paths: EvolverPaths, invalidMarks: unknown[], invalidLeases: unknown[]): void {
+  const total = invalidMarks.length + invalidLeases.length;
+  if (total === 0) return;
+  const summary = "账号标记文件发现 " + total + " 条非法条目（mark " + invalidMarks.length +
+    " 条、lease " + invalidLeases.length + " 条）";
+  try {
+    const file = accountMarksQuarantinePath(paths);
+    const existing = readJsonStrict<{ entries?: unknown }>(file);
+    const prior: QuarantineEntry[] = existing.ok && isRecord(existing.value) && Array.isArray(existing.value.entries)
+      ? existing.value.entries.filter((entry): entry is QuarantineEntry =>
+          isRecord(entry) && (entry.kind === "mark" || entry.kind === "lease") && typeof entry.quarantinedAt === "string")
+      : [];
+    const seen = new Set(prior.map((entry) => quarantineKey(entry.kind, entry.value)));
+    const added: QuarantineEntry[] = [];
+    const quarantinedAt = new Date().toISOString();
+    for (const [kind, values] of [["mark", invalidMarks], ["lease", invalidLeases]] as const) {
+      for (const value of values) {
+        const key = quarantineKey(kind, value);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        added.push({ kind, value, quarantinedAt });
+      }
+    }
+    if (added.length > 0) writeJsonAtomic(file, { entries: [...prior, ...added] });
+    console.error("[agent-evolver] " + summary + "，已隔离留存至 private 目录隔离文件 agy-account-marks.quarantine.json；合法条目不受影响，主标记文件未被修改。");
+  } catch {
+    console.error("[agent-evolver] " + summary + "，隔离写入失败（best-effort，不影响主流程）；请检查 private 目录的可写性。");
+  }
 }
 
 export function readAccountMarks(paths: EvolverPaths): AccountMarksFile {
@@ -59,10 +120,14 @@ export function readAccountMarks(paths: EvolverPaths): AccountMarksFile {
       (value.leases !== undefined && !Array.isArray(value.leases))) {
     throw new Error("账号标记文件结构非法，拒绝以空状态覆盖（fail-closed）: " + file);
   }
-  return {
-    marks: Array.isArray(value.marks) ? value.marks.filter(isMark) : [],
-    leases: Array.isArray(value.leases) ? value.leases.filter(isLease) : [],
-  };
+  const rawMarks = Array.isArray(value.marks) ? value.marks : [];
+  const rawLeases = Array.isArray(value.leases) ? value.leases : [];
+  const marks = rawMarks.filter(isMark);
+  const leases = rawLeases.filter(isLease);
+  if (marks.length !== rawMarks.length || leases.length !== rawLeases.length) {
+    quarantineInvalidEntries(paths, rawMarks.filter((mark) => !isMark(mark)), rawLeases.filter((lease) => !isLease(lease)));
+  }
+  return { marks, leases };
 }
 
 /**

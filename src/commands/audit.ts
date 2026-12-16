@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { collectSessionsAndIncidents, type CollectSummary } from "../collect/collector.js";
+import { collectSessionsAndIncidents, parseSinceMs, type CollectSummary } from "../collect/collector.js";
 import { unquoteJsonString } from "../collect/adapters/shared.js";
 import { isVerificationCommand } from "../collect/detectors.js";
 import {
@@ -188,6 +188,9 @@ export async function runPipelineAudit(config: EvolverConfig, paths: EvolverPath
   const timezone = config.schedule.timezone;
   const date = opts.date ?? formatDateInTimezone(new Date(), timezone);
   if (!isValidDateString(date)) throw new Error("Invalid audit date");
+  // Invalid --since must throw, never silently audit a full-history collection
+  // (CO-F14).
+  parseSinceMs(opts.since);
   const result = await collectSessionsAndIncidents(config, paths, {
     since: opts.since, dryRun: true, ignoreWatermarks: true,
   });
@@ -314,8 +317,12 @@ export async function runPipelineAudit(config: EvolverConfig, paths: EvolverPath
   });
 
   const scheduler = checkSchedulerHealth(config, { paths });
-  const preflightStatus = transportUnavailable || (scheduler.backend !== "none" && !scheduler.ok)
-    ? "warn" : scheduler.backend === "none" ? "info" : "ok";
+  // Failed collection sources are a first-class audit failure (CO-F15): an
+  // audit over incomplete evidence must not report ok:true / exit 0.
+  const collectionFailed = result.failedSources.length > 0;
+  const preflightStatus = collectionFailed ? "fail"
+    : transportUnavailable || (scheduler.backend !== "none" && !scheduler.ok)
+      ? "warn" : scheduler.backend === "none" ? "info" : "ok";
   const violationCounts = new Map<CheckName, number>();
   for (const item of violations) violationCounts.set(item.check, (violationCounts.get(item.check) ?? 0) + 1);
   const checks: DoctorCheck[] = CHECKS.map((name) => {
@@ -325,7 +332,9 @@ export async function runPipelineAudit(config: EvolverConfig, paths: EvolverPath
         detail: "runner=" + runner.adapter + (command ? executable ? " (found)" : " (not found)" : "") +
           (config.runner.reviewer ? "; reviewer=" + reviewer.adapter +
           (reviewerCommand ? reviewerExecutable ? " (found)" : " (not found)" : "") : "") +
-          "; scheduler backend=" + scheduler.backend + (scheduler.backend === "none" ? "" : scheduler.ok ? " (healthy)" : " (unhealthy)"),
+          "; scheduler backend=" + scheduler.backend + (scheduler.backend === "none" ? "" : scheduler.ok ? " (healthy)" : " (unhealthy)") +
+          (collectionFailed ? "; collection sources failed: " +
+            result.failedSources.map(({ source, error }) => source + " (" + error + ")").join(", ") : ""),
       };
     }
     const count = violationCounts.get(name) ?? 0;
@@ -337,7 +346,7 @@ export async function runPipelineAudit(config: EvolverConfig, paths: EvolverPath
     };
   });
   return {
-    ok: violations.length === 0,
+    ok: violations.length === 0 && !collectionFailed,
     summary: {
       sessions: result.sessionsCollected,
       arcs: result.arcsStitched,
@@ -345,6 +354,7 @@ export async function runPipelineAudit(config: EvolverConfig, paths: EvolverPath
       projectIncidents: Object.values(result.byProject ?? {}).reduce((sum, count) => sum + count, 0),
       prompts, maxPromptChars,
       adapterWarnings: result.warnings?.length ?? 0,
+      failedSources: result.failedSources,
     },
     checks,
     violations,

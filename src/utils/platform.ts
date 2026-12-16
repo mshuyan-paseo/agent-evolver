@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { quoteWindowsNativeArg } from "./windows-batch.mjs";
 
 export function isWindows(platform: NodeJS.Platform = process.platform): boolean {
   return platform === "win32";
@@ -93,5 +94,20 @@ export function createPortableSymlink(source: string, target: string, dest: stri
 }
 
 export function quoteHookCommandArg(value: string, platform: NodeJS.Platform = process.platform): string {
-  return isWindows(platform) ? '"' + value + '"' : "'" + value.replaceAll("'", "'\\''") + "'";
+  if (!isWindows(platform)) return "'" + value.replaceAll("'", "'\\''") + "'";
+  // CO-F20: bare double-quoting left embedded quotes unescaped and let cmd.exe
+  // expand %VAR% inside the argument. Embedded quotes/backslashes now use the
+  // single authoritative MSVCRT/CommandLineToArgvW escaping (windows-batch.mjs).
+  if (/[\0\r\n]/.test(value)) {
+    throw new Error("A Windows hook command argument cannot contain NUL or line breaks");
+  }
+  // cmd.exe expands %VAR% even inside double quotes and there is no reliable
+  // in-band escape (same class as '!' delayed expansion, which windows-batch
+  // also rejects). Fail closed instead of silently rewriting the command.
+  if (value.includes("%")) {
+    throw new Error(
+      "A Windows hook command argument cannot contain '%' (cmd.exe would expand %VAR% and rewrite the command at run time); " +
+      "move the Node/CLI/script paths to a location without '%'");
+  }
+  return quoteWindowsNativeArg(value);
 }

@@ -3520,7 +3520,7 @@ async function marksCliFixture(t: TestContext, response: { body: unknown; exit?:
 }
 
 test("P11 marks wrapper: list marshals to the CLI and forwards the structured result", async (t) => {
-  const marks = [p11Mark(crypto.randomUUID(), "a@b.com")];
+  const marks = [p11Mark(crypto.randomUUID(), "a@example.com")];
   const body = { ok: true, marks, provider: { available: true }, error: null };
   const f = await marksCliFixture(t, { body });
   const result = await manageAccountMarks({ action: "list" }, f.opts);
@@ -3570,7 +3570,7 @@ test("P11 marks wrapper: an invalid CLI payload is rejected and mapped to the fi
 
 test("P11 marks RPC: wrapper output satisfies the shared contract for every action", async (t) => {
   const id = crypto.randomUUID();
-  const body = { ok: true, marks: [p11Mark(id, "rpc@b.com")], provider: { available: true }, error: null };
+  const body = { ok: true, marks: [p11Mark(id, "rpc@example.com")], provider: { available: true }, error: null };
   const f = await marksCliFixture(t, { body });
   for (const input of [{ action: "list" }, { action: "clear", accountId: id }, { action: "clear-all" }] as const) {
     const parsedInput = evolverAccountMarksRpc.input.parse(input);
@@ -3593,7 +3593,7 @@ test("P11 marks: accountMarksFile resolves the core private marks path", async (
 const P11_DEGRADED_REASONS = ["discovery-missing", "discovery-invalid", "pid-dead", "connect-failed", "unauthorized", "version-mismatch", "hello-failed"] as const;
 
 test("P11 marks validator: every degraded provider reason is accepted and extra keys are stripped", () => {
-  const mark = p11Mark(crypto.randomUUID(), "v@b.com");
+  const mark = p11Mark(crypto.randomUUID(), "v@example.com");
   for (const reason of P11_DEGRADED_REASONS) {
     const parsed = parseAccountMarksResult({ ok: false, marks: [mark], provider: { available: false, reason, label: "标签" }, error: "x", extra: 1 });
     assert.deepEqual(parsed, { ok: false, marks: [mark], provider: { available: false, reason, label: "标签" }, error: "x" });
@@ -3617,8 +3617,8 @@ test("P11 marks validator: malformed payloads are rejected and mapped to the fix
     { ...good, provider: { available: false, reason: "pid-dead" } },   // label missing
     { ...good, provider: { available: false, reason: "pid-dead", label: 7 } },
     { ...good, provider: "available" },
-    { ...good, marks: [{ ...p11Mark(crypto.randomUUID(), "a@b.com"), reason: "quota" }] },
-    { ...good, marks: [{ ...p11Mark(crypto.randomUUID(), "a@b.com"), email: 1 }] },
+    { ...good, marks: [{ ...p11Mark(crypto.randomUUID(), "a@example.com"), reason: "quota" }] },
+    { ...good, marks: [{ ...p11Mark(crypto.randomUUID(), "a@example.com"), email: 1 }] },
     { ...good, marks: ["not-a-mark"] },
   ];
   for (const body of invalid) {

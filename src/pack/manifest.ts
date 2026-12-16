@@ -4,7 +4,7 @@ import path from "node:path";
 import type { PackManifest, PrincipleMeta, ProposedPrincipleChange, RevertedVersionRange } from "../types.js";
 import { writeFileAtomic, writeJsonAtomic } from "../utils/fs.js";
 import { compareSemverStrings, parseSemverTuple } from "../utils/git.js";
-import { escapeRegex } from "./lint-shared.js";
+import { escapeRegex, splitSectionsOutsideFences } from "./lint-shared.js";
 
 /**
  * Read and structurally validate manifest.json. Throws a clear, actionable
@@ -230,11 +230,12 @@ export function parseCoreSections(coreMarkdown: string): {
     cardsChunk = firstCard === -1 ? "" : coreMarkdown.slice(firstCard);
   }
 
-  const rawSections = cardsChunk.split(/^### /m).slice(1);
+  // PK-F11: only headings outside code fences are real principle cards.
+  const rawSections = splitSectionsOutsideFences(cardsChunk);
   const cards: ParsedCoreCard[] = [];
   for (const sec of rawSections) {
     const nl = sec.indexOf("\n");
-    const heading = (nl === -1 ? sec : sec.slice(0, nl)).trim();
+    const heading = (nl === -1 ? sec : sec.slice(0, nl)).replace(/^### /, "").trim();
     const body = (nl === -1 ? "" : sec.slice(nl + 1)).trim();
     const match = /^(P-[A-Z]+-\d{2})\s+(.+)$/.exec(heading);
     if (!match) continue;
@@ -255,18 +256,30 @@ export function formatPrincipleCardBody(change: ProposedPrincipleChange): string
 /** Replace known card fields in place without rebuilding surrounding Markdown blocks. */
 export function patchCoreCards(original: string, finalCards: ParsedCoreCard[]): string {
   const known = new Map(finalCards.map((card) => [card.id, card]));
-  const sections = [...original.matchAll(/^#{1,3} [^\r\n]+/gm)];
+  // PK-F11: collect headings outside code fences only, so a forged `### P-`
+  // heading inside a fence is never rewritten by a card patch.
+  const sections: Array<{ index: number; text: string }> = [];
+  let inFence = false;
+  let offset = 0;
+  for (const line of original.split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+    else if (!inFence) {
+      const m = /^#{1,3} [^\r\n]+/.exec(line);
+      if (m) sections.push({ index: offset, text: m[0] });
+    }
+    offset += line.length + 1;
+  }
   const field = /^- \*\*(触发|动作|反模式|自检)\*\*[:：][^\r\n]*/gm;
   let output = original.slice(0, sections[0]?.index ?? original.length);
   for (let index = 0; index < sections.length; index++) {
     const heading = sections[index]!;
     const span = original.slice(heading.index, sections[index + 1]?.index);
-    const identity = /^### ((?:P|PP)-[A-Z]+-\d{2})\s+(.+)$/.exec(heading[0]);
+    const identity = /^### ((?:P|PP)-[A-Z]+-\d{2})\s+(.+)$/.exec(heading.text);
     if (!identity) { output += span; continue; }
     const card = known.get(identity[1]!);
     if (!card) continue;
     known.delete(card.id);
-    const body = span.slice(heading[0].length);
+    const body = span.slice(heading.text.length);
     const changes = new Map([...card.body.matchAll(field)].map((match) => [match[1]!, match[0]]));
     const updated = body.replace(field, (line, key: string) => {
       const change = changes.get(key);

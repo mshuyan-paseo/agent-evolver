@@ -7,6 +7,7 @@ import type {
   ToolEvent,
 } from "../types.js";
 import { classifyToolCall, cleanUserText, isHumanUserTurn, stripPromptWrappers } from "./normalize.js";
+import { unwrapShellCommand } from "./adapters/shared.js";
 
 export { stripPromptWrappers } from "./normalize.js";
 
@@ -242,7 +243,9 @@ function withinThrashWindow(
  * `./node_modules/.bin/vitest` groups with `vitest`.
  */
 export function normalizeCommandKey(tc: ToolEvent): string {
-  const raw = (tc.command ?? tc.name).trim();
+  // Strip shell wrappers (bash -lc / sh -c / pwsh -Command / cmd /c) so the
+  // wrapped command groups with its bare form (CO-F4 normalization).
+  const raw = unwrapShellCommand((tc.command ?? tc.name).trim());
   if (!raw) return tc.name;
   let cmd = raw.toLowerCase().replace(/\s+/g, " ");
   cmd = cmd.replace(/\b(npm|yarn|pnpm|bun)\s+run\s+/g, "$1 ");
@@ -322,8 +325,9 @@ function shellSegments(command: string): string[] {
  */
 export function isVerificationCommand(command: string): boolean {
   for (const rawSegment of shellSegments(command)) {
-    const segment = rawSegment
-      .trim()
+    // Unwrap shell wrappers (bash -lc / sh -c / pwsh -Command / cmd /c) so the
+    // real command inside earns verification credit (CO-F2 / CO-F4).
+    const segment = unwrapShellCommand(rawSegment.trim())
       .replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, "")
       .replace(/^(?:sudo|time|env|nohup|exec)\s+/g, "");
     const executable = /^(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(segment);
@@ -760,11 +764,17 @@ export function matchesTargetMistakeClass(
 // ---------------------------------------------------------------------------
 
 const SKILL_PATH_RE = /(?:^|[\\/])(methodology-[A-Za-z0-9_-]+)[\\/]SKILL\.md$/i;
+/** Structured skill invocations: DSH `skill{name}` / Claude `Skill` / OpenCode `skill`. */
+const SKILL_TOOL_NAME_RE = /^skill$/i;
+const SKILL_INVOCATION_NAME_RE = /^methodology-[A-Za-z0-9_-]+$/i;
 
 /**
  * Scan turn tool-call file paths for methodology skill reads
  * (a `methodology-<name>` directory containing `SKILL.md`) and return
  * deduplicated skill names in first-seen order.
+ * Structured skill tool invocations (CO-F10) count as reach evidence too:
+ * adapters surface the invoked skill name on the tool call's `command` field
+ * because they carry no SKILL.md path.
  */
 export function extractSkillReads(turns: NormalizedTurn[]): string[] {
   const names = new Set<string>();
@@ -773,6 +783,10 @@ export function extractSkillReads(turns: NormalizedTurn[]): string[] {
       for (const fp of tc.filePaths ?? []) {
         const m = SKILL_PATH_RE.exec(fp.trim());
         if (m?.[1]) names.add(m[1]);
+      }
+      if (SKILL_TOOL_NAME_RE.test(tc.name) && typeof tc.command === "string") {
+        const invoked = tc.command.trim();
+        if (SKILL_INVOCATION_NAME_RE.test(invoked)) names.add(invoked);
       }
     }
   }

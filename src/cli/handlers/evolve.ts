@@ -1,5 +1,5 @@
 import path from "node:path";
-import { collectSessionsAndIncidents } from "../../collect/collector.js";
+import { collectSessionsAndIncidents, parseSinceMs } from "../../collect/collector.js";
 import { findRegisteredProject } from "../../commands/project.js";
 import { getGlobalDenylistPatterns, parseRunnerSpec } from "../../config.js";
 import { evaluateVersionEfficacy } from "../../evolve/eval.js";
@@ -22,6 +22,8 @@ import type { CliContext } from "../context.js";
 
 export async function collect({ flags, logRun, config, paths }: CliContext): Promise<void> {
   const dryRun = Boolean(flags["dry-run"]);
+  // Fail fast on an invalid --since before any collection work (CO-F14).
+  parseSinceMs(asString(flags.since));
   const summary = await logRun("collect", { disabled: dryRun }, async (log) => {
     const collected = await collectSessionsAndIncidents(config, paths, {
       since: asString(flags.since),
@@ -103,6 +105,9 @@ async function executeEvolve({ flags, config, globalVersion, logRun, paths }: Cl
     throw new Error(`Invalid --mode "${modeRaw}", expected daily or weekly`);
   }
   const date = validateDateFlag(flags);
+  // Strict ISO validation; an invalid --since must never silently collect all
+  // history (CO-F14). collectSessionsAndIncidents enforces the same contract.
+  parseSinceMs(asString(flags.since));
   const runnerOverride = asString(flags.runner);
   if (runnerOverride) {
     config.runner.primary = parseRunnerSpec(runnerOverride, config.runner.primary);
@@ -209,7 +214,9 @@ export async function rollback({ flags, config, paths, logRun, globalVersion, cl
   const revertTag = asString(flags.revert);
   if ((flags.to && !toTag) || (flags.revert && !revertTag)) throw new Error("Rollback selection requires a version");
   if (toTag && revertTag) throw new Error("--to and --revert select different rollback operations");
-  const remote = config.pack.remoteUrl && resolveGitRemote(config.pack.remoteUrl);
+  // PK-F3: resolve against the pack repo so a configured remote name wins over
+  // a same-named directory in the process CWD.
+  const remote = config.pack.remoteUrl && resolveGitRemote(config.pack.remoteUrl, packDir);
   const checkRemoteBase = () => {
     if (!config.syncModel?.pull.enabled || !remote) return;
     const env = ruleGitEnv(remote, paths, config.pack.credentials);

@@ -3,7 +3,7 @@ import { isPathWithin, resolveCrossPlatformPath, toPosixSlashes } from "../utils
 import fs from "node:fs";
 import path from "node:path";
 import { assertEvolutionEnabled, getGlobalDenylistPatterns } from "../config.js";
-import { expandTilde, resolveProjectPrivatePaths, resolveProjectRepoPaths, type EvolverPaths } from "../paths.js";
+import { expandTilde, listOpenCodeDbs, resolveProjectPrivatePaths, resolveProjectRepoPaths, type EvolverPaths } from "../paths.js";
 import { readManifest } from "../pack/manifest.js";
 import { readProjectManifest } from "../pack/project-pack.js";
 import type {
@@ -21,7 +21,7 @@ import type {
 import { appendJsonl, readJson, readJsonl, writeJsonAtomic } from "../utils/fs.js";
 import { gitResolveRepoRoot } from "../utils/git.js";
 import { withFileLockSync } from "../utils/lock.js";
-import { formatDateInTimezone } from "../utils/time.js";
+import { formatDateInTimezone, isValidDateString } from "../utils/time.js";
 import { collectAntigravitySessions } from "./adapters/antigravity.js";
 import { collectClaudeSessions } from "./adapters/claude.js";
 import { collectCodexSessions } from "./adapters/codex.js";
@@ -38,6 +38,34 @@ export interface CollectOptions {
   since?: string;
   dryRun?: boolean;
   ignoreWatermarks?: boolean;
+}
+
+/** ISO calendar date (YYYY-MM-DD) or full ISO datetime with explicit zone. */
+const SINCE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SINCE_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * Strict --since validation (CO-F14): an invalid value must throw instead of
+ * silently degrading to a full-history collection. Accepts a real ISO calendar
+ * date or an ISO 8601 datetime with an explicit timezone designator.
+ */
+export function parseSinceMs(since: string | undefined): number | undefined {
+  if (since === undefined) return undefined;
+  const value = since.trim();
+  if (!SINCE_DATE_RE.test(value) && !SINCE_DATETIME_RE.test(value)) {
+    throw new Error(
+      `Invalid --since "${since}": expected an ISO date (YYYY-MM-DD) or ISO datetime (YYYY-MM-DDTHH:mm:ssZ)`);
+  }
+  // Date.parse rolls impossible calendar dates over (2026-02-30 -> March);
+  // require a real calendar date for the day portion.
+  if (!isValidDateString(value.slice(0, 10))) {
+    throw new Error(`Invalid --since "${since}": not a real calendar date/time`);
+  }
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) {
+    throw new Error(`Invalid --since "${since}": not a real calendar date/time`);
+  }
+  return ms;
 }
 
 export interface CollectSummary {
@@ -242,7 +270,7 @@ export async function collectSessionsAndIncidents(
   const priorKeys = Object.keys(persisted.entries);
   const watermarkUpdates = new Map<string, WatermarkEntry>();
 
-  const sinceMs = opts?.since ? Date.parse(opts.since) : undefined;
+  const sinceMs = parseSinceMs(opts?.since);
   const paseoIndex =
     config.paseo.enabled === "off"
       ? undefined
@@ -251,7 +279,7 @@ export async function collectSessionsAndIncidents(
   const warnings: string[] = [];
   const failedSources: FailedSource[] = [];
   const adapterOpts = {
-    sinceMs: sinceMs && Number.isFinite(sinceMs) ? sinceMs : undefined,
+    sinceMs,
     ignoreWatermarks: Boolean(ignoreWatermarks || opts?.dryRun),
     paseoIndex,
     warnings,
@@ -284,15 +312,40 @@ export async function collectSessionsAndIncidents(
         failedSources.push({ source, error: summary });
       }
     };
-    try {
-      if (!fs.existsSync(input) && priorKeys.some((key) => key.startsWith(source + ":") || key.startsWith(source + "-"))) {
-        throw new Error("Previously collected source input is missing");
-      }
-      const batch = (await collect(input, localWatermarks, { ...adapterOpts, reportFailure }))
+    const ingest = async (inputPath: string): Promise<void> => {
+      const batch = (await collect(inputPath, localWatermarks, { ...adapterOpts, reportFailure }))
         .map((raw) => canonicalizeSession(raw, extractSkillReads))
         .filter((session) => !isInternalEvolverSession(session));
       for (const session of batch) allSessions.push(session);
-      bySource[source] = batch.length;
+      bySource[source] = (bySource[source] ?? 0) + batch.length;
+    };
+    try {
+      if (source === "opencode") {
+        // Main database plus channel variants (CO-F18); each keeps its own
+        // watermark key, and one failing database must not block the others.
+        const dbs = listOpenCodeDbs(paths);
+        for (const db of dbs) {
+          if (!fs.existsSync(db) && priorKeys.some((key) => key.startsWith("opencode:" + db))) {
+            throw new Error("Previously collected source input is missing");
+          }
+        }
+        const present = dbs.filter((db) => fs.existsSync(db));
+        if (present.length === 0 && priorKeys.some((key) => key.startsWith("opencode:"))) {
+          throw new Error("Previously collected source input is missing");
+        }
+        for (const db of present) {
+          try {
+            await ingest(db);
+          } catch (error) {
+            reportFailure(error);
+          }
+        }
+      } else {
+        if (!fs.existsSync(input) && priorKeys.some((key) => key.startsWith(source + ":") || key.startsWith(source + "-"))) {
+          throw new Error("Previously collected source input is missing");
+        }
+        await ingest(input);
+      }
       for (const [key, update] of Object.entries(localWatermarks.entries)) {
         if (!sameWatermark(update, baseline.entries[key])) watermarkUpdates.set(key, update);
       }

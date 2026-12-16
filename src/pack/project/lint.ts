@@ -8,6 +8,7 @@ import {
   KEBAB_CASE_RE,
   scanPackLeakage,
   skillSymlinkEscapes,
+  splitSectionsOutsideFences,
   validateMicroCardFields,
   validateSkillFrontmatter,
   VALID_PRINCIPLE_STATUSES,
@@ -135,10 +136,13 @@ function validateProjectCharter(
   // Parse all ### headings (also reject non-PP-* headings inside project charter)
   const parsedCards: ParsedCoreCard[] = [];
   const coreIdsSeen = new Set<string>();
-  const coreSections = charterText.split(/^### /m).slice(1);
+  // PK-F11 (project-side parity): only headings OUTSIDE code fences are real
+  // cards — a forged `### PP-` inside a fence must not inflate the count or
+  // trip heading validation. Same authoritative splitter as the global lint.
+  const coreSections = splitSectionsOutsideFences(charterText);
   for (const sec of coreSections) {
     const nl = sec.indexOf("\n");
-    const heading = (nl === -1 ? sec : sec.slice(0, nl)).trim();
+    const heading = (nl === -1 ? sec : sec.slice(0, nl)).replace(/^### /, "").trim();
     const body = (nl === -1 ? "" : sec.slice(nl + 1)).trim();
     const tokenMatch = /^(\S+)\s+(.+)$/.exec(heading);
     if (!tokenMatch) {

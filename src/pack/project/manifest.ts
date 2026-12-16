@@ -3,7 +3,7 @@ import { resolveProjectRepoPaths } from "../../paths.js";
 import type { ProjectBudget, ProjectEvolutionEntry, ProjectPackManifest } from "../../types.js";
 import { extractManagedBlockBody, writeJsonAtomic } from "../../utils/fs.js";
 import { parseSemverTuple } from "../../utils/git.js";
-import { skillSymlinkEscapes } from "../lint-shared.js";
+import { skillSymlinkEscapes, splitSectionsOutsideFences } from "../lint-shared.js";
 import { validRevertedVersionRanges, type ParsedCoreCard } from "../manifest.js";
 
 export const PROJECT_HARD_MAX_CHINESE_CHARS = 1500;
@@ -121,11 +121,13 @@ export function parseProjectCoreCards(markdown: string): {
     cardsChunk = firstCard === -1 ? "" : markdown.slice(firstCard);
   }
 
-  const rawSections = cardsChunk.split(/^### /m).slice(1);
+  // PK-F11 (project-side parity): only headings outside code fences are real
+  // principle cards (same authoritative splitter as the global parseCoreSections).
+  const rawSections = splitSectionsOutsideFences(cardsChunk);
   const cards: ParsedCoreCard[] = [];
   for (const sec of rawSections) {
     const nl = sec.indexOf("\n");
-    const heading = (nl === -1 ? sec : sec.slice(0, nl)).trim();
+    const heading = (nl === -1 ? sec : sec.slice(0, nl)).replace(/^### /, "").trim();
     const body = (nl === -1 ? "" : sec.slice(nl + 1)).trim();
     const match = PROJECT_HEADER_TITLE_RE.exec(`### ${heading}`);
     if (!match) continue;

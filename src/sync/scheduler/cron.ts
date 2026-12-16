@@ -10,6 +10,13 @@ const CRON_END = "# AGENT-EVOLVER:END";
 const COMMANDS = ["sync --quiet", "evolve --mode daily", "evolve --mode weekly"] as const;
 const CRON_TIME_FIELDS = /^(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+/;
 
+/**
+ * Single authoritative cron word quoting (SY-03): escape embedded single
+ * quotes and neutralize '%' (cron treats it as a command/stdin separator).
+ * Shared by the model path and the legacy v1 path.
+ */
+const quoted = (value: string) => `'${value.replaceAll("'", "'\\''").replaceAll("%", "\\%")}'`;
+
 function requireCronTimezoneSupport(opts?: SchedulerOptions): void {
   let supported = opts?.cronTimeZoneSupported;
   if (supported === undefined && !opts?.crontabRead && !opts?.crontabWrite) {
@@ -66,7 +73,6 @@ function installModelCron(config: EvolverConfig, paths: EvolverPaths, cliEntryPa
   if (!kinds.length) return { backend: "cron", filesWritten: [], cronLines, warnings };
   requireCronTimezoneSupport(opts);
   const zone = scheduleTimezone(config);
-  const quoted = (value: string) => `'${value.replaceAll("'", "'\\''").replaceAll("%", "\\%")}'`;
   const cmdPrefix = `AGENT_EVOLVER_HOME=${quoted(paths.evolverHome)} AGENT_EVOLVER_TEST_HOME=${quoted(paths.homeDir)} TZ=${quoted(zone)} ${quoted(nodeExecPath)} ${quoted(cliEntryPath)}`;
   const replacements = new Map<number, string[]>();
   const inserted: string[] = [];
@@ -191,12 +197,12 @@ function buildCronLines(
   cliEntryPath: string,
   nodeExecPath: string,
 ): string[] {
-  const envPrefix = `AGENT_EVOLVER_HOME='${paths.evolverHome}' AGENT_EVOLVER_TEST_HOME='${paths.homeDir}' TZ='${config.schedule.timezone}'`;
+  const envPrefix = `AGENT_EVOLVER_HOME=${quoted(paths.evolverHome)} AGENT_EVOLVER_TEST_HOME=${quoted(paths.homeDir)} TZ=${quoted(config.schedule.timezone)}`;
   const trigger = SCHEDULER_TRIGGER.join(" ");
   return [
-    `${config.schedule.syncCron} ${envPrefix} '${nodeExecPath}' '${cliEntryPath}' sync --quiet ${trigger}`,
-    `${config.schedule.dailyEvolveCron} ${envPrefix} '${nodeExecPath}' '${cliEntryPath}' evolve --mode daily ${trigger}`,
-    `${config.schedule.weeklyEvolveCron} ${envPrefix} '${nodeExecPath}' '${cliEntryPath}' evolve --mode weekly ${trigger}`,
+    `${config.schedule.syncCron} ${envPrefix} ${quoted(nodeExecPath)} ${quoted(cliEntryPath)} sync --quiet ${trigger}`,
+    `${config.schedule.dailyEvolveCron} ${envPrefix} ${quoted(nodeExecPath)} ${quoted(cliEntryPath)} evolve --mode daily ${trigger}`,
+    `${config.schedule.weeklyEvolveCron} ${envPrefix} ${quoted(nodeExecPath)} ${quoted(cliEntryPath)} evolve --mode weekly ${trigger}`,
   ];
 }
 

@@ -12,13 +12,21 @@ import fs from "node:fs";
 import path from "node:path";
 import type { EvolverPaths } from "../paths.js";
 import { runnerWorkRoot } from "./runner-invoke.js";
-import type { ProviderCredential } from "./account-provider.js";
+import { pidAlive, type ProviderCredential } from "./account-provider.js";
+import { readAccountMarks } from "./account-marks.js";
 
 const EXCLUDED_NAMES = new Set([
   "conversations", "brain", "log", "cache", "crashes", "daemon", "updater",
   "presence", "persistent_terminals", "conversation_summaries.db", "antigravity-oauth-token",
 ]);
 const STALE_HOME_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * EN-E7: owner marker written into every isolated home at creation. cleanupStaleHomes
+ * uses it (plus the marks-file leases) to prove a runner is still alive before any
+ * irreversible deletion — a suspended-but-live run older than 24h must survive.
+ */
+const OWNER_FILE = ".evolver-owner.json";
 
 export interface IsolatedHome {
   home: string;
@@ -90,6 +98,13 @@ export function createIsolatedHome(
     fs.mkdirSync(tokenDir, { recursive: true });
     const tokenFile = path.join(tokenDir, "antigravity-oauth-token");
     fs.writeFileSync(tokenFile, JSON.stringify(credential.agyTokenFile), { mode: 0o600 });
+    // EN-E7: record the owning pid so stale-home cleanup can verify liveness.
+    // Best-effort: a marker write failure must not fail the isolated run (the
+    // lease-based conservative guard in cleanupStaleHomes still covers it).
+    try {
+      fs.writeFileSync(path.join(home, OWNER_FILE),
+        JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }) + "\n", { mode: 0o600 });
+    } catch { /* best effort */ }
     const env: NodeJS.ProcessEnv = { ...base, HOME: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
     delete env.ANTIGRAVITY_CONFIG_REL_DIR;
     if (platform === "win32") env.USERPROFILE = home;
@@ -126,18 +141,55 @@ export function verifyIsolation(home: string, expectedEmail: string): IsolationV
   return { ok, actual };
 }
 
-/** Remove runner-work home-* / run-* dirs older than 24h (crash residue). */
+/**
+ * EN-E7 owner guard for one candidate directory:
+ * - "alive": marker pid is live → never delete (even if mtime > 24h).
+ * - "dead": marker pid is gone → safe to delete.
+ * - "unknown": marker present but unreadable/invalid → fail-safe, keep.
+ * - "absent": legacy dir (e.g. run-* created by runner-invoke) → the caller
+ *   applies the conservative live-lease check instead.
+ */
+function ownerGuard(full: string): "alive" | "dead" | "unknown" | "absent" {
+  let raw: string;
+  try { raw = fs.readFileSync(path.join(full, OWNER_FILE), "utf8"); }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "unknown"; }
+  try {
+    const pid = (JSON.parse(raw) as { pid?: unknown }).pid;
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return "unknown";
+    return pidAlive(pid) ? "alive" : "dead";
+  } catch { return "unknown"; }
+}
+
+/**
+ * Remove runner-work home-* / run-* dirs older than 24h (crash residue).
+ * EN-E7: before any deletion, verify liveness — a home whose owner marker pid is
+ * alive is NEVER removed (a run suspended > 24h is still running). Legacy dirs
+ * without a marker are only removed when no lease in the marks file belongs to a
+ * live pid (conservative: an unattributable dir may belong to that live run).
+ * If the marks file is corrupt/unreadable, fail safe and sweep nothing.
+ */
 export function cleanupStaleHomes(paths: EvolverPaths, now: number = Date.now()): string[] {
   const root = runnerWorkRoot(paths);
   let entries: fs.Dirent[];
   try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return []; }
+  let liveLeasePids: number[];
+  try {
+    // pidAlive regardless of the 2h lease TTL: a suspended-but-live pid still
+    // owns its run dir. readAccountMarks fails closed on corrupt files.
+    liveLeasePids = readAccountMarks(paths).leases.filter((lease) => pidAlive(lease.pid)).map((lease) => lease.pid);
+  } catch { return []; }
   const removed: string[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || !/^(home|run)-/.test(entry.name)) continue;
     const full = path.join(root, entry.name);
     try {
       const stat = fs.statSync(full);
-      if (now - stat.mtimeMs > STALE_HOME_MS) { fs.rmSync(full, { recursive: true, force: true }); removed.push(full); }
+      if (now - stat.mtimeMs <= STALE_HOME_MS) continue;
+      const guard = ownerGuard(full);
+      if (guard === "alive" || guard === "unknown") continue;
+      if (guard === "absent" && liveLeasePids.length > 0) continue;
+      fs.rmSync(full, { recursive: true, force: true });
+      removed.push(full);
     } catch { /* skip */ }
   }
   return removed;

@@ -60,7 +60,11 @@ const isDisabled = (overrides: string, label: string) =>
     .some((match) => match[1] === label && /^(true|disabled)$/.test(match[2]!));
 const launchdDomain = () => "gui/" + (process.getuid?.() ?? 0);
 
-/** Map a cron expression onto StartInterval / StartCalendarInterval XML. */
+/**
+ * Map a cron expression onto StartCalendarInterval XML. StartInterval is kept
+ * only as the warned fallback for unrecognized expressions: it is relative to
+ * load time (phase drift) and cannot express minute alignment (SY-04).
+ */
 function launchdScheduleXml(
   cronExpr: string,
   fallbackIntervalSeconds: number,
@@ -79,7 +83,10 @@ function launchdScheduleXml(
     const n = Number(hourStep[1]);
     const m = Number(min);
     if (n >= 1 && m >= 0 && m <= 59) {
-      return { xml: `  <key>StartInterval</key>\n  <integer>${n * 3600}</integer>` };
+      // Enumerate the cron hour step (0, n, 2n, ... < 24) as calendar slots so
+      // every fire keeps the configured minute and the wall-clock phase.
+      const hours = Array.from({ length: Math.ceil(24 / n) }, (_, i) => i * n).filter((h) => h < 24);
+      return { xml: launchdModelXml(hours.map((h) => `*:${h}:${m}`)) };
     }
     return fallback("invalid interval values");
   }

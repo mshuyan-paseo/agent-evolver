@@ -96,11 +96,48 @@ function readHardenSuggestionsCount(file: string): number {
   return result.ok && Array.isArray(result.value) ? result.value.length : 0;
 }
 
+/** PL-F7: hot-path bound. The core rotates runs.jsonl around 600 lines, but a
+ *  legacy or foreign file can be huge and status polls every 3s during upgrades.
+ *  Only the tail window is read; files within the window keep the exact count. */
+const RUNS_TAIL_WINDOW_BYTES = 1024 * 1024;
+
 function countRecentRuns(file: string): number {
-  return (readTextSafe(file) ?? "").split("\n").reduce((count, line) => {
-    try { return count + Number(runLogEntrySchema.safeParse(JSON.parse(line)).success); }
-    catch { return count; }
-  }, 0);
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, "r");
+    const size = fs.fstatSync(fd).size;
+    const start = Math.max(0, size - RUNS_TAIL_WINDOW_BYTES);
+    // One probe byte before the window distinguishes a line-boundary start
+    // (previous byte is \n: the first window line is complete) from a mid-line
+    // start (the first partial line must be dropped).
+    const probe = start > 0 ? 1 : 0;
+    const length = size - start + probe;
+    const buffer = Buffer.alloc(length);
+    let offset = 0;
+    while (offset < length) {
+      const read = fs.readSync(fd, buffer, offset, length - offset, start - probe + offset);
+      if (read === 0) break; // truncated or rotated mid-read
+      offset += read;
+    }
+    let text = buffer.subarray(0, offset).toString("utf8");
+    if (start > 0) {
+      if (text.charCodeAt(0) === 10) {
+        text = text.slice(1); // window begins exactly on a line boundary
+      } else {
+        const firstNewline = text.indexOf("\n");
+        if (firstNewline === -1) return 0;
+        text = text.slice(firstNewline + 1);
+      }
+    }
+    return text.split("\n").reduce((count, line) => {
+      try { return count + Number(runLogEntrySchema.safeParse(JSON.parse(line)).success); }
+      catch { return count; }
+    }, 0);
+  } catch {
+    return 0;
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* already closed */ } }
+  }
 }
 
 function listRollbackTags(repo: string): Promise<string[]> {

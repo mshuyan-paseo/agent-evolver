@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { compileDenylistPattern } from "../collect/redactor.js";
 import type { LintIssue } from "../types.js";
+import { SECRET_TOKEN_PATTERNS, URL_USERINFO_RE } from "../utils/secret-patterns.js";
 import { parseSkillFrontmatter } from "../utils/yaml.js";
 
 export { compileDenylistPattern } from "../collect/redactor.js";
@@ -12,14 +13,16 @@ export function matchesDenylistPattern(text: string, pattern: RegExp): boolean {
 
 export const REQUIRED_CARD_FIELDS = ["**触发**", "**动作**", "**反模式**", "**自检**"] as const;
 
-export const SECRET_PATTERNS: ReadonlyArray<{ code: string; regex: RegExp; label: string }> = [
-  { code: "LEAK_API_KEY", regex: /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}/, label: "OpenAI-style API key" },
-  { code: "LEAK_GH_TOKEN", regex: /\bgh[pousr]_[A-Za-z0-9]{16,}\b/, label: "GitHub token" },
-  { code: "LEAK_AWS_KEY", regex: /\bAKIA[0-9A-Z]{16}\b/, label: "AWS access key" },
-  { code: "LEAK_SLACK_TOKEN", regex: /\bxox[baprs]-[A-Za-z0-9-]{12,}/, label: "Slack token" },
-  { code: "LEAK_PRIVATE_KEY", regex: /-----BEGIN [A-Z ]*PRIVATE KEY-----/, label: "PEM private key" },
-  { code: "LEAK_BEARER", regex: /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i, label: "Bearer credential" },
-];
+/**
+ * PK-F1: the publish lint gate consumes the SINGLE authoritative credential
+ * pattern contract (src/utils/secret-patterns.ts). Codes are preserved and
+ * extended (LEAK_GITHUB_PAT / LEAK_GITLAB_PAT / LEAK_SLACK_APP / LEAK_BASIC_AUTH);
+ * regexes are non-global so repeated `.test` never drifts via lastIndex.
+ */
+export const SECRET_PATTERNS: ReadonlyArray<{ code: string; regex: RegExp; label: string }> = SECRET_TOKEN_PATTERNS;
+
+/** Non-global view of the shared URL-embedded password matcher for lint. */
+const URL_USERINFO_TEST_RE = new RegExp(URL_USERINFO_RE.source, URL_USERINFO_RE.flags.replace("g", ""));
 
 export const PERSONAL_PATH_PATTERNS: ReadonlyArray<{ regex: RegExp; label: string }> = [
   { regex: /\/mnt\/host-[a-z]\//i, label: "host mount path (/mnt/host-*)" },
@@ -54,6 +57,29 @@ export function stripCodeFences(text: string): string {
     if (!inFence) out.push(line);
   }
   return out.join("\n");
+}
+
+/**
+ * PK-F11: split `text` into sections at `### ` heading lines that sit OUTSIDE
+ * code fences. Fence semantics match stripCodeFences exactly. Unlike
+ * `text.split(/^### /m)`, section strings keep their full heading line and
+ * original bytes (fenced content included), so a forged `### P-` heading
+ * inside a fence can never inflate the principle count or be patched.
+ */
+export function splitSectionsOutsideFences(text: string): string[] {
+  const sections: string[] = [];
+  let current: string[] | undefined;
+  let inFence = false;
+  for (const line of text.split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+    else if (!inFence && /^### /.test(line)) {
+      if (current) sections.push(current.join("\n"));
+      current = [];
+    }
+    if (current) current.push(line);
+  }
+  if (current) sections.push(current.join("\n"));
+  return sections;
 }
 
 /** Line-anchored matcher for `- **字段**：内容` (full-width or ASCII colon). */
@@ -274,6 +300,19 @@ export function scanPackLeakage(
             : `Secret leakage detected (${label}) in ${file}`,
         });
       }
+    }
+
+    // PK-F1: URL-embedded passwords are part of the same shared contract.
+    if (URL_USERINFO_TEST_RE.test(text)) {
+      const label = "URL-embedded password";
+      issues.push({
+        severity: "error",
+        code: "LEAK_URL_PASSWORD",
+        file,
+        message: scope === "global"
+          ? `Detected potential ${label} in ${file}`
+          : `Secret leakage detected (${label}) in ${file}`,
+      });
     }
 
     const forbiddenWord = checkForbiddenTerms ? BUILTIN_FORBIDDEN_WORD_RE.exec(text) : null;

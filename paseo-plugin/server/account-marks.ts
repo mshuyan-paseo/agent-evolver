@@ -11,6 +11,12 @@
  * read-modify-write of <dataHome>/private/agy-account-marks.json (preserving leases)
  * and the provider discovery/hello probe; a corrupt/unreadable marks file fails
  * CLOSED there with a fixed Chinese message (no private paths echoed).
+ * EN-E6 (deep-audit-20261216): invalid single entries inside a structurally-valid
+ * marks file are quarantined and warned about by the CORE CLI (appended to
+ * <dataHome>/private/agy-account-marks.quarantine.json, content-deduplicated,
+ * best-effort, counts-only Chinese warning — no entry content/PII). This wrapper
+ * only mirrors the quarantine file NAME for diagnostics/tests; it never reads or
+ * writes marks/quarantine state itself and parseAccountMarksResult stays strict.
  *
  * ZERO third-party runtime dependencies (v0.13.0): the root repository tests import
  * this module directly without `paseo-plugin/node_modules` installed, so every import
@@ -31,6 +37,16 @@ export type AccountMarksResult = z.infer<typeof evolverAccountMarksRpc.output>;
 /** Path of the core marks file (kept for diagnostics/tests; the CLI owns all I/O). */
 export function accountMarksFile(evolverHome: string): string {
   return path.join(resolveDataHome(evolverHome), "private", "agy-account-marks.json");
+}
+
+/**
+ * EN-E6 twin of the core's accountMarksQuarantinePath (src/evolve/account-marks.ts):
+ * the file name MUST stay identical on both sides (guarded by the root
+ * r6-f1-p11-flow twin assertions). Invalid entries are quarantined by the core
+ * CLI; this helper only addresses the file for diagnostics/tests.
+ */
+export function accountMarksQuarantineFile(evolverHome: string): string {
+  return path.join(resolveDataHome(evolverHome), "private", "agy-account-marks.quarantine.json");
 }
 
 export interface AccountMarksOptions {

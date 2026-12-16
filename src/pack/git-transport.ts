@@ -25,7 +25,9 @@ export function ruleGitEnv(source: string, paths: EvolverPaths, credentials?: Pa
   if (protocol === "https" && credentials?.https.mode === "managed") {
     return managedHttpsTransport(source, paths, runtime).env;
   }
-  return { ...(runtime?.env ?? process.env), GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" };
+  // PK-F5: the non-managed fallback strips the same dangerous transport vars
+  // (GIT_SSL_NO_VERIFY / GIT_TRACE / GIT_CURL_VERBOSE / ASKPASS) as managed mode.
+  return ruleCredentialEnv(runtime);
 }
 
 export type RuleRemoteProbe =

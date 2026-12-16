@@ -53,7 +53,17 @@ export function ensureDir(dirPath: string): void {
   fs.mkdirSync(dirPath, { recursive: true });
 }
 
-export function writeFileAtomic(filePath: string, content: string | Buffer, mode?: number): void {
+/** Optional durability controls for atomic writes (PK-F12 / PK-I4). */
+export interface AtomicWriteOptions {
+  /**
+   * fsync the temp file before the final rename so a power loss cannot leave
+   * the renamed file empty/truncated (NTFS journals metadata, not data).
+   * Default false keeps the historical fast path byte-for-byte unchanged.
+   */
+  fsync?: boolean;
+}
+
+export function writeFileAtomic(filePath: string, content: string | Buffer, mode?: number, opts?: AtomicWriteOptions): void {
   const dir = path.dirname(filePath);
   ensureDir(dir);
   const tmpPath = path.join(
@@ -62,6 +72,10 @@ export function writeFileAtomic(filePath: string, content: string | Buffer, mode
   );
   try {
     fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode });
+    if (opts?.fsync) {
+      const fd = fs.openSync(tmpPath, "r+");
+      try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    }
     renameSyncWithRetry(tmpPath, filePath);
   } catch (error) {
     try { fs.rmSync(tmpPath, { force: true }); }
@@ -115,8 +129,8 @@ export function readJsonStrict<T>(filePath: string): ReadJsonStrictResult<T> {
   }
 }
 
-export function writeJsonAtomic(filePath: string, obj: unknown): void {
-  writeFileAtomic(filePath, `${JSON.stringify(obj, null, 2)}\n`);
+export function writeJsonAtomic(filePath: string, obj: unknown, opts?: AtomicWriteOptions): void {
+  writeFileAtomic(filePath, `${JSON.stringify(obj, null, 2)}\n`, undefined, opts);
 }
 
 export function appendJsonl(filePath: string, record: unknown): void {
@@ -172,6 +186,10 @@ export function copyTreePreservingLinks(src: string, dest: string, filter?: (sou
 export function copyDirAtomic(srcDir: string, destDir: string, opts?: { preserveSymlinks?: boolean }): void {
   const parent = path.dirname(destDir);
   ensureDir(parent);
+  // PK-F12: recover any interrupted previous swap (orphan .bak/.tmp) before
+  // starting a new one, so a crash between the two renames never leaves dest
+  // missing or stale residue behind.
+  recoverInterruptedDirSwap(destDir);
   const token = `${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
   const tmpDir = path.join(parent, `.tmp-${path.basename(destDir)}-${token}`);
   const bakDir = path.join(parent, `.bak-${path.basename(destDir)}-${token}`);
@@ -200,6 +218,62 @@ export function copyDirAtomic(srcDir: string, destDir: string, opts?: { preserve
   }
 }
 
+function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+/**
+ * PK-F12: detect and recover the interrupted state of a two-step directory
+ * swap (`dest → .bak-…` then `.tmp-… → dest`). A crash between the renames
+ * leaves dest MISSING with an orphan `.bak-<name>-<pid>-<token>`; a crash
+ * before the swap leaves orphan `.tmp-…` copies. On invocation (or startup):
+ * - when dest is missing and a backup owned by a dead (or this) process
+ *   exists, the newest backup is renamed back to dest;
+ * - remaining orphan backups and temp copies of dead owners are removed;
+ * - entries owned by a LIVE other process are left alone (an in-flight swap
+ *   from a concurrent writer must not be disturbed).
+ */
+export function recoverInterruptedDirSwap(destDir: string): void {
+  const parent = path.dirname(destDir);
+  const base = path.basename(destDir);
+  let entries: fs.Dirent[];
+  try { entries = fs.readdirSync(parent, { withFileTypes: true }); }
+  catch { return; }
+  const ownedByDeadOrSelf = (name: string, prefix: string): boolean => {
+    if (!name.startsWith(prefix)) return false;
+    // ONLY our exact `<pid>-<8 hex>` token format may be recovered. Foreign
+    // staging dirs that merely share the prefix (e.g. the syncer's live
+    // `.tmp-pack-<random>` source directory) must never be touched.
+    const token = /^(\d+)-[0-9a-f]{8}$/.exec(name.slice(prefix.length));
+    if (!token) return false;
+    const pid = Number(token[1]);
+    return pid === process.pid || !pidAlive(pid);
+  };
+  const baks = entries.filter((e) => e.isDirectory() && ownedByDeadOrSelf(e.name, `.bak-${base}-`))
+    .map((e) => path.join(parent, e.name));
+  const tmps = entries.filter((e) => e.isDirectory() && ownedByDeadOrSelf(e.name, `.tmp-${base}-`))
+    .map((e) => path.join(parent, e.name));
+  if (baks.length === 0 && tmps.length === 0) return;
+  const destMissing = !fs.lstatSync(destDir, { throwIfNoEntry: false });
+  if (destMissing && baks.length > 0) {
+    baks.sort((a, b) => fs.lstatSync(b).mtimeMs - fs.lstatSync(a).mtimeMs);
+    renameSyncWithRetry(baks[0]!, destDir);
+    baks.shift();
+  }
+  for (const dir of [...baks, ...tmps]) fs.rmSync(dir, { recursive: true, force: true });
+}
+
+/**
+ * PK-F10: a managed-block body must never embed a controlled BEGIN/END marker
+ * line — findManagedRegions would mispair it and silently truncate or duplicate
+ * the block (truncation injection). Inline mentions that are not standalone
+ * marker lines remain legal.
+ */
+const CONTROLLED_MARKER_LINE_RE =
+  /^[ \t]*<!--[ \t]*[A-Z][A-Z0-9._-]*:(?:BEGIN|END)(?:[ \t]+[^>\r\n]*)?[ \t]*-->[ \t]*$/;
+
 export function formatManagedBlock(
   version: string,
   body: string,
@@ -207,6 +281,14 @@ export function formatManagedBlock(
   markerPrefix = DEFAULT_MANAGED_MARKER
 ): string {
   const cleanBody = body.trim().replace(/\r\n/g, "\n").replace(/\n/g, eol);
+  const prefix = escapeMarkerRegex(markerPrefix);
+  const begin = new RegExp(`^[ \\t]*<!--[ \\t]*${prefix}:BEGIN(?:[ \\t]+[^>\\r\\n]*)?[ \\t]*-->[ \\t]*$`);
+  const end = new RegExp(`^[ \\t]*<!--[ \\t]*${prefix}:END[ \\t]*-->[ \\t]*$`);
+  for (const line of cleanBody.split(eol)) {
+    if (begin.test(line) || end.test(line) || CONTROLLED_MARKER_LINE_RE.test(line)) {
+      throw new Error("Managed block body must not embed controlled BEGIN/END marker lines");
+    }
+  }
   return [
     `<!-- ${markerPrefix}:BEGIN version="${version}" -->`,
     cleanBody,
@@ -342,7 +424,7 @@ export function removeManagedBlock(
 
 export function listFilesRecursive(
   dirPath: string,
-  opts?: { skipDirs?: Set<string> }
+  opts?: { skipDirs?: Set<string>; onSymlink?: (fullPath: string) => void }
 ): string[] {
   if (!fs.existsSync(dirPath)) return [];
   const skip = opts?.skipDirs ?? new Set([".git", "node_modules"]);
@@ -354,6 +436,7 @@ export function listFilesRecursive(
       const full = path.join(current, ent.name);
       if (ent.isDirectory()) walk(full);
       else if (ent.isFile()) results.push(full);
+      else if (ent.isSymbolicLink()) opts?.onSymlink?.(full);
     }
   };
   walk(dirPath);

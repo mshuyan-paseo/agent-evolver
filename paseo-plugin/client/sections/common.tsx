@@ -91,7 +91,7 @@ export function ActionButton({
       })}>
       <Text numberOfLines={1} style={{
         color: primary ? colors.accentForeground : variant === "danger" ? colors.statusDanger : colors.foreground,
-        fontSize: small ? 13 : 14,
+        fontSize: small ? (theme.fontSize?.sm ?? 13) : (theme.fontSize?.base ?? 14),
         fontWeight: "600",
       }}>
         {label}
@@ -165,10 +165,10 @@ export function FieldRow({ label, hint, error, stacked, theme, children }: Field
     paddingHorizontal: 16, paddingVertical: 14, minHeight: 54,
   }}>
     <View style={stacked ? undefined : { flex: 1, minWidth: 0 }}>
-      <Text style={{ color: colors.foreground, fontSize: 15 }}>{label}</Text>
-      {hint ? <Text style={{ color: colors.foregroundMuted, fontSize: 13, lineHeight: 18, marginTop: 2 }}>{hint}</Text> : null}
+      <Text style={{ color: colors.foreground, fontSize: theme.fontSize?.lg ?? 15 }}>{label}</Text>
+      {hint ? <Text style={{ color: colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13, lineHeight: 18, marginTop: 2 }}>{hint}</Text> : null}
       {error ? <Text accessibilityRole="alert" style={{
-        color: colors.statusDanger, fontSize: 13, lineHeight: 18, marginTop: 2,
+        color: colors.statusDanger, fontSize: theme.fontSize?.sm ?? 13, lineHeight: 18, marginTop: 2,
       }}>{error}</Text> : null}
     </View>
     {children}
@@ -198,7 +198,7 @@ export function SelectRow<Value extends string = string>({
         alignItems: "center", justifyContent: "space-between", gap: 8,
         backgroundColor: selected ? colors.surface2 : pressed ? colors.surface1 : "transparent",
       })}>
-      <Text style={{ flex: 1, fontSize: 14, color: colors.foreground, fontWeight: selected ? "600" : "400" }}>
+      <Text style={{ flex: 1, fontSize: theme.fontSize?.base ?? 14, color: colors.foreground, fontWeight: selected ? "600" : "400" }}>
         {option.label}
       </Text>
       {selected && <Icon name="Check" size={16} color={colors.accent} />}
@@ -214,7 +214,7 @@ export function SelectRow<Value extends string = string>({
           borderColor: expanded ? colors.accent : colors.border,
           backgroundColor: pressed ? colors.surface2 : "transparent", opacity: disabled ? 0.45 : 1,
         })}>
-        <Text numberOfLines={1} ellipsizeMode="tail" style={{ color: colors.foreground, fontSize: 14, flexShrink: 1 }}>
+        <Text numberOfLines={1} ellipsizeMode="tail" style={{ color: colors.foreground, fontSize: theme.fontSize?.base ?? 14, flexShrink: 1 }}>
           {selectedLabel}
         </Text>
         <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
@@ -244,7 +244,7 @@ export function InputRow({
       secureTextEntry={secure} autoComplete={secure ? "off" : undefined}
       accessibilityLabel={label} style={[{
         borderWidth: 1, borderColor: error ? colors.statusDanger : colors.border,
-        backgroundColor: colors.surface2, color: colors.foreground, fontSize: 14, opacity: disabled ? 0.5 : 1,
+        backgroundColor: colors.surface2, color: colors.foreground, fontSize: theme.fontSize?.base ?? 14, opacity: disabled ? 0.5 : 1,
       }, stacked ? {
         width: "100%", minHeight: 38, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10,
       } : {
@@ -269,7 +269,7 @@ export function ActionRow({ label, hint, error, actionLabel, onPress, disabled, 
         backgroundColor: pressed ? colors.surface2 : "transparent", alignItems: "center", justifyContent: "center",
         flexShrink: 0, opacity: disabled ? 0.45 : 1,
       })}>
-      <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 14, fontWeight: "500" }}>{actionLabel}</Text>
+      <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "500" }}>{actionLabel}</Text>
     </Pressable>
   </FieldRow>;
 }
@@ -289,7 +289,7 @@ export function Pill({ label, tone, theme }: { label: string; tone: "success" | 
   const color = tone === "success" ? colors.statusSuccess : tone === "warning" ? colors.statusWarning
     : tone === "danger" ? colors.statusDanger : colors.foregroundMuted;
   return <View style={{ borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2, backgroundColor: colors.surface2 }}>
-    <Text style={{ color, fontSize: 12, fontWeight: "600" }}>{label}</Text>
+    <Text style={{ color, fontSize: theme.fontSize?.sm ?? 12, fontWeight: "600" }}>{label}</Text>
   </View>;
 }
 
@@ -302,7 +302,7 @@ export function Confirm({
   return (
     <Modal title={title} open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <Modal.Content>
-        {note ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14, lineHeight: 21 }}>{note}</Text> : null}
+        {note ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.base ?? 14, lineHeight: 21 }}>{note}</Text> : null}
         {/* U5: callers pass an explicit card whose direct children are the dialog rows,
             so the host card draws a divider between each row. Confirm never wraps children. */}
         {children}
@@ -355,7 +355,7 @@ export function TabBar<Id extends string>({ items, value, onChange, theme, compa
             })}>
             <Text numberOfLines={1} style={{
               color: active ? colors.foreground : colors.foregroundMuted,
-              fontSize: compact ? 13 : 14,
+              fontSize: compact ? (theme.fontSize?.sm ?? 13) : (theme.fontSize?.base ?? 14),
               minWidth: 0,
               fontWeight: active ? "600" : "500",
             }}>
@@ -379,7 +379,7 @@ export function NeedsCore({ title, theme, onOpenMaintenance }: { title: string; 
 }
 
 export function JsonText({ value, theme }: { value: unknown; theme: Theme }) {
-  return <Text selectable style={{ color: theme.colors.foreground, fontSize: 13, lineHeight: 20, padding: 14 }}>
+  return <Text selectable style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 13, lineHeight: 20, padding: 14 }}>
     {JSON.stringify(value, null, 2)}
   </Text>;
 }

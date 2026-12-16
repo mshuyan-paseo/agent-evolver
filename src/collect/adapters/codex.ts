@@ -6,6 +6,7 @@ import type {
   ToolEvent,
   WatermarkStore,
 } from "../../types.js";
+import { decompressMultiFrameZstd } from "../../utils/zstd.js";
 import { extractSkillReads } from "../detectors.js";
 import type { AdapterOptions } from "./claude.js";
 import {
@@ -31,8 +32,25 @@ export function collectCodexSessions(
     if (depth > 5) return;
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) walk(full, depth + 1);
-      else if (ent.isFile() && ent.name.endsWith(".jsonl")) rolloutFiles.push(full);
+      if (ent.isDirectory()) {
+        // Codex 0.178.0 migration staging areas are transient internal state,
+        // not session rollouts (CO-F1). head.tmp may also appear as a file.
+        if (ent.name === "rollout-migrations" || ent.name === "pending" ||
+            ent.name === "staged" || ent.name === "head.tmp") continue;
+        walk(full, depth + 1);
+      } else if (ent.isFile()) {
+        if (ent.name === "head.tmp") continue;
+        // The 0.178.0 paginated physical format is not yet stable; never guess
+        // its structure — skip safely with an explicit warning (CO-F1).
+        if (ent.name.endsWith(".paginated.zstd") || ent.name === "paginated.zstd") {
+          opts?.warnings?.push(
+            `codex: skipping unsupported paginated rollout format (structure not yet stable): ${ent.name}`);
+          continue;
+        }
+        if (ent.name.endsWith(".jsonl") || ent.name.endsWith(".jsonl.zst") || ent.name.endsWith(".jsonl.zstd")) {
+          rolloutFiles.push(full);
+        }
+      }
     }
   };
   walk(sessionsDir, 0);
@@ -51,7 +69,17 @@ export function collectCodexSessions(
       continue;
     }
 
-    const parsed = parseCodexRollout(filePath, opts?.paseoIndex);
+    let parsed: NormalizedSession | null;
+    try {
+      parsed = parseCodexRollout(filePath, opts?.paseoIndex);
+    } catch (err) {
+      // Surface decode failures instead of silently dropping the session;
+      // other rollouts in this source still collect (mirrors dsh adapter).
+      const detail = err instanceof Error ? err.message : String(err);
+      if (opts?.reportFailure) opts.reportFailure(detail);
+      else opts?.warnings?.push("codex: " + detail);
+      continue;
+    }
     if (!parsed) continue;
     if (opts?.sinceMs && Date.parse(parsed.endedAt) < opts.sinceMs) continue;
 
@@ -140,7 +168,19 @@ function parseCodexRollout(
   filePath: string,
   paseoIndex?: AdapterOptions["paseoIndex"]
 ): NormalizedSession | null {
-  const raw = fs.readFileSync(filePath, "utf8");
+  let raw: string;
+  if (filePath.endsWith(".jsonl.zst") || filePath.endsWith(".jsonl.zstd")) {
+    try {
+      raw = decompressMultiFrameZstd(filePath);
+    } catch (err) {
+      // Surface decode failures (including old Node runtimes without zstd)
+      // instead of silently dropping the session forever (CO-F1).
+      const detail = "failed to decompress codex rollout: " + (err instanceof Error ? err.message : String(err));
+      throw new Error(detail);
+    }
+  } else {
+    raw = fs.readFileSync(filePath, "utf8");
+  }
   const objs: Array<Record<string, unknown>> = [];
   for (const line of raw.split("\n")) {
     const value = parseJsonObject(line);
@@ -150,7 +190,7 @@ function parseCodexRollout(
   const mirroredEvents = mirroredEventIndexes(objs);
 
   const agentIdMap = agentIdToSessionIdFromIndex(paseoIndex);
-  let sessionId = path.basename(filePath, ".jsonl");
+  let sessionId = path.basename(filePath).replace(/\.jsonl(?:\.zst|\.zstd)?$/, "");
   let cwd: string | null = null;
   let model: string | null = null;
   let startedAt = "";

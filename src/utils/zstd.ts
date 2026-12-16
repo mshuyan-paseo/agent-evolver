@@ -6,6 +6,14 @@ const ZSTD_MAGIC = 0xfd2fb528;
 const DICT_ID_SIZES = [0, 1, 2, 4];
 
 /**
+ * True when this Node runtime exposes the built-in zstd decoder
+ * (Node >= 23.8). Older runtimes must fall back to the external `zstd` CLI.
+ */
+export function hasNativeZstd(): boolean {
+  return typeof (zlib as { zstdDecompressSync?: unknown }).zstdDecompressSync === "function";
+}
+
+/**
  * Decompresses multi-frame concatenated zstd streams (such as DSH session.v4.jsonl.zstd).
  * Node's zlib can stop after the first frame. Walk the RFC 8878 frame
  * structure to give it exactly one standard frame at a time.
@@ -74,9 +82,14 @@ export function decompressMultiFrameZstd(filePath: string): string {
   const buf = fs.readFileSync(filePath);
   if (buf.length === 0) return "";
 
+  if (hasNativeZstd()) {
+    try {
+      return decompressMultiFrameZstdBuffer(buf);
+    } catch {
+      // Corrupt/unusual framing: fall through to the external decoder.
+    }
+  }
   try {
-    return decompressMultiFrameZstdBuffer(buf);
-  } catch {
     return execFileSync("zstd", ["-dc", filePath], {
       windowsHide: true,
       timeout: 30_000,
@@ -84,5 +97,14 @@ export function decompressMultiFrameZstd(filePath: string): string {
       maxBuffer: 64 * 1024 * 1024,
       stdio: ["ignore", "pipe", "pipe"],
     });
+  } catch (error) {
+    if (!hasNativeZstd()) {
+      throw new Error(
+        "zstd decompression unavailable: this Node runtime lacks zlib.zstdDecompressSync " +
+        "(requires Node >= 23.8) and the external zstd CLI fallback failed; " +
+        "upgrade Node or install zstd. Cause: " + (error instanceof Error ? error.message : String(error)),
+      );
+    }
+    throw error;
   }
 }

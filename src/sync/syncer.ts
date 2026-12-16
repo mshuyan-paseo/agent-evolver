@@ -49,7 +49,7 @@ import { withFileLockSync } from "../utils/lock.js";
 import { appendRunLog, resolveRunTrigger } from "../utils/run-log.js";
 import { antigravityHookPresent, claudeHookPresent } from "./hooks.js";
 import { readPendingRuleConflicts, updatePendingRuleConflict, type PendingRuleConnection } from "./conflict-state.js";
-import { ruleDirectoryRecoveryRoot, snapshotRuleDirectory } from "./directory-recovery.js";
+import { pruneRuleDirectoryRecoveries, ruleDirectoryRecoveryRoot, snapshotRuleDirectory } from "./directory-recovery.js";
 import { collectStagingPackPaths, validatePackPaths } from "./pack-paths.js";
 import { reconcilePackLocked, withPackReconcileLock, type ReconcileOptions, type ReconcileOutcome, type ReconcileResult } from "./reconcile.js";
 import { carryAppliedRuleChange, clearAppliedRuleChange, confirmAppliedRuleMerge, publishAppliedRuleChangeLocked, readAppliedRuleChange,
@@ -369,7 +369,7 @@ export async function connectRuleSourceLocked(sourceLocation: string, paths: Evo
     const localRepo = expandTilde(view.pack.localRepo, paths.homeDir);
     if (opts.useCurrentTarget && (!view.syncModel.pull.enabled || !view.pack.remoteUrl ||
         (opts.checkOnOpen && !view.syncModel.pull.checkOnOpen))) return { status: "pull-disabled" };
-    const source = resolveGitRemote(opts.useCurrentTarget ? view.pack.remoteUrl! : sourceLocation);
+    const source = resolveGitRemote(opts.useCurrentTarget ? view.pack.remoteUrl! : sourceLocation, localRepo);
     const branch = opts.useCurrentTarget ? view.pack.branch : opts.branch ?? view.pack.branch;
     validateRuleRemote(source, branch);
     const authorizedTarget = opts.retry?.target ?? opts.target;
@@ -426,16 +426,18 @@ export async function connectRuleSourceLocked(sourceLocation: string, paths: Evo
 
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "evolver-rule-connect-"));
     const staging = path.join(work, "pack");
+    const snapshotWarnings: string[] = [];
     try {
       const reconciliation = await prepareRuleConnection(staging, localRepo, hasLocal, runtime, paths, source, incoming, env, opts.runnerOptions);
       if (reconciliation.reason === "ai-conflict-pending") {
         const prior = readPendingRuleConflicts(paths).connection;
-        const recoveryId = prior?.binding === binding ? prior.recoveryId : snapshotRuleDirectory(localRepo, paths, staging);
+        const recoveryId = prior?.binding === binding ? prior.recoveryId : snapshotRuleDirectory(localRepo, paths, staging, snapshotWarnings);
         updatePendingRuleConflict(paths, "connection", { source, branch, policy, binding, incoming, recoveryId,
           attemptedAt: new Date().toISOString(), ...(confirmRequired ? { approved: binding } : {}),
           ...(authorizedTarget ? { target: authorizedTarget, baseConfig: opts.retry?.baseConfig ?? recorded } : {}),
           ...(opts.persist === false && !authorizedTarget ? { transient: true } : {}) });
-        return { status: "pending-conflict", local, incoming, recoveryId };
+        return { status: "pending-conflict", local, incoming, recoveryId,
+          ...(snapshotWarnings.length ? { warnings: snapshotWarnings } : {}) };
       }
       // P5: read-only pre-validation before any side effect (push readiness,
       // recovery snapshot, publication write) so an invalid source fails fast.
@@ -455,7 +457,7 @@ export async function connectRuleSourceLocked(sourceLocation: string, paths: Evo
             runGit(["ls-files", "--stage"], { cwd: localRepo }) !== index))) {
         throw new Error("Rule source preview changed; request a new preview");
       }
-      const recoveryId = hasLocal ? snapshotRuleDirectory(localRepo, paths) : undefined;
+      const recoveryId = hasLocal ? snapshotRuleDirectory(localRepo, paths, undefined, snapshotWarnings) : undefined;
       const publication = readAppliedRuleChange(paths);
       if (recoveryId && sourceChanged && publication && path.resolve(publication.repo) === path.resolve(localRepo)) {
         writeJsonAtomic(path.join(ruleDirectoryRecoveryRoot(paths), recoveryId, "publication.json"), publication);
@@ -481,7 +483,8 @@ export async function connectRuleSourceLocked(sourceLocation: string, paths: Evo
           (publication.head === local || publication.release?.head === local)) clearAppliedRuleChange(paths);
       try { updatePendingRuleConflict(paths, "connection", undefined); }
       catch { synced.warnings = [...(synced.warnings ?? []), "Rule connection completed but its old retry record could not be removed"]; }
-      return { ...synced, status: "connected", local: gitHeadHash(localRepo), incoming, recoveryId };
+      return { ...synced, status: "connected", local: gitHeadHash(localRepo), incoming, recoveryId,
+        ...(snapshotWarnings.length ? { warnings: [...snapshotWarnings, ...(synced.warnings ?? [])] } : {}) };
     } finally {
       fs.rmSync(work, { recursive: true, force: true });
     }
@@ -530,7 +533,7 @@ export function previewPullOnlyRole(previous: EvolverConfig, next: EvolverConfig
   const local = roleObservation(previous, paths);
   const generation = local.localGeneration;
   if (!generation.commits.length && !generation.reviews.length && !generation.worktree) return;
-  const source = resolveGitRemote(next.pack.remoteUrl!);
+  const source = resolveGitRemote(next.pack.remoteUrl!, local.cwd);
   const branch = next.pack.branch;
   validateRuleRemote(source, branch);
   let incoming: string | null = null;
@@ -554,7 +557,7 @@ export function applyPullOnlyOverwriteLocked(previous: EvolverConfig, next: Evol
   if (local.git && !fs.lstatSync(path.join(local.cwd, ".git")).isDirectory()) {
     throw new Error("Cannot overwrite a linked rule worktree; keep it instead");
   }
-  const source = resolveGitRemote(next.pack.remoteUrl!);
+  const source = resolveGitRemote(next.pack.remoteUrl!, local.cwd);
   const env = ruleGitEnv(source, paths, next.pack.credentials);
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "evolver-pull-only-"));
   try {
@@ -574,14 +577,20 @@ export function applyPullOnlyOverwriteLocked(previous: EvolverConfig, next: Evol
     }
     const legacy = legacySkillSnapshot(local.cwd, readJson<SyncStateExtended>(paths.syncStateFile, EMPTY_STATE));
     const pending = readAppliedRuleChange(paths);
-    if (pending) writeJsonAtomic(path.join(path.dirname(backup), "publication.json"), pending);
+    // SY-08: only back up a receipt owned by this repository (same guard as
+    // connectRuleSource); another repo's publication must never be archived here.
+    if (pending && path.resolve(pending.repo) === path.resolve(local.cwd)) {
+      writeJsonAtomic(path.join(path.dirname(backup), "publication.json"), pending);
+    }
     activatePack(candidate, local.cwd, next, "Incoming rules failed validation");
     const result = syncNowUnlocked(next, paths, { noPull: true, cliEntryPath, force: true }, {
       result: { status: "fast-forward", aiMergedFiles: [], autoMergedFiles: [], pushed: false, warnings: [] },
       remote: { head: confirmed.incoming, tag: null, source },
     }, legacy);
     if (result.incompleteTargets.length) throw new Error("Remote rules installed but deployment incomplete; configuration unchanged (recovery " + recoveryId + ")");
-    clearAppliedRuleChange(paths);
+    // SY-08: never clear another repository's publication receipt.
+    const applied = readAppliedRuleChange(paths);
+    if (applied && path.resolve(applied.repo) === path.resolve(local.cwd)) clearAppliedRuleChange(paths);
     return recoveryId;
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 }
@@ -603,7 +612,7 @@ export function subscribePack(
       if (latest.schemaVersion === 2) throw new Error("A v2 rule source must use the safe Git connection");
     }
     const localRepo = expandTilde(config.pack.localRepo, paths.homeDir);
-    const resolvedSource = resolveGitRemote(sourceLocation);
+    const resolvedSource = resolveGitRemote(sourceLocation, localRepo);
     let recovery: string | undefined;
 
     if (path.resolve(localRepo) !== resolvedSource) {
@@ -656,7 +665,7 @@ export function pushAppliedRollback(config: EvolverConfig, paths: EvolverPaths, 
   }
   if (!config.publish.autoGitPush || (config.schemaVersion !== 2 && !config.publish.autoGitCommitTag)) return false;
   const localRepo = expandTilde(config.pack.localRepo, paths.homeDir);
-  const remote = config.pack.remoteUrl && resolveGitRemote(config.pack.remoteUrl);
+  const remote = config.pack.remoteUrl && resolveGitRemote(config.pack.remoteUrl, localRepo);
   const transport = remote ? ruleGitEnv(remote, paths, config.pack.credentials) : undefined;
   return gitPush(localRepo, config.pack.branch, tag, remote, transport);
 }
@@ -698,7 +707,7 @@ export function withPackWriteLockAsync<T>(
   });
 }
 
-async function retryPendingRollbackLocked(config: EvolverConfig, paths: EvolverPaths, reconcile: ReconcileOptions) {
+async function retryPendingRollbackLocked(config: EvolverConfig, paths: EvolverPaths, reconcile: ReconcileOptions, warnings: string[]) {
   const pending = readPendingRuleConflicts(paths).rollback;
   if (!pending || pending.repo !== expandTilde(config.pack.localRepo, paths.homeDir) || pending.branch !== config.pack.branch) return;
   try {
@@ -710,7 +719,12 @@ async function retryPendingRollbackLocked(config: EvolverConfig, paths: EvolverP
     const synced = syncNowUnlocked(config, paths, { noPull: true, force: true });
     if (!synced.incompleteTargets.length) pushAppliedRollback(config, paths, result.result.newTag);
     return synced;
-  } catch { /* Keep the existing version and retry record if authorization or validation no longer matches. */ }
+  } catch (error) {
+    // SY-07: keep the existing version and retry record, but never swallow the
+    // failure silently — surface a structured warning like the drift check does.
+    warnings.push("Pending rule rollback retry failed; the existing version and retry record are retained: " +
+      ((error as Error).message.split("\n")[0] ?? "unknown error"));
+  }
 }
 
 function remoteTtlFresh(config: EvolverConfig, paths: EvolverPaths, opts: SyncNowOptions | undefined, state: SyncStateExtended): boolean {
@@ -762,7 +776,7 @@ function bootstrapWithRecovery(localRepo: string, config: EvolverConfig, paths: 
   if (!physicalRelative || (!physicalRelative.startsWith(".." + path.sep) && physicalRelative !== ".." && !path.isAbsolute(physicalRelative))) {
     throw new Error("规则包真实目录与恢复存储重叠，不能安全接管");
   }
-  const source = resolveGitRemote(config.pack.remoteUrl!);
+  const source = resolveGitRemote(config.pack.remoteUrl!, localRepo);
   ensureDir(path.dirname(absolute));
   const staging = fs.mkdtempSync(path.join(path.dirname(absolute), ".tmp-pack-"));
   const backupRoot = path.join(paths.privateDir, "recovery");
@@ -774,7 +788,11 @@ function bootstrapWithRecovery(localRepo: string, config: EvolverConfig, paths: 
     copyTreePreservingLinks(absolute, path.join(backup, "pack"));
     writeJsonAtomic(path.join(backup, "snapshot.json"), { id, source: absolute, reason: "non-git-pack" });
     activatePack(staging, absolute, config);
-    return "已自动初始化 Git 规则包，原目录已备份至 " + backup;
+    // SY-09: bound the recovery store; a prune failure is reported, not fatal.
+    let note = "";
+    try { pruneRuleDirectoryRecoveries(paths); }
+    catch { note = "（旧恢复快照暂未清理，下次检查将自动重试）"; }
+    return "已自动初始化 Git 规则包，原目录已备份至 " + backup + note;
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }
@@ -801,6 +819,14 @@ export async function syncWithReconciliation(
 async function syncRulesWithReconciliation(
   config: EvolverConfig, paths: EvolverPaths, opts: SyncNowOptions, reconcile: ReconcileOptions,
 ): Promise<SyncNowResult> {
+  const warnings: string[] = [];
+  const synced = await syncRulesWithReconciliationAttempt(config, paths, opts, reconcile, warnings);
+  return warnings.length ? { ...synced, warnings: [...warnings, ...(synced.warnings ?? [])] } : synced;
+}
+
+async function syncRulesWithReconciliationAttempt(
+  config: EvolverConfig, paths: EvolverPaths, opts: SyncNowOptions, reconcile: ReconcileOptions, warnings: string[],
+): Promise<SyncNowResult> {
   const pending = readPendingRuleConflicts(paths).connection;
   if (pending && !opts.noPull && (!opts.ifStale || config.syncModel?.pull.checkOnOpen)) {
     try {
@@ -811,9 +837,17 @@ async function syncRulesWithReconciliation(
           if (!scheduler.ok) throw new Error("Recovered rule connection configuration was not saved because task changes failed");
         } });
       if ("syncedTargets" in retried && retried.syncedTargets) return retried;
-      if (retried.status === "pending-conflict") return { skipped: true, reason: "ai-conflict-pending", pulled: false,
-        version: null, syncedTargets: [], incompleteTargets: [], skippedTargets: [] };
-    } catch { /* Retain the pending snapshot. Existing subscriptions may still sync. */ }
+      if (retried.status === "pending-conflict") {
+        const retryWarnings = "warnings" in retried ? retried.warnings : undefined;
+        return { skipped: true, reason: "ai-conflict-pending", pulled: false,
+          version: null, syncedTargets: [], incompleteTargets: [], skippedTargets: [],
+          ...(retryWarnings?.length ? { warnings: retryWarnings } : {}) };
+      }
+    } catch (error) {
+      // SY-07: retain the pending snapshot, but report why the retry failed.
+      warnings.push("Pending rule connection retry failed; the pending snapshot is retained and existing subscriptions may still sync: " +
+        ((error as Error).message.split("\n")[0] ?? "unknown error"));
+    }
   }
   const view = config.syncModel;
   const packDir = expandTilde(config.pack.localRepo, paths.homeDir);
@@ -836,7 +870,7 @@ async function syncRulesWithReconciliation(
     if (opts.noPull) return syncNowUnlocked(config, paths, opts);
     if (config.syncModel && (!config.syncModel.pull.enabled || (opts.ifStale && !config.syncModel.pull.checkOnOpen))) {
       if (!opts.ifStale) {
-        const retried = await retryPendingRollbackLocked(config, paths, reconcile);
+        const retried = await retryPendingRollbackLocked(config, paths, reconcile, warnings);
         if (retried) return retried;
       }
       return { skipped: true, reason: "pull-disabled", pulled: false, version: null,
@@ -871,7 +905,7 @@ async function syncRulesWithReconciliation(
         version: readManifest(localRepo).packVersion, warnings: [warning] };
       logRecovery(paths, config, result.warnings);
       return syncNowUnlocked(config, paths, { ...opts, ifStale: false, noPull: true }, { result,
-        remote: { head: gitHeadHash(localRepo)!, tag: null, source: resolveGitRemote(config.pack.remoteUrl!) } }, legacy);
+        remote: { head: gitHeadHash(localRepo)!, tag: null, source: resolveGitRemote(config.pack.remoteUrl!, localRepo) } }, legacy);
     }
     logRecovery(paths, config, outcome.result.warnings);
     if (config.schemaVersion === 2 && outcome.result.status === "merged") {
@@ -882,7 +916,7 @@ async function syncRulesWithReconciliation(
     let synced = syncNowUnlocked(config, paths, { ...opts, ifStale: false, noPull: true }, outcome, legacy);
     if (config.schemaVersion !== 2 || outcome.result.status === "failed" || synced.incompleteTargets.length || !before) return synced;
     confirmAppliedRuleMerge(paths, localRepo, gitHeadHash(localRepo));
-    const retried = await retryPendingRollbackLocked(config, paths, reconcile);
+    const retried = await retryPendingRollbackLocked(config, paths, reconcile, warnings);
     if (retried) synced = { ...retried, reconcile: synced.reconcile, pulled: synced.pulled };
     if (synced.incompleteTargets.length) return synced;
     if (readPendingRuleConflicts(paths).rollback && config.syncModel?.push.enabled) {
@@ -977,7 +1011,7 @@ function syncNowUnlocked(
   let legacyInstalledSkills = pulled ? previousSkills : undefined;
 
   if (config.pack.remoteUrl && !opts?.noPull) {
-    const remoteUrl = resolveGitRemote(config.pack.remoteUrl);
+    const remoteUrl = resolveGitRemote(config.pack.remoteUrl, localRepo);
     const isRemoteGit =
       !fs.existsSync(remoteUrl) || isGitRepo(remoteUrl) || isBareGitRepo(remoteUrl);
 

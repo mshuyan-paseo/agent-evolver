@@ -12,6 +12,8 @@ import {
   KEBAB_CASE_RE,
   scanPackLeakage,
   skillSymlinkEscapes,
+  splitSectionsOutsideFences,
+  stripCodeFences,
   validateMicroCardFields,
   validateSkillFrontmatter,
   VALID_PRINCIPLE_STATUSES,
@@ -70,6 +72,16 @@ function validateManifest(manifest: PackManifest | null, issues: LintIssue[]): v
   if (manifest && Array.isArray(manifest.skills)) {
     for (const skill of manifest.skills) {
       if (skill && typeof skill.name === "string" && skill.name.length > 0) {
+        // PK-F13: align with the project-side DUPLICATE_SKILL_NAME gate — a
+        // duplicated manifest skill name drifts the name→path mapping.
+        if (skillNames.has(skill.name)) {
+          issues.push({
+            severity: "error",
+            code: "DUPLICATE_SKILL_NAME",
+            file: "manifest.json",
+            message: `Duplicate skill name "${skill.name}" in manifest.json`,
+          });
+        }
         skillNames.add(skill.name);
       }
     }
@@ -254,7 +266,9 @@ function validateCore(
     });
   }
 
-  const coreCards = [...coreText.matchAll(PRINCIPLE_HEADING_RE)].map((m) => ({
+  // PK-F11: principle headings are parsed only OUTSIDE code fences, so a
+  // forged `### P-` heading inside a fence cannot inflate principleCount.
+  const coreCards = [...stripCodeFences(coreText).matchAll(PRINCIPLE_HEADING_RE)].map((m) => ({
     id: m[1]!,
     title: m[2]!.trim(),
   }));
@@ -295,11 +309,11 @@ function validateCore(
 
   // Per-card micro-structure, non-empty fields (outside code fences), and
   // per-principle Chinese-character hard budget (heading excluded).
-  const sections = coreText.split(/^### /m).slice(1);
+  const sections = splitSectionsOutsideFences(coreText);
   for (const sec of sections) {
     const nl = sec.indexOf("\n");
     const firstLine = nl === -1 ? sec : sec.slice(0, nl);
-    const idMatch = /^(P-[A-Z]+-\d{2})\b/.exec(firstLine);
+    const idMatch = /^### (P-[A-Z]+-\d{2})\b/.exec(firstLine);
     if (!idMatch) continue;
     const pid = idMatch[1]!;
     const body = nl === -1 ? "" : sec.slice(nl + 1);
@@ -495,9 +509,40 @@ function validateSkills(packDir: string, manifest: PackManifest | null, issues: 
   return skillCount;
 }
 
-function* packLeakageSources(packDir: string): Iterable<{ file: string; text: string }> {
-  for (const absFile of listFilesRecursive(packDir)) {
+/**
+ * PK-F6: the zero-leak scan must not be bypassed by non-critical symlinks.
+ * A link pointing OUTSIDE the pack is a hard error (its referent would never
+ * be scanned); a link pointing inside the pack is read through so secrets
+ * cannot hide behind a link into an otherwise-skipped directory.
+ */
+function* packLeakageSources(packDir: string, issues: LintIssue[]): Iterable<{ file: string; text: string }> {
+  const links: string[] = [];
+  for (const absFile of listFilesRecursive(packDir, { onSymlink: (full) => links.push(full) })) {
     yield { file: path.relative(packDir, absFile), text: fs.readFileSync(absFile, "utf8") };
+  }
+  for (const link of links) {
+    const rel = path.relative(packDir, link);
+    let target: string;
+    try {
+      target = path.resolve(path.dirname(link), fs.readlinkSync(link));
+    } catch {
+      issues.push({
+        severity: "error", code: "LEAK_SYMLINK_ESCAPE", file: rel,
+        message: `Unreadable symbolic link cannot be leak-scanned: ${rel}`,
+      });
+      continue;
+    }
+    if (escapesDir(path.resolve(packDir), target)) {
+      issues.push({
+        severity: "error", code: "LEAK_SYMLINK_ESCAPE", file: rel,
+        message: `Symbolic link points outside the pack and bypasses the zero-leak scan: ${rel}`,
+      });
+      continue;
+    }
+    const st = fs.statSync(target, { throwIfNoEntry: false });
+    if (st?.isFile()) {
+      yield { file: rel, text: fs.readFileSync(link, "utf8") };
+    }
   }
 }
 
@@ -526,7 +571,7 @@ export function lintPack(packDir: string, opts?: LintOptions): LintResult {
   validateManifest(manifest, issues);
   const coreStats = validateCore(corePath, manifest, issues);
   const skillCount = validateSkills(packDir, manifest, issues, opts);
-  scanPackLeakage(packLeakageSources(packDir), issues, {
+  scanPackLeakage(packLeakageSources(packDir, issues), issues, {
     scope: "global",
     extraDenylist: opts?.extraDenylist,
     checkForbiddenTerms: true,

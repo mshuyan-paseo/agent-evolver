@@ -1,4 +1,9 @@
 import { isCaseInsensitivePath } from "../utils/platform.js";
+import {
+  SECRET_KEY_RE,
+  SECRET_KEY_VALUE_RE,
+  redactSecretTokens,
+} from "../utils/secret-patterns.js";
 
 export interface RedactOptions {
   homeDir: string;
@@ -17,21 +22,12 @@ export interface RedactOptions {
   focusPattern?: RegExp | string;
 }
 
-const SECRET_REGEXES: RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b/g,
-  /\bgh[pousr]_[A-Za-z0-9]{16,}\b/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bxox[baprs]-[A-Za-z0-9-]{12,}\b/g,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b/gi,
-];
-
-const SECRET_KEYS = "password|passwd|secret|token|api[_-]?key|access[_-]?key";
-const SECRET_KEY_RE = new RegExp("^(?:" + SECRET_KEYS + ")$", "i");
-const SECRET_KEY_VALUE_RE = /(?<![\w"'-])(--)?(["']?)(password|passwd|secret|token|api[_-]?key|access[_-]?key)\2([ \t]*[:=][ \t]*)(\[[^\]\r\n]*\]|"(?:\\[^\r\n]|[^"\\\r\n]){6,}"|'[^'\r\n]{6,}'|(?!\[)[^\s'"<>,;{}]{6,})/gi;
+// Credential key names, assignment shapes and token patterns come from the
+// single authoritative shared contract (utils/secret-patterns.ts, CO-F8):
+// the collector redactor, publish lint gate, public rollback sanitizer and
+// push-check display layer must never drift apart again.
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|1?\d\d?)\b/g;
-const HIGH_ENTROPY_TOKEN_RE = /\b(?=[A-Za-z0-9_-]{32,}\b)(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z0-9_-]{32,}\b/g;
 
 /**
  * IPv6 addresses (full, compressed, and leading/trailing `::` forms).
@@ -181,8 +177,9 @@ export function redactText(input: string, opts: RedactOptions): string {
     return `<REDACTED:SECRET_${n}>`;
   };
   out = mapSecretAssignments(out, secretLabel);
-  for (const re of SECRET_REGEXES) out = out.replace(re, secretLabel);
-  out = out.replace(HIGH_ENTROPY_TOKEN_RE, (full: string) => secretLabel(full));
+  // Shared token patterns (PEM/sk-/gh*/github_pat_/glpat-/AKIA/xox*/xapp-/
+  // Bearer/Basic), URL-embedded passwords, then the high-entropy catch-all.
+  out = redactSecretTokens(out, secretLabel);
 
   // 2. Custom denylist patterns: `/regex/flags` syntax or plain literals.
   //    An invalid /regex/ gracefully degrades to a literal match.

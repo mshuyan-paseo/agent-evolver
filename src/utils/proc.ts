@@ -1,8 +1,11 @@
-import { execFileSync, type ExecFileSyncOptions, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
+import { spawnSync, type ExecFileSyncOptions } from "node:child_process";
+import { Worker } from "node:worker_threads";
+import crypto from "node:crypto";
+import os from "node:os";
 import { getEnvCaseInsensitive, isWindows } from "./platform.js";
 import fs from "node:fs";
 import path from "node:path";
-import { quoteWindowsNativeArg, windowsCmdInvocation, CMD_SWITCHES } from "./windows-batch.mjs";
+import { quoteWindowsNativeArg, windowsCmdInvocation, CMD_SWITCHES, withUtf8CodePageLine } from "./windows-batch.mjs";
 
 export { quoteWindowsCmdArg } from "./windows-batch.mjs";
 
@@ -99,6 +102,13 @@ export function unwrapWindowsCmdShim(cmdPath: string): CliInvocation {
 export interface ExecCliSyncOptions extends ExecFileSyncOptions, ExecutableOptions {
   /** Use these stdin arguments for a batch shim, long prompt, or option-like prompt. */
   windowsPrompt?: { text: string; stdinArgs?: string[] };
+  /**
+   * A pre-aborted signal fails fast with AbortError. Like Node's own sync exec
+   * APIs, a running synchronous call blocks its thread's event loop, so an abort
+   * raised on that same thread cannot be observed mid-flight; an abort stored
+   * from another thread before/while the worker runs IS honored (tree kill).
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -135,8 +145,257 @@ export function planCliInvocation(
   return { command, args: fullArgs, viaShell, input };
 }
 
+/**
+ * EN-E2: decode child output bytes for diagnostics. UTF-8 first; when the text
+ * contains replacement characters (the signature of a GBK/ANSI code page on
+ * zh-CN Windows), retry with TextDecoder("gbk") and prefer it when it decodes
+ * cleanly. Node >= 24 ships full ICU, so "gbk" is available; the try/catch keeps
+ * stripped-ICU builds working (utf8 fallback). Never throws.
+ */
+export function decodeDiagnosticBytes(bytes: Buffer): string {
+  const utf8 = bytes.toString("utf8");
+  if (!utf8.includes("\uFFFD")) return utf8;
+  try {
+    const gbk = new TextDecoder("gbk").decode(bytes);
+    if (!gbk.includes("\uFFFD")) return gbk;
+  } catch { /* ICU without gbk support: keep the utf8 interpretation. */ }
+  return utf8;
+}
+
+// ---------------------------------------------------------------------------
+// EN-E1: whole-process-tree termination for the synchronous CLI executor.
+//
+// execFileSync's timeout/kill only terminates the DIRECT child: under a Windows
+// cmd.exe batch wrapper the node grandchild (the actual LLM runner) survives as
+// an orphan and keeps consuming quota/writing files. The executor below keeps
+// the exact execCliSync contract (synchronous string return, execFileSync-shaped
+// errors) but runs the child from a dedicated worker thread so a timer can kill
+// the WHOLE tree while the calling thread blocks:
+//   - Windows: taskkill /PID <pid> /T /F (same approach as the plugin's
+//     core-lifecycle stopTree, which is async and cannot be reused here).
+//   - POSIX: the child is spawned detached (process-group leader) and the group
+//     is signalled: kill(-pid, SIGTERM), escalating to SIGKILL after 1s.
+// The main thread waits with Atomics.wait (same primitive as utils/lock.ts) and
+// supervises the worker with a heartbeat + hard deadline so a dead worker can
+// never hang the caller; on supervision failure it best-effort kills the tree.
+// ---------------------------------------------------------------------------
+
+const EXEC_WORKER_SOURCE = `
+"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawn, spawnSync } = require("node:child_process");
+const { workerData } = require("node:worker_threads");
+const command = workerData.command;
+const args = workerData.args;
+const opts = workerData.opts;
+// Int32 slots: 0=state (0 running, 1 result ready, 2 fatal), 1=heartbeat,
+// 2=child pid, 3=abort flag (set from the calling thread's abort listener).
+const state = new Int32Array(workerData.sab);
+const windows = process.platform === "win32";
+let finished = false;
+let escalation = null;
+const heartbeat = setInterval(() => { Atomics.add(state, 1, 1); }, 500);
+function decode(buf) {
+  const utf8 = buf.toString("utf8");
+  if (!utf8.includes("\\uFFFD")) return utf8;
+  try { const gbk = new TextDecoder("gbk").decode(buf); if (!gbk.includes("\\uFFFD")) return gbk; } catch (e) {}
+  return utf8;
+}
+function finish(result) {
+  if (finished) return;
+  finished = true;
+  clearInterval(heartbeat);
+  if (escalation) clearTimeout(escalation);
+  try { fs.writeFileSync(workerData.resultFile, JSON.stringify(result)); Atomics.store(state, 0, 1); }
+  catch (e) { Atomics.store(state, 0, 2); }
+  Atomics.notify(state, 0);
+}
+function killTree(child) {
+  const pid = child.pid;
+  if (typeof pid !== "number" || pid <= 0) return;
+  if (windows) {
+    const systemRoot = process.env.SystemRoot;
+    const taskkill = systemRoot ? path.join(systemRoot, "System32", "taskkill.exe") : "taskkill.exe";
+    try { spawnSync(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 8000 }); } catch (e) {}
+    try { child.kill("SIGKILL"); } catch (e) {}
+  } else {
+    try { process.kill(-pid, "SIGTERM"); } catch (e) { try { child.kill("SIGTERM"); } catch (e2) {} }
+    escalation = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try { process.kill(-pid, "SIGKILL"); } catch (e) { try { child.kill("SIGKILL"); } catch (e2) {} }
+      }
+    }, 1000);
+  }
+}
+function spawnErrorResult(e) {
+  return { ok: false, error: { message: "spawnSync " + command + " " + (e.code || e.message || "ERROR"),
+    code: e.code, errno: e.errno, syscall: e.syscall, path: e.path, status: null, signal: null, stdout: "", stderr: "" } };
+}
+try {
+  const stdio = opts.stdio === undefined ? "pipe" : opts.stdio;
+  const stdinMode = Array.isArray(stdio) ? stdio[0] : stdio;
+  const child = spawn(command, args, {
+    cwd: opts.cwd, env: opts.env, uid: opts.uid, gid: opts.gid,
+    shell: false, windowsHide: true,
+    windowsVerbatimArguments: opts.windowsVerbatimArguments === true,
+    detached: !windows,
+    stdio: [opts.input !== undefined ? "pipe" : stdinMode,
+      Array.isArray(stdio) ? stdio[1] : stdio,
+      Array.isArray(stdio) ? stdio[2] : stdio],
+  });
+  if (typeof child.pid === "number") Atomics.store(state, 2, child.pid);
+  const maxBuffer = typeof opts.maxBuffer === "number" && opts.maxBuffer > 0 ? opts.maxBuffer : 1024 * 1024;
+  const chunks = { stdout: [], stderr: [] };
+  const sizes = { stdout: 0, stderr: 0 };
+  let overflow = false;
+  let timedOut = false;
+  let aborted = false;
+  let spawnError = null;
+  const collect = (name, stream) => {
+    if (!stream) return;
+    stream.on("data", (d) => {
+      sizes[name] += d.length;
+      if (sizes[name] > maxBuffer) { if (!overflow) { overflow = true; killTree(child); } return; }
+      chunks[name].push(d);
+    });
+    stream.on("error", () => {});
+  };
+  collect("stdout", child.stdout);
+  collect("stderr", child.stderr);
+  if (child.stdin) {
+    child.stdin.on("error", () => {});
+    if (opts.input !== undefined) child.stdin.end(opts.input);
+    else if (stdinMode === "pipe") child.stdin.end();
+  }
+  child.on("error", (e) => {
+    spawnError = e;
+    // close normally follows a spawn error; keep a fallback so ENOENT etc.
+    // still produce a prompt, execFileSync-shaped result on every platform.
+    setTimeout(() => { if (!finished) finish(spawnErrorResult(e)); }, 1000);
+  });
+  const killSignal = typeof opts.killSignal === "string" && opts.killSignal ? opts.killSignal : "SIGTERM";
+  const timer = typeof opts.timeout === "number" && opts.timeout > 0 && Number.isFinite(opts.timeout)
+    ? setTimeout(() => { timedOut = true; killTree(child); }, opts.timeout)
+    : null;
+  const abortPoll = opts.hasSignal ? setInterval(() => {
+    if (Atomics.load(state, 3) === 1 && !aborted) { aborted = true; killTree(child); }
+  }, 100) : null;
+  child.on("close", (code, signal) => {
+    if (timer) clearTimeout(timer);
+    if (abortPoll) clearInterval(abortPoll);
+    if (spawnError) { finish(spawnErrorResult(spawnError)); return; }
+    const stdout = Buffer.concat(chunks.stdout).toString("utf8");
+    const stderr = decode(Buffer.concat(chunks.stderr));
+    if (aborted) { finish({ ok: false, error: { message: "The operation was aborted", name: "AbortError", code: "ABORT_ERR", status: null, signal: killSignal, stdout: stdout, stderr: stderr } }); return; }
+    if (timedOut) { finish({ ok: false, error: { message: "spawnSync " + command + " ETIMEDOUT", code: "ETIMEDOUT", killed: true, status: null, signal: killSignal, stdout: stdout, stderr: stderr } }); return; }
+    if (overflow) { finish({ ok: false, error: { message: "spawnSync " + command + " ENOBUFS", code: "ENOBUFS", killed: true, status: null, signal: killSignal, stdout: stdout, stderr: stderr } }); return; }
+    if (code !== 0) { finish({ ok: false, error: { message: "Command failed: " + [command].concat(args).join(" ") + "\\n" + stderr, status: code, signal: signal, stdout: stdout, stderr: stderr } }); return; }
+    finish({ ok: true, stdout: stdout });
+  });
+} catch (e) {
+  finish({ ok: false, error: { message: String((e && e.message) || e), status: null, signal: null, stdout: "", stderr: "" } });
+}
+`;
+
+interface ExecWorkerError {
+  message: string;
+  name?: string;
+  code?: string | number;
+  errno?: number;
+  syscall?: string;
+  path?: string;
+  status: number | null;
+  signal: string | null;
+  killed?: boolean;
+  stdout: string;
+  stderr: string;
+}
+type ExecWorkerResult = { ok: true; stdout: string } | { ok: false; error: ExecWorkerError };
+
+/** Last-resort tree kill from the calling thread when the worker stops responding. */
+function killTreeFromMain(pid: number): void {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (isWindows()) {
+    const systemRoot = process.env.SystemRoot;
+    const taskkill = systemRoot ? path.join(systemRoot, "System32", "taskkill.exe") : "taskkill.exe";
+    try { spawnSync(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 8000 }); } catch { /* best effort */ }
+  } else {
+    try { process.kill(-pid, "SIGKILL"); } catch { /* best effort */ }
+  }
+  try { process.kill(pid, "SIGKILL"); } catch { /* best effort */ }
+}
+
+type ExecPlanOptions = ExecFileSyncOptions & { signal?: AbortSignal; windowsVerbatimArguments?: boolean };
+
+function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions): string {
+  const sab = new SharedArrayBuffer(16);
+  const state = new Int32Array(sab);
+  const resultFile = path.join(os.tmpdir(), `evolver-exec-${process.pid}-${crypto.randomBytes(6).toString("hex")}.json`);
+  const timeout = typeof execOpts.timeout === "number" && execOpts.timeout > 0 && Number.isFinite(execOpts.timeout)
+    ? execOpts.timeout
+    : undefined;
+  const worker = new Worker(EXEC_WORKER_SOURCE, {
+    eval: true,
+    workerData: {
+      command, args, sab, resultFile,
+      opts: {
+        cwd: execOpts.cwd, env: execOpts.env, uid: execOpts.uid, gid: execOpts.gid,
+        stdio: execOpts.stdio, input: execOpts.input, timeout, killSignal: execOpts.killSignal,
+        maxBuffer: execOpts.maxBuffer, windowsVerbatimArguments: execOpts.windowsVerbatimArguments === true,
+        hasSignal: Boolean(execOpts.signal),
+      },
+    },
+  });
+  // A worker 'error'/'exit' without a result is handled by the heartbeat
+  // watchdog below; swallow the events so they cannot crash the caller later.
+  worker.on("error", () => {});
+  worker.on("exit", () => {});
+  const onAbort = () => { Atomics.store(state, 3, 1); Atomics.notify(state, 3); };
+  execOpts.signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const started = Date.now();
+    let lastHeartbeat = Atomics.load(state, 1);
+    let lastHeartbeatChange = started;
+    const hardDeadline = timeout !== undefined ? started + timeout + 60_000 : Infinity;
+    for (;;) {
+      if (Atomics.load(state, 0) !== 0) break;
+      const heartbeat = Atomics.load(state, 1);
+      if (heartbeat !== lastHeartbeat) { lastHeartbeat = heartbeat; lastHeartbeatChange = Date.now(); }
+      const now = Date.now();
+      if (now - lastHeartbeatChange > 15_000 || now > hardDeadline) {
+        const pid = Atomics.load(state, 2);
+        killTreeFromMain(pid);
+        throw new Error("CLI 执行器失去响应，已尝试终止其进程树（pid " + pid + "）");
+      }
+      Atomics.wait(state, 0, 0, 250);
+    }
+    if (Atomics.load(state, 0) !== 1) throw new Error("CLI 执行器异常终止，未能返回执行结果");
+    const result = JSON.parse(fs.readFileSync(resultFile, "utf8")) as ExecWorkerResult;
+    if (result.ok) return result.stdout;
+    const info = result.error;
+    const error = new Error(info.message);
+    if (info.name) error.name = info.name;
+    const fields: Record<string, unknown> = {
+      code: info.code, errno: info.errno, syscall: info.syscall, path: info.path,
+      status: info.status, signal: info.signal, killed: info.killed, stdout: info.stdout, stderr: info.stderr,
+    };
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined) (error as unknown as Record<string, unknown>)[key] = value;
+    }
+    throw error;
+  } finally {
+    execOpts.signal?.removeEventListener("abort", onAbort);
+    void worker.terminate();
+    try { fs.rmSync(resultFile, { force: true }); } catch { /* best effort */ }
+  }
+}
+
 export function execCliSync(cmd: string, args: string[], opts?: ExecCliSyncOptions): string {
-  const { platform = process.platform, pathEnv, pathExt, windowsPrompt, ...execOpts } = opts ?? {};
+  const { platform = process.platform, pathEnv, pathExt, windowsPrompt, signal, ...execOpts } = opts ?? {};
+  if (signal?.aborted) {
+    throw Object.assign(new Error("The operation was aborted"), { name: "AbortError", code: "ABORT_ERR" });
+  }
   const env = execOpts.env ?? process.env;
   const executable = findExecutable(cmd, {
     platform,
@@ -150,8 +409,14 @@ export function execCliSync(cmd: string, args: string[], opts?: ExecCliSyncOptio
     execOpts.input = plan.input;
     execOpts.stdio = ["pipe", "pipe", "pipe"];
   }
-  const fileOptions: ExecFileSyncOptionsWithStringEncoding & { windowsVerbatimArguments: boolean } = {
-    windowsHide: true, ...execOpts, encoding: "utf8", shell: false, windowsVerbatimArguments: plan.viaShell,
-  };
-  return execFileSync(plan.command, plan.args, fileOptions);
+  let command = plan.command;
+  let fullArgs = plan.args;
+  if (plan.viaShell) {
+    // EN-E2: UTF-8 code page fallback for the cmd.exe wrapper layer. Applied at
+    // execution only — planCliInvocation stays byte-identical to the plugin
+    // transport twin (guarded by r6-f1-escape-consistency). `>nul` keeps the
+    // chcp banner out of stdout; argument quoting/limits are unchanged.
+    fullArgs = [...fullArgs.slice(0, -1), withUtf8CodePageLine(fullArgs[fullArgs.length - 1]!)];
+  }
+  return execPlanSync(command, fullArgs, { ...execOpts, signal, windowsVerbatimArguments: plan.viaShell });
 }

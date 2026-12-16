@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type {
@@ -19,6 +20,47 @@ import {
   parseJsonObject,
 } from "./shared.js";
 
+/**
+ * Read-only parent/child conversation links from conversation_summaries.db
+ * (CO-F13). The parent_conversation_id / nesting_depth columns only exist in
+ * newer agy schemas, so they are probed via PRAGMA table_info and used only
+ * when present; older or absent databases degrade to the previous behavior.
+ * Only identifier columns are read — never conversation content.
+ */
+function loadConversationParents(brainDir: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const dbPath = path.join(path.dirname(brainDir), "conversation_summaries.db");
+  if (!fs.existsSync(dbPath)) return out;
+  try {
+    const require = createRequire(import.meta.url);
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const columns = new Set(
+        (db.prepare("PRAGMA table_info(conversation_summaries)").all() as Array<{ name: string }>)
+          .map(({ name }) => name),
+      );
+      if (!columns.has("conversation_id") || !columns.has("parent_conversation_id")) return out;
+      const rows = db.prepare(
+        "SELECT conversation_id, parent_conversation_id FROM conversation_summaries " +
+        "WHERE parent_conversation_id IS NOT NULL AND parent_conversation_id != ''",
+      ).all() as Array<{ conversation_id: string; parent_conversation_id: string }>;
+      for (const row of rows) {
+        if (typeof row.conversation_id === "string" && typeof row.parent_conversation_id === "string" &&
+            row.conversation_id && row.parent_conversation_id &&
+            row.conversation_id !== row.parent_conversation_id) {
+          out.set(row.conversation_id, row.parent_conversation_id);
+        }
+      }
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Missing sqlite support, locked or legacy database: keep heuristic linking.
+  }
+  return out;
+}
+
 export function collectAntigravitySessions(
   brainDir: string,
   watermarks: WatermarkStore,
@@ -26,6 +68,7 @@ export function collectAntigravitySessions(
 ): NormalizedSession[] {
   if (!fs.existsSync(brainDir)) return [];
 
+  const conversationParents = loadConversationParents(brainDir);
   const sessions: NormalizedSession[] = [];
   for (const ent of fs.readdirSync(brainDir, { withFileTypes: true })) {
     if (!ent.isDirectory()) continue;
@@ -64,6 +107,13 @@ export function collectAntigravitySessions(
     );
     if (!parsed) continue;
     if (opts?.sinceMs && Date.parse(parsed.endedAt) < opts.sinceMs) continue;
+
+    // Deterministic parent link from the summaries database beats cwd/time
+    // heuristics for subagent conversations (CO-F13).
+    const parentId = conversationParents.get(convId);
+    if (parentId && parentId !== parsed.sessionId && !parsed.referencedSessionIds.includes(parentId)) {
+      parsed.referencedSessionIds.push(parentId);
+    }
 
     sessions.push(parsed);
     if (!opts?.ignoreWatermarks) {
@@ -206,7 +256,8 @@ function parseAntigravityTranscript(
     // row replaces it; prefer the full row's usage when it has one.
     addTokenUsage(fullRow && hasTokenFields(fullRow) ? fullRow : rawRow, tokens);
 
-    if (type === "USER_INPUT") {
+    // agy human steps comprise both USER_INPUT and USER_EXPLICIT (CO-F5).
+    if (type === "USER_INPUT" || type === "USER_EXPLICIT") {
       const content = typeof obj.content === "string" ? obj.content.trim() : "";
       if (!inferredCwd) {
         const cwdHint = /(?:Working Directory|工作区|workspace)[:\s]+((?:\/|[A-Za-z]:[\\/])[^\s\n]+)/i.exec(

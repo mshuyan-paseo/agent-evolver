@@ -212,7 +212,7 @@ function readClaudeSettings(file: string): {
 // 1. launchd generation
 // ---------------------------------------------------------------------------
 
-test("launchd: 3 plists with TZ env, StartInterval/StartCalendarInterval schedules, load per plist without changing the enable override", () => {
+test("launchd: 3 plists with TZ env, minute-aligned StartCalendarInterval schedules, load per plist without changing the enable override", () => {
   const sb = makeSandbox();
   try {
     const config = makeConfig(sb.paths, ["claude"]);
@@ -239,7 +239,13 @@ test("launchd: 3 plists with TZ env, StartInterval/StartCalendarInterval schedul
     const syncPlist = fs.readFileSync(path.join(agentsDir, "com.agent-evolver.sync.plist"), "utf8");
     assert.ok(syncPlist.includes("<key>EnvironmentVariables</key>"));
     assert.match(syncPlist, /<key>TZ<\/key>\s*<string>Asia\/Shanghai<\/string>/);
-    assert.match(syncPlist, /<key>StartInterval<\/key>\s*<integer>21600<\/integer>/);
+    // SY-04: the v1 hour-step ("0 */6 * * *") must enumerate minute-aligned
+    // calendar slots instead of a load-relative StartInterval (phase drift).
+    assert.doesNotMatch(syncPlist, /<key>StartInterval<\/key>/);
+    assert.match(syncPlist, /<key>StartCalendarInterval<\/key>\s*<array>/);
+    const syncSlots = [...syncPlist.matchAll(/<dict><key>Hour<\/key><integer>(\d+)<\/integer><key>Minute<\/key><integer>(\d+)<\/integer><\/dict>/g)]
+      .map((match) => [Number(match[1]), Number(match[2])]);
+    assert.deepEqual(syncSlots, [[0, 0], [6, 0], [12, 0], [18, 0]]);
     assert.ok(syncPlist.includes(`<string>${process.execPath}</string>`));
     assert.ok(syncPlist.includes(`<string>${FAKE_CLI}</string>`));
     for (const file of res.filesWritten) {

@@ -94,14 +94,21 @@ test("helper errors are scrubbed and desktop Linux does not silently use plainte
 
 test("managed HTTPS chooses from Git's installed secure helpers and does not change system mode", (t) => {
   const paths = fixture(t);
-  const runtime = { platform: "win32", env: { GIT_SSH_COMMAND: "custom", GIT_ASKPASS: "system-askpass" },
+  const runtime = { platform: "win32", env: { GIT_SSH_COMMAND: "custom", GIT_ASKPASS: "system-askpass",
+    GIT_SSL_NO_VERIFY: "1", GIT_TRACE: "1", GIT_CURL_VERBOSE: "1" },
     git: (args: string[]) => args[0] === "config" ? "store" : "credential-manager\ncredential-wincred",
   } as const;
   const managedConfig = ruleGitEnv(https, paths, managed, runtime);
   assert.ok(Object.values(managedConfig).includes("manager"));
   assert.ok(!Object.values(managedConfig).includes("store"));
   const systemConfig = ruleGitEnv(https, paths, undefined, runtime);
-  assert.equal(systemConfig.GIT_ASKPASS, "system-askpass");
+  // PK-F5 (fix4): the NON-managed fallback now strips the same dangerous
+  // transport vars as managed mode. The previous assertion codified the
+  // ASKPASS leak (audit-C PK-F5) and is superseded by the dispatch contract.
+  assert.equal(systemConfig.GIT_ASKPASS, undefined);
+  assert.equal(systemConfig.GIT_SSL_NO_VERIFY, undefined);
+  assert.equal(systemConfig.GIT_TRACE, undefined);
+  assert.equal(systemConfig.GIT_CURL_VERBOSE, undefined);
   assert.equal(systemConfig.GIT_SSH_COMMAND, "custom");
   assert.equal(systemConfig.GIT_CONFIG_COUNT, undefined);
 });

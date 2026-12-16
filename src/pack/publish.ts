@@ -37,6 +37,7 @@ import {
 
 import { fingerprintPackTree, fingerprintReviewBundle, reviewArtifactStem, sha256 } from "./review-content.js";
 import { ForwardRevertValidationError, reversePackTree, singleRevertedVersion, type InverseChoices } from "./forward-revert.js";
+import { redactSecretTokens } from "../utils/secret-patterns.js";
 export { fingerprintPackTree } from "./review-content.js";
 
 export function assertPublishBranch(packDir: string, branch?: string): void {
@@ -61,6 +62,8 @@ export interface PublishOptions {
   ownedPaths?: string[];
   /** v2 commits locally; only a confirmed remote publication gets a public tag. */
   deferTag?: boolean;
+  /** PK-F2: managed transport env (if any) is passed through to every internal push. */
+  transport?: NodeJS.ProcessEnv;
 }
 
 export interface PublishResult {
@@ -148,7 +151,7 @@ export function publishPackChanges(
       if (opts.deferTag) runGit(["update-ref", localReleaseRef(tag), "HEAD"], { cwd: packDir });
       else gitTag(packDir, tag, `Methodology pack ${tag}`);
     }
-    if (opts.autoGitPush && !opts.deferTag) pushed = gitPush(packDir, opts.branch ?? "main", tag, opts.remote);
+    if (opts.autoGitPush && !opts.deferTag) pushed = gitPush(packDir, opts.branch ?? "main", tag, opts.remote, opts.transport);
   }
 
   return {
@@ -181,6 +184,8 @@ export interface RollbackOptions {
   /** Branch to push when autoGitPush is enabled (config.pack.branch). */
   branch?: string;
   remote?: string | null;
+  /** PK-F2: managed transport env (if any) is passed through to every internal push. */
+  transport?: NodeJS.ProcessEnv;
 }
 
 export interface RollbackResult {
@@ -291,7 +296,7 @@ export function publishStagedPack(packDir: string, stagingDir: string, opts: Pub
   const result = withGitReleaseTransaction(packDir, tag, (mirror) =>
     publishPackChanges(packDir, { ...opts, autoGitPush: false, ownedPaths: mirror(stagingDir) }));
   if (opts.autoGitCommitTag && opts.autoGitPush && !opts.deferTag) {
-    result.pushed = gitPush(packDir, opts.branch ?? "main", result.tag, opts.remote);
+    result.pushed = gitPush(packDir, opts.branch ?? "main", result.tag, opts.remote, opts.transport);
   }
   return result;
 }
@@ -309,11 +314,11 @@ export function publishStagedPack(packDir: string, stagingDir: string, opts: Pub
 /**
  * Strip local filesystem paths, credentials, emails, and private hosts/IPs from
  * a rollback reason before embedding it into public pack metadata/CHANGELOG.
+ * Exported so the project-side rollback (src/pack/project/sync.ts) applies the
+ * exact same sanitizer before writing `.evolver/manifest.json` (PK-F7).
  */
-function sanitizePublicRollbackReason(reason: string): string {
-  const cleaned = reason
-    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "<redacted>")
-    .replace(/\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._~+/=-]{16,})\b/gi, "<redacted>")
+export function sanitizePublicRollbackReason(reason: string): string {
+  const cleaned = redactSecretTokens(reason, () => "<redacted>")
     .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "<email>")
     .replace(/\\\\[A-Za-z0-9._-]+\\[^\s"')\],;]+/g, "<path>")
     .replace(/\/mnt\/host-[a-z]\/[^\s"')\],;]*/gi, "<path>")
@@ -376,7 +381,7 @@ export function rollbackPack(
       runGit(["rev-parse", `refs/tags/${localTag}^{commit}`], { cwd: packDir }) === runGit(["rev-parse", "HEAD"], { cwd: packDir }) &&
       runGit(["log", "-1", "--format=%s"], { cwd: packDir }) ===
         `revert(pack): rollback to ${previousRollback} as ${localTag} (${safeReason})`) {
-    if (!opts.deferPush) gitPush(packDir, opts.branch ?? "main", localTag, opts.remote);
+    if (!opts.deferPush) gitPush(packDir, opts.branch ?? "main", localTag, opts.remote, opts.transport);
     return { restoredFromTag: previousRollback, newVersion: currentVersion, newTag: localTag };
   }
   if (!selected && !targetTag) {
@@ -479,7 +484,7 @@ export function rollbackPack(
       }
     });
     if ((opts.autoGitCommitTag ?? true) && opts.autoGitPush && !opts.deferPush && !opts.deferTag) {
-      gitPush(packDir, opts.branch ?? "main", newTag, opts.remote);
+      gitPush(packDir, opts.branch ?? "main", newTag, opts.remote, opts.transport);
     }
 
     return {

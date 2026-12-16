@@ -3,6 +3,7 @@ import { applyPosixModeIfSupported, isInvalidWindowsRelativePath, isWindows } fr
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { validatePackPaths, type PackPathEntry } from "../sync/pack-paths.js";
 import { copySymbolicLink, ensureDir, writeFileAtomic } from "./fs.js";
 
 export interface GitRunOptions {
@@ -142,8 +143,8 @@ export function gitClone(remoteUrl: string, destDir: string, branch = "main", en
 }
 
 export function gitFetchAndPull(repoDir: string, branch = "main", remoteUrl = "origin"): string {
-  const opts = { cwd: repoDir, timeoutMs: 20000, env: { ...process.env, GIT_WORK_TREE: path.resolve(repoDir) } };
-  runGit(["fetch", "--tags", "--", resolveGitRemote(remoteUrl), "refs/heads/" + branch], opts);
+  const opts = { cwd: repoDir, timeoutMs: 20000, env: stripUnsafeGitEnv({ ...process.env, GIT_WORK_TREE: path.resolve(repoDir) }) };
+  runGit(["fetch", "--tags", "--", resolveGitRemote(remoteUrl, repoDir), "refs/heads/" + branch], opts);
   const remoteHead = runGit(["rev-parse", "--verify", "FETCH_HEAD"], opts);
   const localBranch = gitTreeOid(repoDir, "refs/heads/" + branch);
   if (localBranch === null) runGit(["checkout", "--no-overwrite-ignore", "-b", branch, remoteHead], opts);
@@ -258,8 +259,17 @@ export function gitCurrentBranch(repoDir: string): string {
   return runGit(["branch", "--show-current"], { cwd: repoDir });
 }
 
-/** Local paths are relative to the caller, not Git's working directory. */
-export function resolveGitRemote(remote: string): string {
+/**
+ * Local paths are relative to the caller, not Git's working directory.
+ *
+ * PK-F3: when a repository context is supplied, a CONFIGURED remote name always
+ * wins over a same-named path in the process CWD. Only a string that is not a
+ * configured remote may resolve as a local path (URLs never exist on disk, so
+ * the existsSync probe is inert for them). Legacy callers without a repoDir
+ * keep the previous path-resolution behavior.
+ */
+export function resolveGitRemote(remote: string, repoDir?: string): string {
+  if (repoDir && gitHasRemote(repoDir, remote)) return remote;
   return fs.existsSync(remote) ? path.resolve(remote) : remote;
 }
 
@@ -275,11 +285,29 @@ export function gitPushReconciled(
   pushReleaseRefs(repoDir, branch, tag, remote, head, transport);
 }
 
+/**
+ * PK-F5: credential-leaking / TLS-downgrading variables must be stripped from
+ * EVERY git transport env, managed or not. GIT_TRACE* can write credentials to
+ * trace files, GIT_SSL_NO_VERIFY downgrades TLS, ASKPASS helpers can exfiltrate
+ * prompts, and GIT_CONFIG_PARAMETERS can inject arbitrary config.
+ */
+const UNSAFE_GIT_ENV_RE =
+  /^(?:GIT_TRACE|GCM_TRACE)|^(?:GIT_CURL_VERBOSE|GIT_SSL_NO_VERIFY|GIT_ASKPASS|SSH_ASKPASS|GIT_CONFIG_PARAMETERS)$/i;
+
+export function stripUnsafeGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out = { ...env };
+  for (const key of Object.keys(out)) if (UNSAFE_GIT_ENV_RE.test(key)) delete out[key];
+  // GIT_TRACE2_* otherwise also consult the user's persistent trace targets.
+  Object.assign(out, { GIT_TRACE2: "0", GIT_TRACE2_EVENT: "0", GIT_TRACE2_PERF: "0" });
+  return out;
+}
+
 /** Build non-interactive env vars for Git push / push --dry-run probes. */
 export function nonInteractivePushEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const index = Number(base.GIT_CONFIG_COUNT ?? "0");
+  const sanitized = stripUnsafeGitEnv(base);
+  const index = Number(sanitized.GIT_CONFIG_COUNT ?? "0");
   return {
-    ...base,
+    ...sanitized,
     GIT_TERMINAL_PROMPT: "0",
     GCM_INTERACTIVE: "never",
     GIT_CONFIG_COUNT: String(index + 1),
@@ -291,7 +319,7 @@ export function nonInteractivePushEnv(base: NodeJS.ProcessEnv = process.env): No
 function pushReleaseRefs(
   repoDir: string, branch: string, tag?: string, remote?: string | null, head?: string, transport?: NodeJS.ProcessEnv,
 ): boolean {
-  const destination = resolveGitRemote(remote ?? "origin");
+  const destination = resolveGitRemote(remote ?? "origin", repoDir);
   // URLs, SCP-style URLs, and filesystem paths are not Git remote names.
   if (!/[/:\\]/.test(destination) && !gitHasRemote(repoDir, destination)) {
     if (destination === "origin" && remote == null) return false;
@@ -301,7 +329,9 @@ function pushReleaseRefs(
   const env = nonInteractivePushEnv(transport);
   const branchRef = "refs/heads/" + branch;
   const tagRef = tag ? "refs/tags/" + tag : undefined;
-  runGit(["push", ...(head && tag ? ["--atomic"] : []), "--", destination, (head ?? branchRef) + ":" + branchRef,
+  // PK-F2: ANY push carrying a tag is atomic — a rejected tag must never leave
+  // the branch ref published alone (half-published release).
+  runGit(["push", ...(tag ? ["--atomic"] : []), "--", destination, (head ?? branchRef) + ":" + branchRef,
     ...(tagRef ? [tagRef + ":" + tagRef] : [])],
     { cwd: repoDir, timeoutMs: 30000, env });
   return true;
@@ -319,15 +349,21 @@ export function gitExportRefToDir(
 ): void {
   const gitOpts = { cwd: repoDir, maxBuffer: GIT_EXPORT_MAX_BUFFER };
   const listing = invokeGit(["ls-tree", "-r", "-z", ref], "utf8", gitOpts);
-  ensureDir(destDir);
-  const windowsLinksDisabled = isWindows() && gitConfigValue(repoDir, "core.symlinks") === "false";
+  const entries: Array<{ mode: string; oid: string; rel: string }> = [];
   for (const entry of listing.split("\0")) {
     if (!entry) continue;
     const match = /^(100644|100755|120000) blob ([a-f0-9]+)\t([\s\S]+)$/.exec(entry);
     if (!match) throw new Error("Unsupported Git tree entry: " + entry);
-    const mode = match[1]!;
-    const oid = match[2]!;
-    const rel = match[3]!;
+    entries.push({ mode: match[1]!, oid: match[2]!, rel: match[3]! });
+  }
+  // PK-F4: the authoritative pack path validator covers EVERY exported entry
+  // (Windows reserved names / trailing dots / NUL, case and file-dir collisions,
+  // critical symlinks) before a single byte is written — historical tags can
+  // carry paths that modern Git would refuse to check out.
+  validatePackPaths(new Map(entries.map(({ rel, mode }) => [rel, { mode }])));
+  ensureDir(destDir);
+  const windowsLinksDisabled = isWindows() && gitConfigValue(repoDir, "core.symlinks") === "false";
+  for (const { mode, oid, rel } of entries) {
     if (path.isAbsolute(rel) || rel.split("/").some((part) => part === ".." || part.toLowerCase() === ".git") ||
         isInvalidWindowsRelativePath(rel)) {
       throw new Error("Refusing to export unsafe tracked path: " + rel);
@@ -484,6 +520,15 @@ export function syncGitWorkTreeFromDir(stagingDir: string, repoDir: string, jour
   const trackedPaths = gitLsTrackedFiles(repoDir);
   const tracked = new Set(trackedPaths.map(key));
   const staged = packEntries(stagingDir);
+  // PK-F4: mirror activation passes the same authoritative validator as the
+  // v2 reconcile and v1 staging paths — reserved names, collisions and critical
+  // symlinks are refused before the working tree is touched.
+  const stagedFiles = new Map<string, PackPathEntry>();
+  for (const rel of staged.values()) {
+    const st = fs.lstatSync(path.join(stagingDir, rel));
+    stagedFiles.set(rel, { mode: st.isSymbolicLink() ? "120000" : (st.mode & 0o111) !== 0 ? "100755" : "100644" });
+  }
+  validatePackPaths(stagedFiles);
   const collision = (rel: string): never => {
     throw new Error("Refusing to overwrite untracked or ignored path: " + rel);
   };

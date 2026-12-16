@@ -248,7 +248,9 @@ function refreshTaskSchedule(original: string, trigger: string, desired: boolean
   const settings = /<Settings\b[^>]*>[\s\S]*?<\/Settings>/i;
   const enabled = /<Enabled\b[^>]*>[\s\S]*?<\/Enabled>/i;
   const triggers = /<Triggers\b[^>]*>[\s\S]*?<\/Triggers>|<Triggers\s*\/>/i;
-  if (!settings.test(original) || !triggers.test(original)) throw new Error("???????? Windows ?? XML");
+  if (!settings.test(original) || !triggers.test(original)) {
+    throw new Error("无法刷新 Windows 任务排程：任务 XML 缺少 Settings 或 Triggers 节点");
+  }
   const updated = original.replace(triggers, () => "<Triggers>" + trigger + "</Triggers>");
   if (taskEnabled(original) === desired) return updated;
   const state = "<Enabled>" + desired + "</Enabled>";

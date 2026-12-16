@@ -36,13 +36,26 @@ function resolveLocalDir(dir: string): string {
   return path.resolve(dir.replace(/\\/g, "/"));
 }
 
+/**
+ * CO-F21: on Windows, fs.realpathSync preserves the caller's letter case and
+ * does NOT expand 8.3 short names, while fs.realpathSync.native returns the
+ * canonical on-disk case and long name. Normalize aliases at the lookup and
+ * registration entries so case/8.3 spellings of one repository converge to a
+ * single canonical root. The computeProjectId hash formula is deliberately
+ * UNCHANGED (existing .evolver indexes keep their projectIds); enableProject
+ * already preserves an existing entry's id via isSamePath.
+ */
+function canonicalRealpath(target: string): string {
+  return fs.realpathSync.native(target);
+}
+
 export function resolveCanonicalProjectRoot(dirPath = process.cwd()): string {
   const resolved = resolveLocalDir(dirPath);
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
     throw new Error("Project directory does not exist or is not a directory: " + resolved);
   }
-  const realDir = fs.realpathSync(resolved);
-  return fs.realpathSync(gitResolveRepoRoot(realDir) ?? realDir);
+  const realDir = canonicalRealpath(resolved);
+  return canonicalRealpath(gitResolveRepoRoot(realDir) ?? realDir);
 }
 
 export function findRegisteredProject(
@@ -56,7 +69,7 @@ export function findRegisteredProject(
   const exact = registered.find((entry) => isSamePath(entry.rootPath, resolved));
   if (exact) return exact;
   let canonical = resolved;
-  if (fs.existsSync(resolved)) canonical = fs.realpathSync(resolved);
+  if (fs.existsSync(resolved)) canonical = canonicalRealpath(resolved);
   const gitRoot = gitResolveRepoRoot(canonical);
   return registered
     .filter((entry) => isPathWithinProject(canonical, entry.rootPath) ||
@@ -243,7 +256,9 @@ export function applyProjectReview(
 export function rollbackProject(
   config: EvolverConfig,
   paths: EvolverPaths,
-  opts?: { dirOrId?: string; toVersion?: string; revertVersion?: string; preview?: boolean; expectedPreview?: string; reason?: string }
+  opts?: { dirOrId?: string; toVersion?: string; revertVersion?: string; preview?: boolean; expectedPreview?: string; reason?: string;
+    /** PK-F9: explicit --force is required to roll forward to a newer snapshot. */
+    force?: boolean }
 ) {
   const entry = requireProject(config, opts?.dirOrId);
   const privatePaths = resolveProjectPrivatePaths(paths, entry.id);
@@ -276,6 +291,7 @@ export function rollbackProject(
       toVersion: opts?.toVersion,
       reason: opts?.reason,
       extraDenylist: config.redaction.denylistPatterns,
+      force: opts?.force,
     });
   });
 }

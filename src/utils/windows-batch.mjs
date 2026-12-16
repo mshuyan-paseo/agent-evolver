@@ -74,3 +74,30 @@ export const CMD_SWITCHES = ["/d", "/s", "/v:off", "/c"];
 export function windowsCmdInvocation(script, args) {
   return [...CMD_SWITCHES, windowsBatchLine(script, args)];
 }
+
+/**
+ * UTF-8 code page fallback for the cmd.exe batch transport (deep-audit EN-E2).
+ * `chcp 65001` makes cmd.exe's own diagnostics (e.g. "'x' is not recognized as
+ * an internal or external command" / its zh-CN GBK equivalent) emit UTF-8
+ * instead of the system ANSI code page, so runner classification patterns keep
+ * matching on Chinese Windows. `>nul` keeps the "Active code page: 65001"
+ * banner out of stdout (the JSON contract must never be polluted).
+ *
+ * Deliberately kept OUTSIDE windowsBatchLine: the byte-identical plugin twin
+ * (paseo-plugin/server/cli-process.ts batchLine, guarded by
+ * test/r6-f1-escape-consistency.test.ts) must not change. The prefix is consumed
+ * by the FIRST cmd.exe parse layer (before the wrapper re-expands %*), so it
+ * needs no caret escaping and cannot interact with the double-escaped argv.
+ * The 8000-char batch limit already leaves headroom below cmd's 8191 ceiling
+ * for this 19-char prefix plus the /d /s /v:off /c switches.
+ */
+export const UTF8_CODEPAGE_PREFIX = "chcp 65001 >nul & ";
+
+/** Wrap an already-quoted windowsBatchLine payload with the UTF-8 code page
+ * fallback. Execution-time only; the planned argv stays twin-identical.
+ * @param {string} quotedLine
+ * @returns {string}
+ */
+export function withUtf8CodePageLine(quotedLine) {
+  return '"' + UTF8_CODEPAGE_PREFIX + quotedLine.slice(1, -1) + '"';
+}

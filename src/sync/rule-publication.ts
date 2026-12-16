@@ -109,7 +109,7 @@ export async function publishAppliedRuleChangeLocked(
   let pending = receipt;
   const cwd = expandTilde(config.pack.localRepo, paths.homeDir);
   if (path.resolve(pending.repo) !== path.resolve(cwd) || !isGitRepo(cwd)) return;
-  const source = resolveGitRemote(config.pack.remoteUrl);
+  const source = resolveGitRemote(config.pack.remoteUrl, cwd);
   const branch = config.pack.branch;
   const env = ruleGitEnv(source, paths, config.pack.credentials);
   const remoteHead = () => {

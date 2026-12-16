@@ -61,6 +61,13 @@ export interface ReconcileOutcome {
 
 const MAX_BLOB_BYTES = 64 * 1024 * 1024;
 const PACK_LOCK_WAIT_MS = 15 * 60_000;
+/** SY-05: merge inputs above this size must never be silently head-truncated. */
+const MAX_MERGE_INPUT_CHARS = 64_000;
+/** SY-05: generous output cap (inputs are <=64KB each) against runaway completions. */
+const MAX_MERGE_OUTPUT_CHARS = 256_000;
+/** SY-06: bound the knownGood history scan so the pack lock is never held for minutes. */
+const KNOWN_GOOD_MAX_COMMITS = 100;
+const KNOWN_GOOD_TIME_BUDGET_MS = 30_000;
 const result = (status: ReconcileResult["status"], additional?: Partial<ReconcileResult>): ReconcileResult =>
   ({ status, aiMergedFiles: [], autoMergedFiles: [], pushed: false, warnings: [], ...additional });
 
@@ -168,6 +175,8 @@ interface Conflict {
 
 class InvalidMergeOutput extends Error {}
 class MergeRunnerUnavailable extends Error {}
+/** SY-05: deterministic condition — retrying the runner cannot shrink the inputs. */
+class MergeInputOversized extends Error {}
 
 function eventText(event: Record<string, unknown>): string | undefined {
   if (event.type === "result" && typeof event.result === "string") return event.result;
@@ -200,27 +209,50 @@ function readMergedOutput(raw: string, conflicts: Conflict[]): Map<string, strin
   for (const key of Object.keys(files)) {
     if (!expected.has(key)) throw new InvalidMergeOutput("Unexpected path in merge output: " + key);
   }
-  return new Map(conflicts.map(({ file }) => {
+  return new Map(conflicts.map(({ file, base, local, remote, draft }) => {
     const content = Object.hasOwn(files, file) ? (files as Record<string, unknown>)[file] : undefined;
     if (typeof content !== "string" || !content.trim() || content.includes("\0")) {
       throw new InvalidMergeOutput("Missing or empty text for " + file);
     }
+    if (content.length > MAX_MERGE_OUTPUT_CHARS) {
+      throw new InvalidMergeOutput("Merge output exceeds the size limit for " + file);
+    }
     if (/^[ \t]*(?:<{7}|={7}|>{7}|\|{7})/m.test(content)) {
       throw new InvalidMergeOutput("The output still contains Git conflict markers in " + file);
+    }
+    // SY-05 completeness check: a proper prefix of an input with a substantial
+    // missing tail is the signature of a truncated completion, not a merge.
+    for (const side of [base, local, remote, draft]) {
+      if (typeof side === "string" && side.length > content.length && side.startsWith(content) &&
+          side.length - content.length > Math.max(64, Math.floor(side.length * 0.05))) {
+        throw new InvalidMergeOutput("Merge output appears truncated for " + file);
+      }
     }
     return [file, content];
   }));
 }
 
 async function resolveConflicts(conflicts: Conflict[], config: EvolverConfig, opts: ReconcileOptions, runner: RunnerSpec, feedback?: string) {
+  // SY-05: refuse oversized inputs up front; replayWithRecovery turns this into
+  // an immediate deterministic fallback (or a strict fail-closed pending state).
+  const oversized = conflicts.filter(({ base, local, remote, draft, context }) =>
+    [base, local, remote, draft, ...(context ?? []).flatMap((entry) => [entry.base, entry.local, entry.remote])]
+      .some((text) => typeof text === "string" && text.length > MAX_MERGE_INPUT_CHARS));
+  if (oversized.length) {
+    throw new MergeInputOversized("Merge input exceeds the 64KB limit: " + oversized.map(({ file }) => file).join(", "));
+  }
   const sanitize = (text: string | null | undefined) => {
     if (text == null) return text;
     const suffix = /[ \t\r\n]+$/.exec(text)?.[0] ?? "";
     const redacted = redactText(text, {
-      homeDir: os.homedir(), denylistPatterns: getGlobalDenylistPatterns(config), maxLen: 64_000, truncateMode: "head",
+      homeDir: os.homedir(), denylistPatterns: getGlobalDenylistPatterns(config), maxLen: MAX_MERGE_INPUT_CHARS, truncateMode: "head",
     });
     // Redaction trims its output; keep the original text's line boundary.
-    return (redacted + suffix).slice(0, 64_000);
+    const value = redacted + suffix;
+    if (value.length > MAX_MERGE_INPUT_CHARS) {
+      throw new MergeInputOversized("Redacted merge input exceeds the 64KB limit");
+    }
+    return value;
   };
   const safeConflicts = conflicts.map(({ file, mode: _mode, ...inputs }) => {
     const project = file === "manifest.json" ? repairManifestProjection : (value: string | null | undefined) => value;
@@ -535,9 +567,9 @@ async function replayWithRecovery(
     const save = () => { recoveryId ??= snapshotRecovery(repo.cwd!, temp, "ai-conflict-pending", [], remote).id; };
     try {
       return { ...await replay(repo, base, local, remote, tags, temp, config,
-        { ...opts, paths: opts.paths ?? paths, beforeRuleDecision: save }), fallback: false };
+        { ...opts, paths: opts.paths ?? paths, beforeRuleDecision: save }), fallback: false, oversizedInput: false };
     } catch (error) {
-      if (!(error instanceof InvalidMergeOutput || error instanceof MergeRunnerUnavailable)) throw error;
+      if (!(error instanceof InvalidMergeOutput || error instanceof MergeRunnerUnavailable || error instanceof MergeInputOversized)) throw error;
       save();
       updatePendingRuleConflict(paths, "pull", { local, incoming: remote, base: base ?? null,
         recoveryId: recoveryId!, attemptedAt: new Date().toISOString() });
@@ -550,13 +582,20 @@ async function replayWithRecovery(
   try {
     const merged = await replay(repo, base, local, remote, tags, temp, config, { ...opts, paths: opts.paths ?? paths });
     if (state?.key === key) writeJsonAtomic(stateFile, { key, consecutive: 0 });
-    return { ...merged, fallback: false };
+    return { ...merged, fallback: false, oversizedInput: false };
   } catch (error) {
+    if (error instanceof MergeInputOversized) {
+      // SY-05: oversized inputs are a deterministic condition, not a transient
+      // runner failure — fall back immediately without burning runner attempts.
+      return { ...await replay(repo, base, local, remote, tags, temp, config,
+        { ...opts, paths: opts.paths ?? paths }, true), fallback: true, oversizedInput: true };
+    }
     if (!(error instanceof InvalidMergeOutput || error instanceof MergeRunnerUnavailable)) throw error;
     const consecutive = Math.min(3, (state?.key === key && Number.isInteger(state.consecutive) ? state.consecutive : 0) + 1);
     writeJsonAtomic(stateFile, { key, consecutive });
     if (consecutive < 3) throw error;
-    return { ...await replay(repo, base, local, remote, tags, temp, config, { ...opts, paths: opts.paths ?? paths }, true), fallback: true };
+    return { ...await replay(repo, base, local, remote, tags, temp, config,
+      { ...opts, paths: opts.paths ?? paths }, true), fallback: true, oversizedInput: false };
   }
 }
 
@@ -630,9 +669,20 @@ function lintCommit(repo: GitRunOptions, commit: string, dir: string, config: Ev
 function knownGood(repo: GitRunOptions, candidates: string[], temp: string, config: EvolverConfig): string | undefined {
   const dir = path.join(temp, "verify-recovery");
   const seen = new Set<string>();
+  const deadline = Date.now() + KNOWN_GOOD_TIME_BUDGET_MS;
+  let examined = 0;
   const valid = (oid: string) => {
     if (seen.has(oid)) return false;
+    // SY-06: fail closed once the commit/time budget is exhausted instead of
+    // linting an unbounded history while holding the pack lock.
+    if (examined >= KNOWN_GOOD_MAX_COMMITS) {
+      throw new Error("历史规则验证超出提交数预算（" + KNOWN_GOOD_MAX_COMMITS + " 个提交），中止以避免长时间持锁；下次检查将重试");
+    }
+    if (Date.now() >= deadline) {
+      throw new Error("历史规则验证超出时间预算（" + KNOWN_GOOD_TIME_BUDGET_MS / 1000 + " 秒），中止以避免长时间持锁；下次检查将重试");
+    }
     seen.add(oid);
+    examined++;
     return lintCommit(repo, oid, dir, config);
   };
   for (const oid of candidates) {
@@ -714,7 +764,7 @@ export async function reconcilePackLocked(config: EvolverConfig, paths: EvolverP
   const cwd = expandTilde(config.pack.localRepo, paths.homeDir);
   const url = config.pack.remoteUrl ?? (opts.restoreId ? cwd : null);
   if (!url) return { result: result("skipped", { reason: "no-remote" }) };
-  const source = resolveGitRemote(url);
+  const source = resolveGitRemote(url, cwd);
   if (fs.existsSync(source) && !isGitRepo(source) && !isBareGitRepo(source)) {
     return { result: result("skipped", { reason: "non-git-remote" }) };
   }
@@ -800,11 +850,13 @@ export async function reconcilePackLocked(config: EvolverConfig, paths: EvolverP
         changes.push(...collidingTags(repo, localTags, remoteTags, local, remote));
         if (!base || multipleBases || merged.fallback || merged.recoverFiles.length) {
           const saved = snapshotRecovery(cwd, temp, !base ? "unrelated-histories" :
-            multipleBases ? "multiple-merge-bases" : merged.fallback ? "ai-fallback" :
+            multipleBases ? "multiple-merge-bases" : merged.fallback ? (merged.oversizedInput ? "oversized-input" : "ai-fallback") :
               merged.repaired ? "pack-repair" : "non-text-conflict", merged.recoverFiles);
           if (!base) warnings.push(recoveryWarning(saved.ref, "归并没有共同祖先的规则历史"));
           if (multipleBases) warnings.push(recoveryWarning(saved.ref, "选取 Git 合并基点并归并规则历史"));
-          if (merged.fallback) warnings.push(recoveryWarning(saved.ref, "在连续三次检查的模型失败后采用确定性兜底" +
+          if (merged.fallback) warnings.push(recoveryWarning(saved.ref, (merged.oversizedInput
+            ? "归并输入超过 64KB，跳过 AI 归并并采用确定性兜底"
+            : "在连续三次检查的模型失败后采用确定性兜底") +
             (merged.recoverFiles.length ? "（" + merged.recoverFiles.join("、") + "）" : "")));
           else if (merged.repaired) warnings.push(recoveryWarning(saved.ref, "修复损坏或不通过校验的规则文件（" + merged.recoverFiles.join("、") + "）"));
           else if (merged.recoverFiles.length) warnings.push(recoveryWarning(saved.ref, "采用远端的非文本冲突版本（" + merged.recoverFiles.join("、") + "）"));
@@ -834,8 +886,9 @@ export async function reconcilePackLocked(config: EvolverConfig, paths: EvolverP
       if (next !== local) activated = current;
       const latest = activated ?? current;
       if (!shouldPush) return { result: latest, remote: observed };
+      let pushTag: string | undefined;
       try {
-        const pushTag = releaseTag ?? (config.publish.autoGitCommitTag ? tagForPush(repo, cwd, next, remoteTags) : undefined);
+        pushTag = releaseTag ?? (config.publish.autoGitCommitTag ? tagForPush(repo, cwd, next, remoteTags) : undefined);
         gitPushReconciled(cwd, branch, next, pushTag, source, env);
         observed = { ...observed, head: next, tag: gitLatestSemverTag(
           pushTag ? [...remoteTags, { tag: pushTag }] : remoteTags)?.tag ?? null };
@@ -843,13 +896,22 @@ export async function reconcilePackLocked(config: EvolverConfig, paths: EvolverP
       } catch {
         const live = gitLsRemoteHead(source, branch, cwd, env);
         if (attempt === 0 && live && live !== remote && live !== next) continue;
+        if (live === next) {
+          // SY-10: the push landed but its confirmation was lost. Report the
+          // verified success (pushed + observed head/tag) so callers do not
+          // re-push the same commit on the next check.
+          observed = { ...observed, head: next, tag: gitLatestSemverTag(
+            pushTag ? [...remoteTags, { tag: pushTag }] : remoteTags)?.tag ?? null };
+          warnings.push("规则仓推送确认丢失，但远端已是本次归并提交，按推送成功处理");
+          return { result: { ...latest, pushed: true }, remote: observed };
+        }
         warnings.push("Rule repository push could not be confirmed; local pack retained and the next check will retry");
         return { result: latest, remote: observed };
       }
     } catch (error) {
       warnings.push("Rule repository reconciliation (" + opts.reason + ") failed: " +
         ((error as Error).message.split("\n")[0] ?? "unknown error") + "; the next check will retry");
-      const pending = strict && (error instanceof InvalidMergeOutput || error instanceof MergeRunnerUnavailable);
+      const pending = strict && (error instanceof InvalidMergeOutput || error instanceof MergeRunnerUnavailable || error instanceof MergeInputOversized);
       return { result: activated ? { ...activated, warnings } : result("failed", { warnings,
         ...(pending ? { reason: "ai-conflict-pending" } : {}) }),
         ...(activated ? { remote: observed } : {}) };

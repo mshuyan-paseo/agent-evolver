@@ -1,7 +1,8 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { asString, readManifest } from "./bridge-fs.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
@@ -241,27 +242,143 @@ export function runCliQuiet(args: string[], opts: EvolverBridgeOptions = {}): Pr
   return runCli(args, { ...opts, allowNonZeroJson: false }, () => {});
 }
 
+const IS_WINDOWS = process.platform === "win32";
+const MAX_BUFFER_BYTES = 16 * 1024 * 1024;
+
+function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+}
+
+function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
+  try { return process.kill(-pid, signal); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+/** Minimal whole-process-tree kill (the stopTree pattern from core-lifecycle.ts).
+ *  Kept inline so this module stays standalone: its runtime imports must remain
+ *  node:* and relative siblings only (account-marks isolation contract). */
+async function killTree(pid: number): Promise<void> {
+  if (IS_WINDOWS) {
+    const systemRoot = process.env.SystemRoot;
+    const taskkill = systemRoot ? path.join(systemRoot, "System32", "taskkill.exe") : "taskkill.exe";
+    await new Promise<void>((resolve) => {
+      const killer = spawn(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      const timer = setTimeout(() => {
+        try { killer.kill(); } catch { /* The direct-child fallback below still runs. */ }
+        killer.unref();
+        resolve();
+      }, 5_000);
+      killer.once("error", () => { clearTimeout(timer); resolve(); });
+      killer.once("close", () => { clearTimeout(timer); resolve(); });
+    });
+    const deadline = Date.now() + 1_000;
+    while (pidAlive(pid) && Date.now() < deadline) await delay(40);
+    if (pidAlive(pid)) { try { process.kill(pid, "SIGKILL"); } catch { /* Already gone. */ } }
+    return;
+  }
+  try {
+    // The child is spawned detached, so it leads its own process group and
+    // grandchildren inherit it; signalling -pid reaches the whole tree.
+    if (!signalGroup(pid, "SIGTERM")) return;
+    let deadline = Date.now() + 1_500;
+    while (signalGroup(pid, 0) && Date.now() < deadline) await delay(40);
+    if (signalGroup(pid, 0)) {
+      signalGroup(pid, "SIGKILL");
+      deadline = Date.now() + 1_000;
+      while (signalGroup(pid, 0) && Date.now() < deadline) await delay(40);
+    }
+  } catch {
+    try { process.kill(pid, "SIGKILL"); } catch { /* Already gone. */ }
+  }
+}
+
 async function runCli<T>(args: string[], opts: EvolverBridgeOptions, decode: (stdout: string) => T): Promise<T> {
   const { command, argv, windowsVerbatimArguments } = resolveCliInvocation(args, opts);
+  if (windowsVerbatimArguments) {
+    // Non-npm batch wrapper: force the UTF-8 code page so Chinese stderr is not
+    // GBK-garbled. `>nul` keeps chcp's own output out of the stdout JSON stream.
+    const line = argv[argv.length - 1]!;
+    argv[argv.length - 1] = '"chcp 65001 >nul & ' + line.slice(1, -1) + '"';
+  }
   const childEnv: NodeJS.ProcessEnv = { ...process.env, AGENT_EVOLVER_TRIGGER: opts.trigger ?? "paseo" };
   if (opts.evolverHome?.trim() || process.env.AGENT_EVOLVER_HOME) childEnv.AGENT_EVOLVER_HOME = resolveDataHome(opts.evolverHome);
   return new Promise<T>((resolve, reject) => {
-    const child = execFile(command, argv, {
-      timeout: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    const child = spawn(command, argv, {
       env: childEnv,
-      signal: opts.signal,
-      maxBuffer: 16 * 1024 * 1024,
       shell: false,
       windowsHide: true,
       windowsVerbatimArguments,
-    }, (error, stdout, stderr) => {
-      const mayParse = !error || (opts.sensitiveStdin === undefined && opts.allowNonZeroJson && typeof error.code === "number" && !error.killed && !error.signal);
+      detached: !IS_WINDOWS,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let stopped: "timeout" | "abort" | "overflow" | undefined;
+    let stopping: Promise<void> | undefined;
+    let spawnError: NodeJS.ErrnoException | undefined;
+    let exitCode: number | null = null;
+    let exitSignal: NodeJS.Signals | null = null;
+    let exited = false;
+    let settled = false;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      clearTimeout(drainTimer);
+      opts.signal?.removeEventListener("abort", onAbort);
+    };
+    const guardPipeDrain = () => {
+      if (!exited || !stopped || drainTimer) return;
+      // Descendants may hold the inherited pipes after the child exits; once the
+      // tree kill finishes, close the streams so the failure is reported promptly.
+      drainTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        void finalize();
+      }, 500);
+    };
+    const stop = (reason: NonNullable<typeof stopped>) => {
+      if (stopped) return;
+      stopped = reason;
+      // PL-F1: timeout/abort must terminate the WHOLE tree, not just the direct
+      // child — an orphaned LLM runner grandchild could keep writing/publishing.
+      if (child.pid !== undefined) stopping ??= killTree(child.pid);
+      else { try { child.kill(); } catch { /* Spawn already failed. */ } }
+      guardPipeDrain();
+    };
+    const onAbort = () => stop("abort");
+    const timer = setTimeout(() => stop("timeout"), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    if (opts.signal?.aborted) stop("abort");
+
+    const finalize = async () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      // Report only after the tree kill settles, so callers can rely on the
+      // descendants being gone when the failure surfaces.
+      await stopping?.catch(() => { /* The original failure still owns the result. */ });
+      const stdout = Buffer.concat(stdoutChunks, stdoutBytes).toString("utf8");
+      const stderr = Buffer.concat(stderrChunks, stderrBytes).toString("utf8");
+      const failure: { code: number | string | null; signal: string | null; killed: boolean } | null =
+        stopped ? { code: null, signal: "SIGTERM", killed: true }
+        : spawnError ? { code: spawnError.code ?? null, signal: null, killed: false }
+        : exitSignal ? { code: null, signal: exitSignal, killed: false }
+        : exitCode !== 0 ? { code: exitCode, signal: null, killed: false }
+        : null;
+      const mayParse = !failure || (opts.sensitiveStdin === undefined && opts.allowNonZeroJson && typeof failure.code === "number" && !failure.killed && !failure.signal);
       if (mayParse) {
         try {
           resolve(decode(stdout));
           return;
         } catch {
-          if (!error) {
+          if (!failure) {
             reject(new Error("无法解析 agent-evolver " + (args[0] ?? "") + " 的 JSON 输出"));
             return;
           }
@@ -269,10 +386,31 @@ async function runCli<T>(args: string[], opts: EvolverBridgeOptions, decode: (st
       }
       // Node's default message includes the complete argv (configuration can be private).
       const detail = opts.signal?.aborted ? "执行已取消" : (opts.sensitiveStdin === undefined ? stderr.trim() : "") ||
-        (error?.killed ? "执行超时" : "退出码 " + String(error?.code ?? "未知"));
+        (failure?.killed ? "执行超时" : "退出码 " + String(failure?.code ?? "未知"));
       reject(new Error("agent-evolver " + (args[0] ?? "") + " 执行失败：" + detail));
+    };
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (stopped) return;
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > MAX_BUFFER_BYTES) stop("overflow");
+      else stdoutChunks.push(chunk);
     });
-    child.stdin?.on("error", () => { /* execFile owns the operation result, including an early child exit. */ });
-    child.stdin?.end(opts.sensitiveStdin);
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (stopped) return;
+      stderrBytes += chunk.length;
+      if (stderrBytes > MAX_BUFFER_BYTES) stop("overflow");
+      else stderrChunks.push(chunk);
+    });
+    child.once("error", (error: NodeJS.ErrnoException) => { spawnError = error; });
+    child.once("exit", (code, signal) => {
+      exited = true;
+      exitCode = code;
+      exitSignal = signal;
+      guardPipeDrain();
+    });
+    child.once("close", () => { void finalize(); });
+    child.stdin.on("error", () => { /* The operation result owns early child exits. */ });
+    child.stdin.end(opts.sensitiveStdin);
   });
 }

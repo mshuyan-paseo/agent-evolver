@@ -91,6 +91,9 @@ const platformIo: WatchIo = {
 };
 const rebuildDelays = [1_000, 2_000, 4_000, 8_000, 16_000];
 const retryDelays = [5_000, 15_000, 45_000];
+// PL-F5/F6: once a backoff budget is spent, degrade to periodic recovery polling
+// instead of giving up permanently (chained io.after one-shot timers only).
+const recoveryIntervalMs = 60_000;
 
 function watchableParent(target: string): string {
   for (let dir = target; ; dir = path.dirname(dir)) {
@@ -131,13 +134,15 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
     if (!active()) return;
     closeWatch();
     log(error);
-    if (!rebuild && rebuildCount < rebuildDelays.length) {
-      rebuild = io.after(() => { rebuild = undefined; check(); }, rebuildDelays[rebuildCount++]!);
-    }
+    if (rebuild) return;
+    const delay = rebuildCount < rebuildDelays.length ? rebuildDelays[rebuildCount++]! : recoveryIntervalMs;
+    rebuild = io.after(() => { rebuild = undefined; check(); }, delay);
   }
   function reschedule() {
-    if (!active() || retry || retryCount >= retryDelays.length) return;
-    retry = io.after(() => { retry = undefined; check(); }, retryDelays[retryCount++]!);
+    if (!active() || retry) return;
+    // The cursor still does not advance on rate_limited; keep retrying periodically.
+    const delay = retryCount < retryDelays.length ? retryDelays[retryCount++]! : recoveryIntervalMs;
+    retry = io.after(() => { retry = undefined; check(); }, delay);
   }
   function clearRetry() {
     retry?.();
@@ -154,7 +159,7 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
       clearRetry();
       target = next;
     }
-    if (rebuild || (!watched && rebuildCount >= rebuildDelays.length)) return;
+    if (rebuild) return;
     try {
       const dir = watchableParent(next);
       if (watched?.dir === dir) return;
@@ -168,6 +173,8 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
         debounce?.();
         debounce = io.after(() => { debounce = undefined; check(); }, 2_000);
       }, (error) => { if (watched === current) restart(error); });
+      // A successful rebuild restores the full backoff budget for future failures.
+      rebuildCount = 0;
     } catch (error) { restart(error); }
   }
 

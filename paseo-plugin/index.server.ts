@@ -50,7 +50,7 @@ import {
 } from "./shared/contracts.ts";
 import { manageAccountMarks } from "./server/account-marks.ts";
 import { manageEvolverCredentials, runEvolverReleaseRollback, saveEvolverPluginConfig, writeEvolverHttpsCredential } from "./server/rule-settings.ts";
-import { requireCompatibleCore } from "./server/control-plane.ts";
+import { createCoreWriteGate, requireCompatibleCore } from "./server/control-plane.ts";
 import { syncModelSchema } from "./shared/sync-model.ts";
 import { DEFAULT_EVOLVER_SETTINGS, evolverSettings, type EvolverSettingsValues } from "./shared/settings.ts";
 import { evolverReportsRpc } from "./shared/reports.ts";
@@ -64,6 +64,7 @@ import { createFallbackScheduler } from "./server/fallback-scheduler.ts";
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(evolverSettings);
   const lifecycleAbort = new AbortController();
+  const writeGate = createCoreWriteGate();
   let disposed = false;
   let autoHome: string | undefined;
   let autoUpgrade: CoreAutoUpgrade = { state: "skipped", from: null, to: pluginVersion, reason: "scheduled", at: new Date().toISOString() };
@@ -93,6 +94,13 @@ export default function contribute(server: PluginServerContext) {
 
   async function requireCoreWrites(): Promise<EvolverSettingsValues> {
     const values = await requireValues();
+    // PL-F4: while an auto-upgrade is swapping this home's core directory, write
+    // RPCs/tools wait briefly for it to finish, then refuse explicitly instead of
+    // racing the two-step directory rename.
+    if (!await writeGate.waitIdle(resolveDataHome(values.evolverHome), 10_000)) {
+      throw new Error("核心正在自动升级，写操作已暂停，请稍后重试");
+    }
+    if (disposed) throw new Error("插件已停用");
     await requireCompatibleCore(values);
     return values;
   }
@@ -197,8 +205,10 @@ export default function contribute(server: PluginServerContext) {
     else console.info(title + (state.reason ? "：" + state.reason : "：" + state.from + " → " + state.to));
   }
   function runUpgrade({ cliPath, evolverHome }: EvolverSettingsValues) {
+    const home = resolveDataHome(evolverHome);
     return autoUpgradeManagedCore({ cliPath, evolverHome, signal: lifecycleAbort.signal }, (state) => {
-      autoHome = resolveDataHome(evolverHome);
+      autoHome = home;
+      writeGate.note(state, home);
       setUpgrade(state);
     });
   }
@@ -328,6 +338,7 @@ export default function contribute(server: PluginServerContext) {
     reports?.dispose();
     lifecycleAbort.abort();
     evolution.dispose();
+    writeGate.dispose();
     unhook();
   };
 }

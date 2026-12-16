@@ -18,7 +18,7 @@ import { resolvePaths, resolveProjectPrivatePaths } from "../dist/paths.js";
 import { createDefaultConfig, saveConfig } from "../dist/config.js";
 import { enableProject } from "../dist/commands/project.js";
 import { loadAccountProvider, providerDiscoveryPath, DEGRADE_LABELS, type ProviderAccount, type Discovery } from "../dist/evolve/account-provider.js";
-import { readAccountMarks, accountMarksPath } from "../dist/evolve/account-marks.js";
+import { readAccountMarks, accountMarksPath, accountMarksQuarantinePath } from "../dist/evolve/account-marks.js";
 import { runWithAccountSelection } from "../dist/evolve/account-run.js";
 import { runWithOptionalFallback, runLintRepair, runReviewerRepair, runReviewerGate, type AccountSession } from "../dist/evolve/runners.js";
 import { runEvolve } from "../dist/evolve/evolver.js";
@@ -562,11 +562,16 @@ test("P11/R1 O7 marks behavior matrix: the single core implementation filters/fa
   assert.ok(!pluginSrc.includes("withAccountMarksLockSync"), "the plugin lock twin must be gone");
   assert.ok(pluginSrc.includes("runCliJson") && pluginSrc.includes("account-marks"), "the plugin must delegate to the CLI");
   assert.ok(coreMarks.includes('"agy-account-marks.json"') && pluginSrc.includes('"agy-account-marks.json"'), "marks file name must match");
+  // EN-E6 twin: the quarantine file name must match on both sides as well.
+  assert.ok(coreMarks.includes('"agy-account-marks.quarantine.json"') && pluginSrc.includes('"agy-account-marks.quarantine.json"'), "quarantine file name must match");
 
   const plugin = await import(pathToFileURL(path.resolve(import.meta.dirname, "../paseo-plugin/server/account-marks.ts")).href);
   const { paths } = tmpPaths(t);
   const file = accountMarksPath(paths);
   assert.equal(plugin.accountMarksFile(paths.evolverHome), file, "the plugin path helper addresses the core marks file");
+  assert.equal(typeof plugin.accountMarksQuarantineFile, "function", "the plugin must expose the quarantine path helper");
+  assert.equal(plugin.accountMarksQuarantineFile(paths.evolverHome), accountMarksQuarantinePath(paths), "the plugin quarantine path helper addresses the core quarantine file");
+  assert.equal(accountMarksQuarantinePath(paths), path.join(paths.privateDir, "agy-account-marks.quarantine.json"));
   const full = { accountId: uuid(), email: "twin@b.com", reason: "eligibility", detail: "Eligibility check failed", markedAt: "2026-12-12T03:00:00.000Z", runId: "2026-12-12" };
   const lease = { accountId: full.accountId, pid: process.pid, startedAt: new Date().toISOString() };
   const omit = (key: string) => { const copy: Record<string, unknown> = { ...full }; delete copy[key]; return copy; };

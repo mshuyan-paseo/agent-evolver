@@ -41,6 +41,7 @@ import {
 } from "../manifest.js";
 import { fingerprintReviewBundle } from "../review-content.js";
 import { ForwardRevertValidationError, reversePackTree, singleRevertedVersion, type InverseChoices } from "../forward-revert.js";
+import { sanitizePublicRollbackReason } from "../publish.js";
 import { lintProjectPack } from "./lint.js";
 import {
   createInitialProjectManifest,
@@ -159,9 +160,22 @@ function sinkProjectDemotedPrinciple(
 
   const title = card?.title ?? meta?.title ?? change.title;
   const entry = `### ${change.id} ${title}\n\n${guidance}`;
-  const updated = !sectionMatch
-    ? `${existing.trimEnd()}\n\n${PROJECT_DEMOTED_HEADING}\n\n${entry}\n`
-    : `${existing.trimEnd()}\n\n${entry}\n`;
+  // PK-F14: insert the sink entry INSIDE the demoted section (before the next
+  // `## ` heading), mirroring the global sink — never appended at EOF where it
+  // would drift out of the section on the next update.
+  let updated: string;
+  if (!sectionMatch) {
+    updated = `${existing.trimEnd()}\n\n${PROJECT_DEMOTED_HEADING}\n\n${entry}\n`;
+  } else {
+    const afterHeading = sectionMatch.index + sectionMatch[0].length;
+    const nextSectionRel = existing.slice(afterHeading).search(/^## /m);
+    const insertAt = nextSectionRel === -1 ? existing.length : afterHeading + nextSectionRel;
+    const before = existing.slice(0, insertAt).trimEnd();
+    const after = existing.slice(insertAt);
+    updated = after.length === 0
+      ? `${before}\n\n${entry}\n`
+      : `${before}\n\n${entry}\n\n${after}`;
+  }
   writeFileAtomic(skillFile, updated);
 }
 
@@ -453,7 +467,9 @@ export function syncProjectArtifacts(
 export function rollbackProjectFromSnapshot(
   project: ProjectEvolutionEntry,
   privatePaths: ProjectPrivatePaths,
-  opts?: { toVersion?: string; revertVersion?: string; reason?: string; extraDenylist?: string[]; inverseChoices?: InverseChoices }
+  opts?: { toVersion?: string; revertVersion?: string; reason?: string; extraDenylist?: string[]; inverseChoices?: InverseChoices;
+    /** PK-F9: allow rolling "forward" to a snapshot newer than the current version. */
+    force?: boolean }
 ): {
   newVersion: string;
   restoredFromVersion: string;
@@ -487,18 +503,30 @@ export function rollbackProjectFromSnapshot(
     if (!snapshots.includes(norm)) {
       throw new Error(`Requested snapshot ${norm} not found for project ${project.name}`);
     }
+    // PK-F9: align with the global rollback — never roll FORWARD silently.
+    if (compareSemverStrings(norm, currentTag) > 0 && !opts?.force) {
+      throw new Error(
+        `Refusing forward rollback: target ${norm} is newer than current ${currentTag}. Pass force:true to override.`
+      );
+    }
     targetTag = norm;
   } else {
     const older = snapshots.filter(
       (s) => compareSemverStrings(s, currentTag) < 0 &&
         !isRevertedVersion(s, currentManifest.revertedVersionRanges)
     );
-    targetTag = older[older.length - 1] ??
-      snapshots.find((s) => !isRevertedVersion(s, currentManifest.revertedVersionRanges)) ??
-      snapshots[0];
+    targetTag = older[older.length - 1];
+    // PK-F9: the default target must be < current. Only an explicit force may
+    // fall back to a newer (or same-version) snapshot when no older release
+    // exists — a silent forward "rollback" would resurrect revoked content.
+    if (!targetTag && opts?.force) {
+      targetTag = snapshots.find((s) => !isRevertedVersion(s, currentManifest.revertedVersionRanges)) ??
+        snapshots[0];
+    }
   }
   if (!targetTag) {
-    throw new Error(`No rollback snapshot candidate available for ${project.name}`);
+    throw new Error(`No rollback snapshot earlier than ${currentTag} available for ${project.name}` +
+      (opts?.force ? "" : " (pass force:true to override)"));
   }
 
   let newVersion = bumpSemver(currentManifest.packVersion, "patch");
@@ -525,7 +553,11 @@ export function rollbackProjectFromSnapshot(
       : mergeRevertedVersionRanges(currentManifest, restoredManifest, newVersion);
     restoredManifest.packVersion = newVersion;
     restoredManifest.updatedAt = new Date().toISOString();
-    restoredManifest.changelogSummary = `${selectedTag ? "Revert " + selectedTag : "Rollback to " + targetTag}: ${opts?.reason ?? "Automated rollback"}`;
+    // PK-F7: the project rollback reason passes the SAME public sanitizer as
+    // the global rollback before it is written into `.evolver/manifest.json`
+    // (and from there into the user's own repository via AGENTS.md/CHANGELOG).
+    const safeReason = sanitizePublicRollbackReason(opts?.reason ?? "Automated rollback");
+    restoredManifest.changelogSummary = `${selectedTag ? "Revert " + selectedTag : "Rollback to " + targetTag}: ${safeReason}`;
     writeJsonAtomic(path.join(stagingDir, "manifest.json"), restoredManifest);
 
     const lint = lintProjectPack(stagingDir, { extraDenylist: opts?.extraDenylist, layout: "staged" });
@@ -585,53 +617,120 @@ function projectManagedSkills(project: ProjectEvolutionEntry, legacy?: ProjectPa
   });
 }
 
+/** PK-F8: the exact managed header written by syncProjectArtifacts. */
+const CLAUDE_RULES_OWNERSHIP_RE =
+  /^<!-- Managed by agent-evolver project evolution \((\S+) v\d+\.\d+\.\d+\)\. Do not edit manually\. -->/;
+
+/** Only a regular file carrying THIS project's managed header is ours to delete. */
+function ownedClaudeProjectRules(file: string, projectId: string): boolean {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return false; // missing, directory or symlink → not owned
+  const firstLine = fs.readFileSync(file, "utf8").split("\n", 1)[0] ?? "";
+  return CLAUDE_RULES_OWNERSHIP_RE.exec(firstLine)?.[1] === projectId;
+}
+
 export function uninstallProjectArtifacts(project: ProjectEvolutionEntry): {
   removedFiles: string[];
   cleanedFiles: string[];
 } {
   const repoPaths = resolveProjectRepoPaths(project.rootPath);
+  const journal = path.join(repoPaths.evolverDir, "pending-uninstall-journal");
+  const pendingJournal = () =>
+    new Error("Unfinished project uninstall; inspect the recovery journal at " + journal + " before retrying");
+  if (fs.lstatSync(journal, { throwIfNoEntry: false })) throw pendingJournal();
   const removedFiles: string[] = [];
   const cleanedFiles: string[] = [];
   const managed = projectManagedSkills(project);
   const ledger = managedSkillsLedgerPath(repoPaths.evolverDir);
 
-  if (fs.existsSync(repoPaths.agentsMdFile)) {
-    const prev = fs.readFileSync(repoPaths.agentsMdFile, "utf8");
-    const res = removeManagedBlock(prev, PROJECT_MANAGED_MARKER);
-    if (res.changed) {
-      if (res.isEmpty) {
-        fs.rmSync(repoPaths.agentsMdFile, { force: true });
-        removedFiles.push(repoPaths.agentsMdFile);
-      } else {
-        writeFileAtomic(repoPaths.agentsMdFile, res.content);
-        cleanedFiles.push(repoPaths.agentsMdFile);
+  // PK-F8: preflight ownership BEFORE any mutation — an unmanaged (user-owned
+  // or foreign-project) rules file is never deleted, mirroring the AGENTS.md
+  // managed-block and skills-ledger guards.
+  const rulesExist = fs.existsSync(repoPaths.claudeProjectRulesFile);
+  const rulesOwned = rulesExist && ownedClaudeProjectRules(repoPaths.claudeProjectRulesFile, project.id);
+  if (rulesExist && !rulesOwned) {
+    process.stderr.write("Warning: " + repoPaths.claudeProjectRulesFile +
+      " is not managed by project " + project.id + "; left untouched.\n");
+  }
+  if (skillSymlinkEscapes(project.rootPath, repoPaths.agentsMdFile)) {
+    throw new Error("Project AGENTS.md path escapes the project root");
+  }
+
+  // PK-F8: journal every destructive step so an interrupted uninstall is
+  // recoverable and a half-uninstalled state is detectable on the next run.
+  ensureDir(repoPaths.evolverDir);
+  try { fs.mkdirSync(journal); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw pendingJournal();
+    throw error;
+  }
+  const undo: Array<() => void> = [];
+  const rollbackErrors: unknown[] = [];
+  const backup = (dest: string, directory: boolean): string | null => {
+    const old = fs.lstatSync(dest, { throwIfNoEntry: false });
+    if (!old) return null;
+    const saved = path.join(journal, String(undo.length));
+    copyTreePreservingLinks(dest, saved);
+    appendJsonl(path.join(journal, "entries.jsonl"), { dest, backup: path.basename(saved), directory });
+    return saved;
+  };
+  const removeOwned = (dest: string, directory: boolean) => {
+    const saved = backup(dest, directory);
+    undo.push(() => { if (saved) copyTreePreservingLinks(saved, dest); });
+    fs.rmSync(dest, { recursive: directory, force: true });
+    removedFiles.push(dest);
+  };
+
+  try {
+    if (fs.existsSync(repoPaths.agentsMdFile)) {
+      const prev = fs.readFileSync(repoPaths.agentsMdFile, "utf8");
+      const res = removeManagedBlock(prev, PROJECT_MANAGED_MARKER);
+      if (res.changed) {
+        const saved = backup(repoPaths.agentsMdFile, false);
+        undo.push(() => { if (saved) writeFileAtomic(repoPaths.agentsMdFile, fs.readFileSync(saved)); });
+        if (res.isEmpty) {
+          fs.rmSync(repoPaths.agentsMdFile, { force: true });
+          removedFiles.push(repoPaths.agentsMdFile);
+        } else {
+          writeFileAtomic(repoPaths.agentsMdFile, res.content);
+          cleanedFiles.push(repoPaths.agentsMdFile);
+        }
       }
     }
-  }
 
-  if (fs.existsSync(repoPaths.claudeProjectRulesFile)) {
-    fs.rmSync(repoPaths.claudeProjectRulesFile, { force: true });
-    removedFiles.push(repoPaths.claudeProjectRulesFile);
-  }
+    if (rulesOwned) removeOwned(repoPaths.claudeProjectRulesFile, false);
 
-  for (const name of managed) {
-    const target = removeOwnedSkill(repoPaths.projectSkillsDir, name);
-    if (target) removedFiles.push(target);
-  }
-  if (fs.existsSync(ledger)) {
-    fs.unlinkSync(ledger);
-    removedFiles.push(ledger);
-  }
-
-  if (fs.existsSync(repoPaths.manifestFile)) {
-    fs.rmSync(repoPaths.manifestFile, { force: true });
-    removedFiles.push(repoPaths.manifestFile);
-    try {
-      if (fs.existsSync(repoPaths.evolverDir) && fs.readdirSync(repoPaths.evolverDir).length === 0) {
-        fs.rmdirSync(repoPaths.evolverDir);
+    for (const name of managed) {
+      const target = path.join(repoPaths.projectSkillsDir, name);
+      if (fs.lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) {
+        const saved = backup(target, true);
+        undo.push(() => { if (saved) copyTreePreservingLinks(saved, target); });
+        removeOwnedSkill(repoPaths.projectSkillsDir, name);
+        removedFiles.push(target);
       }
-    } catch {
-      // Non-empty .evolver directory left intact
+    }
+    if (fs.existsSync(ledger)) removeOwned(ledger, false);
+    // The live manifest is the commit marker — removed last, like sync.
+    if (fs.existsSync(repoPaths.manifestFile)) removeOwned(repoPaths.manifestFile, false);
+  } catch (error) {
+    for (const restore of undo.reverse()) {
+      try { restore(); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
+    }
+    if (rollbackErrors.length) {
+      throw new AggregateError([error, ...rollbackErrors],
+        "Project uninstall and restoration failed. Recovery journal retained at " + journal + ": " + String(error));
+    }
+    throw error;
+  } finally {
+    if (rollbackErrors.length === 0) {
+      fs.rmSync(journal, { recursive: true, force: true });
+      try {
+        if (fs.existsSync(repoPaths.evolverDir) && fs.readdirSync(repoPaths.evolverDir).length === 0) {
+          fs.rmdirSync(repoPaths.evolverDir);
+        }
+      } catch {
+        // Non-empty .evolver directory left intact
+      }
     }
   }
 

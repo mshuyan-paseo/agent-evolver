@@ -102,9 +102,19 @@ export function resolvePaths(opts?: ResolvePathsOptions): EvolverPaths {
   const antigravityDir = path.join(homeDir, ".gemini", "config");
   const dshDir = path.join(homeDir, ".dsh");
   const opencodeConfigDir = path.join(homeDir, ".config", "opencode");
-  let opencodeDb = path.join(homeDir, ".local", "share", "opencode", "opencode.db");
-  if (isWindows() && opts?.homeDir === undefined &&
-      process.env.AGENT_EVOLVER_TEST_HOME === undefined && !fs.existsSync(opencodeDb)) {
+  // OpenCode data-root resolution mirrors upstream (CO-F18): OPENCODE_DB
+  // overrides the database path; XDG_DATA_HOME overrides the data root
+  // (default ~/.local/share). Environment overrides are ignored for sandboxed
+  // test homes so a fixture never reaches the real user's data directories.
+  const opencodeSandboxed = opts?.homeDir !== undefined ||
+    process.env.AGENT_EVOLVER_TEST_HOME !== undefined;
+  const opencodeDbOverride = opencodeSandboxed ? undefined : process.env.OPENCODE_DB?.trim();
+  const xdgDataHome = opencodeSandboxed ? undefined : process.env.XDG_DATA_HOME?.trim();
+  const opencodeDataRoot = xdgDataHome ? path.resolve(xdgDataHome) : path.join(homeDir, ".local", "share");
+  let opencodeDb = opencodeDbOverride
+    ? path.resolve(opencodeDbOverride)
+    : path.join(opencodeDataRoot, "opencode", "opencode.db");
+  if (!opencodeDbOverride && isWindows() && !opencodeSandboxed && !fs.existsSync(opencodeDb)) {
     const localAppData = resolveWindowsLocalAppData(homeDir);
     const fallback = path.join(localAppData, "opencode", "opencode.db");
     if (fs.existsSync(fallback)) opencodeDb = fallback;
@@ -164,6 +174,28 @@ export function expandTilde(inputPath: string, homeDir: string): string {
     return path.join(homeDir, inputPath.slice(2));
   }
   return path.resolve(inputPath);
+}
+
+/**
+ * Every OpenCode database the collector must visit (CO-F18): the resolved
+ * main database plus channel variants `opencode-<channel>.db` living in the
+ * same data directory (non latest/beta/prod channels). Upstream
+ * OPENCODE_DISABLE_CHANNEL_DB=1/true disables channel databases.
+ */
+export function listOpenCodeDbs(paths: EvolverPaths): string[] {
+  const dbs = new Set<string>([paths.opencodeDb]);
+  const disableChannel = /^(?:1|true)$/i.test(process.env.OPENCODE_DISABLE_CHANNEL_DB?.trim() ?? "");
+  if (!disableChannel) {
+    const dir = path.dirname(paths.opencodeDb);
+    try {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (ent.isFile() && /^opencode-.+\.db$/.test(ent.name)) dbs.add(path.join(dir, ent.name));
+      }
+    } catch {
+      // Data directory absent — only the main database path is a candidate.
+    }
+  }
+  return [...dbs];
 }
 
 export interface ProjectPrivatePaths {

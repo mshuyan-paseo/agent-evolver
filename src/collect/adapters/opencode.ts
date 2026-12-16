@@ -221,10 +221,16 @@ export async function collectOpenCodeSessions(
             const input = state.input ?? p.input;
             const status = typeof state.status === "string" ? state.status : "";
             const isErr = status === "error" || Boolean(state.error);
+            // Structured skill invocations carry no SKILL.md path; surface the
+            // exact skill name on `command` for extractSkillReads (CO-F10).
+            const toolName = typeof p.tool === "string" ? p.tool : "tool";
+            const skillName = toolName.toLowerCase() === "skill" && isJsonObject(input) &&
+              typeof input.name === "string" && input.name.trim()
+              ? input.name.trim() : undefined;
             toolCalls.push({
               callId: typeof p.callID === "string" ? p.callID : undefined,
-              name: typeof p.tool === "string" ? p.tool : "tool",
-              command: extractCommandFromArgs(input),
+              name: toolName,
+              command: skillName ?? extractCommandFromArgs(input),
               filePaths: extractFilePathsFromArgs(input),
               isError: isErr,
               outputPreview:

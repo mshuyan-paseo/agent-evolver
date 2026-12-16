@@ -5,10 +5,11 @@ import { attributeVersion, loadDeployments, projectExposureDeployments } from ".
 import { redactProjectText } from "../collect/collector.js";
 import { inferMistakeClass } from "../collect/detectors.js";
 import { redactText } from "../collect/redactor.js";
-import { getGlobalDenylistPatterns } from "../config.js";
+import { assertEvolutionEnabled, getGlobalDenylistPatterns } from "../config.js";
 import { updateCandidatesFromRun } from "../evolve/candidates.js";
+import { readManifest } from "../pack/manifest.js";
 import { readProjectManifest } from "../pack/project-pack.js";
-import { resolveProjectPrivatePaths, resolveProjectRepoPaths, type EvolverPaths } from "../paths.js";
+import { expandTilde, resolveProjectPrivatePaths, resolveProjectRepoPaths, type EvolverPaths } from "../paths.js";
 import type { EvolverConfig, RedactedIncident, SourceName } from "../types.js";
 import { appendJsonl, readJsonl } from "../utils/fs.js";
 import { withFileLockSync } from "../utils/lock.js";
@@ -30,6 +31,8 @@ export interface RecordMistakeOptions {
 }
 
 export function recordMistake(opts: RecordMistakeOptions): RedactedIncident {
+  // CO-F22: a disabled evolution policy must also stop manual evidence writes.
+  assertEvolutionEnabled(opts.config, opts.paths);
   const severity = opts.severity ?? "normal";
   if (severity !== "normal" && severity !== "high") {
     throw new Error(`Invalid severity "${String(severity)}": expected "normal" or "high"`);
@@ -45,6 +48,29 @@ export function recordMistake(opts: RecordMistakeOptions): RedactedIncident {
   }
   if (project && !project.enabled) throw new Error("Project evolution is disabled for " + project.name);
   const ledger = project ? resolveProjectPrivatePaths(opts.paths, project.id) : opts.paths;
+
+  // CO-F22: validate --principle against the local pack when one is verifiable,
+  // so a typo fails loudly instead of silently attributing to nothing.
+  if (opts.suspectedPrincipleId) {
+    const manifestFile = project
+      ? resolveProjectRepoPaths(project.rootPath).manifestFile
+      : path.join(expandTilde(opts.config.pack.localRepo, opts.paths.homeDir), "manifest.json");
+    if (fs.existsSync(manifestFile)) {
+      try {
+        const principles = project
+          ? readProjectManifest(manifestFile).principles
+          : readManifest(path.dirname(manifestFile)).principles;
+        if (!principles.some((principle) => principle.id === opts.suspectedPrincipleId)) {
+          throw new Error(
+            `Unknown --principle "${opts.suspectedPrincipleId}": not present in the local ${project ? "project" : "global"} pack manifest`);
+        }
+      } catch (error) {
+        // A corrupt/unreadable manifest is not a verifiable library; only the
+        // explicit unknown-principle error above should abort the record.
+        if (error instanceof Error && error.message.startsWith("Unknown --principle")) throw error;
+      }
+    }
+  }
 
   const now = new Date();
   // Calendar date in the configured schedule timezone, not UTC: a mistake
