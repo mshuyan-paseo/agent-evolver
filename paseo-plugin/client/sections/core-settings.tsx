@@ -7,7 +7,7 @@ import {
   type EvolverConfig, type ProviderCatalog,
 } from "../../shared/contracts.ts";
 import {
-  ActionRow, choice, Divided, InputRow, MoreOptions, Result, SaveButton, SelectRow, useAction, type Theme,
+  ActionRow, choice, Divided, FieldRow, InputRow, MoreOptions, Result, SaveButton, SelectRow, useAction, type Theme,
 } from "./common.tsx";
 
 type Runner = EvolverConfig["runner"]["primary"];
@@ -27,14 +27,18 @@ const adapterLabels: Record<Adapter, string> = {
 };
 const adapters = runnerAdapterSchema.options.map((value) => ({ value, label: adapterLabels[value] }));
 const manualModel = (adapter: Adapter) => adapter === "openai-compatible" || adapter === "mock";
+// AE-1: the dsh-cli runner ignores `model` entirely (runner-invoke launches `dsh headless`
+// with no --model), so its model always follows the DSH profile default. Normalize every
+// load / compare / save entry to "default" so no stale model is persisted or shown.
+const normalizeModel = (adapter: Adapter, model: string) => adapter === "dsh-cli" ? "default" : model;
 const runnerDraft = (runner: Runner): RunnerDraft => ({
-  adapter: runner.adapter, model: runner.model, timeoutSeconds: String(runner.timeoutSeconds), effort: runner.effort ?? "",
+  adapter: runner.adapter, model: normalizeModel(runner.adapter, runner.model), timeoutSeconds: String(runner.timeoutSeconds), effort: runner.effort ?? "",
 });
 const normalizeRunner = (runner: Runner | null) => runner ? {
-  adapter: runner.adapter, model: runner.model.trim(), timeoutSeconds: runner.timeoutSeconds, effort: runner.effort?.trim() || null,
+  adapter: runner.adapter, model: normalizeModel(runner.adapter, runner.model.trim()), timeoutSeconds: runner.timeoutSeconds, effort: runner.effort?.trim() || null,
 } : null;
 const runnerPatch = (draft: RunnerDraft | null) => draft ? {
-  adapter: draft.adapter, model: draft.model.trim(), timeoutSeconds: Number(draft.timeoutSeconds.trim()),
+  adapter: draft.adapter, model: normalizeModel(draft.adapter, draft.model.trim()), timeoutSeconds: Number(draft.timeoutSeconds.trim()),
   effort: draft.effort.trim() || null,
 } : null;
 
@@ -79,6 +83,9 @@ function RunnerFields({ prefix, value, showTimeout, disabled, providerCatalog, o
   const unknownEffort = value.effort !== "" && !efforts.some((option) => option.value === value.effort);
 
   return <Divided theme={theme}>
+    {value.adapter === "dsh-cli"
+      ? <FieldRow label={prefix + "模型"} hint="模型跟随 DSH profile 默认配置" theme={theme} />
+      : <>
     {models.length > 0 && <SelectRow label={prefix + "模型"} value={custom ? customModelOption : value.model}
       disabled={disabled} options={[
         { value: "default", label: "默认" },
@@ -99,6 +106,7 @@ function RunnerFields({ prefix, value, showTimeout, disabled, providerCatalog, o
         if (models.length) setEditingCustom(true);
         onChange({ ...value, model });
       }} disabled={disabled} theme={theme} stacked />}
+      </>}
     {value.adapter !== "dsh-cli" && value.adapter !== "mock" && <>
       <SelectRow label={prefix + "推理强度"} value={unknownEffort ? "" : value.effort}
         options={[automaticEffort, ...efforts]} disabled={disabled}

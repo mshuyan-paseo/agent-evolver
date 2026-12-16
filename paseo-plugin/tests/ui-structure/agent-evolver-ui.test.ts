@@ -14,6 +14,7 @@ import { renderStructure, assertCleanStructure, structureStats, unmountStructure
 import { harness, resetHarness } from "../../scripts/ui-structure/harness-state.ts";
 import { EvolverSettingsScreen } from "../../client/settings-screen.tsx";
 import { queryRoot, configQueryKey, Confirm } from "../../client/sections/common.tsx";
+import { ModelSection } from "../../client/sections/core-settings.tsx";
 import { MethodologyModal } from "../../client/sections/methodology-modal.tsx";
 import { ReportModal } from "../../client/sections/reports.tsx";
 import { RecentRuns } from "../../client/sections/schedule-logs.tsx";
@@ -761,5 +762,62 @@ test("collapsing and re-expanding custom paths keeps the unsaved path drafts", a
     "the remounted input must show the unsaved draft, not the stale saved value");
   assert.equal(input("数据目录").props.defaultValue, "/custom/home");
   assertCleanStructure(r.toJSON());
+  await unmountStructure(r);
+});
+
+// ---- AE-1: dsh-cli runner hides the model picker and normalizes model to "default" ----
+test("AE-1: dsh-cli runner hides the model picker and shows the DSH-profile-default hint", async () => {
+  const config = evolverConfigSchema.parse({
+    ...configV2,
+    runner: { primary: { adapter: "dsh-cli", model: "default", timeoutSeconds: 600 } },
+  });
+  const providerCatalog = {
+    "dsh-cli": {
+      available: true,
+      models: [
+        { id: "default", label: "默认", isDefault: true, thinkingOptions: [] },
+        { id: "dsh-x", label: "DSH X", thinkingOptions: [] },
+      ],
+    },
+  };
+  setup({ config: evolverConfigGetRpc.output.parse({ ...configGetFull, config, providerCatalog }) });
+  const r = await renderFullScreen();
+  await switchTab(r, 1);
+  const text = new Set<string>();
+  collectText(r.toJSON(), text);
+  assert.ok(text.has("模型跟随 DSH profile 默认配置"), "dsh-cli must show the DSH-profile-default hint");
+  const modelPickers = r.root.findAll((n: any) =>
+    typeof n.props?.accessibilityLabel === "string" &&
+    (n.props.accessibilityLabel === "模型" || n.props.accessibilityLabel === "模型名称" || n.props.accessibilityLabel.startsWith("模型: ")));
+  assert.equal(modelPickers.length, 0, "dsh-cli must not render a model selector or custom model input");
+  assertCleanStructure(r.toJSON());
+  await unmountStructure(r);
+});
+
+test("AE-1: saving a dsh-cli runner normalizes model to default", async () => {
+  setup();
+  harness.rpcImpls["evolver.config-save"] = async () => ({ ok: true, config: null, error: null });
+  const config = evolverConfigSchema.parse({
+    ...configV2,
+    runner: { primary: { adapter: "dsh-cli", model: "stale-model", timeoutSeconds: 600 } },
+  });
+  const providerCatalog = evolverConfigGetRpc.output.parse({
+    ...configGetFull, config,
+    providerCatalog: { "dsh-cli": { available: true, models: [{ id: "default", label: "默认", isDefault: true, thinkingOptions: [] }] } },
+  }).providerCatalog;
+  const r = await renderStructure(withQuery(h(ModelSection, { config, host: host.id, providerCatalog, theme })));
+  // Expand advanced and change the timeout so the form is dirty, then save.
+  await toggleCollapsible(r, "展开");
+  const timeoutInput = r.root.findAll((n: any) => n.type === "TextInput" && n.props?.accessibilityLabel === "超时（秒）")[0];
+  assert.ok(timeoutInput, "expanding advanced reveals the timeout input");
+  await act(async () => { timeoutInput.props.onChangeText("700"); });
+  const saveButton = r.root.findAll((n: any) => n.props?.accessibilityLabel === "保存")[0];
+  assert.ok(saveButton, "a dirty form shows the save button");
+  await act(async () => { saveButton.props.onPress(); });
+  await settle(r);
+  const saveCall = harness.rpcCalls.find((c) => c.name === "evolver.config-save");
+  assert.ok(saveCall, "expected a config-save RPC");
+  assert.equal(saveCall.input.patch.runner.primary.adapter, "dsh-cli");
+  assert.equal(saveCall.input.patch.runner.primary.model, "default", "dsh-cli model must normalize to default on save");
   await unmountStructure(r);
 });

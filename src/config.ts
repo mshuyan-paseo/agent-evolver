@@ -232,7 +232,9 @@ export function parseRunnerSpec(spec: string, current?: RunnerSpec | null): Runn
     timeoutSeconds: current?.timeoutSeconds ?? 600,
     ...current,
     adapter: adapterRaw as RunnerAdapterName,
-    model,
+    // AE-1: dsh-cli ignores `model` (launches `dsh headless` with no --model); always
+    // normalize to the DSH profile default so no stale model is persisted via --runner.
+    model: adapterRaw === "dsh-cli" ? "default" : model,
   };
 }
 
@@ -319,6 +321,9 @@ const runnerField: PatchField = (value, current, key, access) => {
     runnerFields[required](merged[required], undefined, key + "." + required);
   }
   if (merged.effort === null || (typeof merged.effort === "string" && !merged.effort.trim())) delete merged.effort;
+  // AE-1: dsh-cli ignores `model`; normalize to the DSH profile default on every patch save
+  // (the plugin's config-save RPC forwards its patch through this same entry).
+  if (merged.adapter === "dsh-cli") merged.model = "default";
   return merged;
 };
 
