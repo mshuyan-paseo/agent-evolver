@@ -24,6 +24,12 @@
  * value export `ProjectIcon: ComponentType<ProjectIconProps>`, added below as an opaque
  * host-node double in the Icon/ProviderIcon style. No other export was added/removed.
  *
+ * 0.21.5 re-check (Impl-4, 2026-12-17; arch-3 §1.5 / SC-A4): value exports re-verified
+ * against the installed @getpaseo/plugin 0.21.5 dist/client/ui.d.ts — 33/33 aligned
+ * (alignment-guard PASS). SettingsCard divider semantics (Children.toArray over DIRECT
+ * children) and the info/trailing heading-slot semantics are unchanged in the 0.21.5
+ * desktop web bundle.
+ *
  * Markers (data-spike) let structure-check.ts identify cards/slots/sections/heading slots
  * in the rendered host tree. Row doubles render opaque host nodes named after the
  * component, carrying their props (label/hint/error/testID...) for U3 and row counting.
