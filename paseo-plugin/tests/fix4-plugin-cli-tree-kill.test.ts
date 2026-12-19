@@ -30,11 +30,31 @@ const TREE_CLI_SOURCE = [
   'setInterval(() => {}, 1000);',
 ].join("\n");
 
-async function makeTreeFixture(t: TestContext) {
+/**
+ * fix-51d G4-01 regression fixture: the grandchild is DETACHED on POSIX (leads its
+ * OWN process group, exactly like src/utils/proc.ts spawns the real LLM runner), so
+ * a plain kill(-cliPid) group signal cannot reach it — only the ps-BFS descendant
+ * sweep (Layer A) or Windows taskkill /T does. On Windows detached still creates a
+ * new group but taskkill /T /F kills by parent-child tree, so this runs on both hosts.
+ * The real POSIX detached-group sweep is verified at the cage Linux gate.
+ */
+const TREE_CLI_DETACHED_SOURCE = [
+  'import { spawn } from "node:child_process";',
+  'import fs from "node:fs";',
+  'const pidFile = process.argv[process.argv.length - 1];',
+  'fs.writeFileSync(pidFile + ".boot", "started");',
+  'const grand = spawn(process.execPath, ["-e", "process.on(\'SIGTERM\', () => {}); setInterval(() => {}, 1000);"], { stdio: "ignore", detached: process.platform !== "win32" });',
+  'grand.unref();',
+  'fs.writeFileSync(pidFile, JSON.stringify({ self: process.pid, grand: grand.pid }));',
+  'process.on("SIGTERM", () => {});',
+  'setInterval(() => {}, 1000);',
+].join("\n");
+
+async function makeTreeFixture(t: TestContext, source: string = TREE_CLI_SOURCE) {
   const home = await mkdtemp(path.join(os.tmpdir(), "evolver-fix4-tree-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const cliPath = path.join(home, "tree-cli.mjs");
-  await writeFile(cliPath, TREE_CLI_SOURCE);
+  await writeFile(cliPath, source);
   const pidFile = path.join(home, "pids.json");
   const pids: { self?: number; grand?: number } = {};
   t.after(() => {
@@ -117,6 +137,33 @@ test("PL-F1: an already-aborted signal refuses without leaving a running child",
     await f.waitDead(pids.self);
     await f.waitDead(pids.grand);
   }
+});
+
+// fix-51d G4-01: a DETACHED grandchild (own process group on POSIX, like the real
+// LLM runner) must also die. Windows taskkill /T covers it by tree; POSIX relies on
+// the ps-BFS descendant sweep (real POSIX runtime verified at the cage Linux gate).
+test("fix-51d G4-01: timeout kills a DETACHED grandchild (own process group) too", { timeout: 40_000 }, async (t) => {
+  const f = await makeTreeFixture(t, TREE_CLI_DETACHED_SOURCE);
+  const pending = runCliJson(["spawn-grand", f.pidFile], { cliPath: f.cliPath, timeoutMs: 4_000 });
+  const rejection = assert.rejects(pending, /执行超时/);
+  const pids = await f.readPids();
+  await rejection;
+  await f.waitDead(pids.self);
+  await f.waitDead(pids.grand);
+});
+
+test("fix-51d G4-01: abort kills a DETACHED grandchild (own process group) too", { timeout: 40_000 }, async (t) => {
+  const f = await makeTreeFixture(t, TREE_CLI_DETACHED_SOURCE);
+  const aborter = new AbortController();
+  const pending = runCliJson(["spawn-grand", f.pidFile], { cliPath: f.cliPath, timeoutMs: 60_000, signal: aborter.signal });
+  const rejection = assert.rejects(pending, /执行已取消/);
+  let pids: { self: number; grand: number };
+  try { pids = await f.readPids(); }
+  catch (error) { aborter.abort(); await rejection; throw error; }
+  aborter.abort();
+  await rejection;
+  await f.waitDead(pids.self);
+  await f.waitDead(pids.grand);
 });
 
 test("PL-F1: sensitiveStdin failures still hide stderr and raw details", async (t) => {

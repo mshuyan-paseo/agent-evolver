@@ -136,6 +136,57 @@ test("EN-E1 POSIX: a detached-group grandchild spawned by the child is swept by 
   void root;
 });
 
+// ---- fix-51d G4-01 (Layer B): detached grandchild + parent-death supervision ----
+
+const DETACHED_PARENT_SCRIPT = [
+  'const { spawn } = require("node:child_process");',
+  'const fs = require("node:fs");',
+  'const [grandPath, pidFile] = process.argv.slice(2);',
+  // The grandchild is detached (its OWN process group), exactly like the real runner.
+  'const grand = spawn(process.execPath, [grandPath], { stdio: "ignore", detached: true });',
+  'grand.unref();',
+  'fs.writeFileSync(pidFile, JSON.stringify({ parent: process.pid, grand: grand.pid }));',
+  'setInterval(() => {}, 1000);',
+].join("\n");
+
+test("fix-51d G4-01 POSIX: a DETACHED grandchild (own group) is swept by the ps-BFS tree kill", async (t) => {
+  if (process.platform === "win32") { t.skip("POSIX ps-BFS branch runs on POSIX hosts (cage Linux gate)"); return; }
+  const { root, grandPath, pidFile } = treeFixture(t);
+  const parentPath = path.join(root, "detached-parent.cjs");
+  fs.writeFileSync(parentPath, DETACHED_PARENT_SCRIPT);
+  let caught: (Error & { code?: string }) | undefined;
+  try {
+    execCliSync(process.execPath, [parentPath, grandPath, pidFile], { timeout: 1500 });
+  } catch (error) { caught = error as Error & { code?: string }; }
+  assert.ok(caught);
+  assert.equal(caught.code, "ETIMEDOUT");
+  const pids = readPidFile(pidFile);
+  assert.ok(pids);
+  assert.ok(await waitTreeDead([pids.parent, pids.grand], 8000),
+    "the detached grandchild must not survive — ps BFS must reach its separate group");
+});
+
+test("fix-51d G4-01 POSIX: parent death mid-run (ppid change) aborts and kills the runner", async (t) => {
+  if (process.platform === "win32") { t.skip("POSIX ppid supervision runs on POSIX hosts (cage Linux gate)"); return; }
+  const root = fixture(t);
+  const pidFile = path.join(root, "child.json");
+  const childPath = path.join(root, "child.cjs");
+  fs.writeFileSync(childPath, 'require("node:fs").writeFileSync(process.argv[2], String(process.pid)); setInterval(() => {}, 1000);');
+  t.after(() => { try { killQuietly(Number(fs.readFileSync(pidFile, "utf8"))); } catch { /* gone */ } });
+  let calls = 0;
+  let caught: (Error & { message: string }) | undefined;
+  try {
+    execCliSync(process.execPath, [childPath, pidFile], {
+      timeout: 8000,
+      getPpid: () => (calls++ === 0 ? 4242 : 1), // initial real parent, then re-parented to init
+    });
+  } catch (error) { caught = error as Error & { message: string }; }
+  assert.ok(caught, "the supervision loop must abort when the parent dies");
+  assert.match(caught.message, /父进程已退出/);
+  const childPid = Number(fs.readFileSync(pidFile, "utf8"));
+  assert.ok(await waitTreeDead([childPid], 8000), "the runner must be killed when its parent exits");
+});
+
 // ---- executor contract compatibility (execFileSync-shaped results) ----
 
 test("EN-E1 executor keeps the execCliSync contract: stdout, exit status, ENOENT, stdin, overflow, pre-abort", (t) => {

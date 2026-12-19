@@ -12,7 +12,7 @@ import {
 } from "../shared/contracts.ts";
 import { compareSemver, pluginVersion } from "../shared/version.ts";
 import { asString, asStringArray, capText, errorMessage, expandHome, isFile, isRecord, readLooseConfig, readManifest } from "./bridge-fs.ts";
-import { coreVersion, resolveCliEntry, resolveCliInvocation, resolveDataHome, unwrapWindowsCmdShim } from "./cli-process.ts";
+import { coreVersion, posixTreeTargets, resolveCliEntry, resolveCliInvocation, resolveDataHome, signalPosixTargets, unwrapWindowsCmdShim } from "./cli-process.ts";
 import { belongsToRegisteredCore, managedInstallRegistration } from "./install-registration.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
@@ -229,14 +229,22 @@ async function stopTree(pid: number): Promise<void> {
     }
     return;
   }
-  if (!signalGroup(pid, "SIGTERM")) return;
+  // fix-51d G4-01 (Layer A): the core operation child leads its own group, but a
+  // detached grandchild leads a SEPARATE group that -pid alone cannot reach. Sweep
+  // the full descendant tree via ps BFS (shared with cli-process) before signalling.
+  const targets = posixTreeTargets(pid);
+  signalPosixTargets(targets, pid, "SIGTERM");
   const waitForGroupExit = async (ms: number) => {
     const deadline = Date.now() + ms;
     while (signalGroup(pid, 0) && Date.now() < deadline) await delay(40);
     return !signalGroup(pid, 0);
   };
-  if (!await waitForGroupExit(1500) && signalGroup(pid, "SIGKILL") && !await waitForGroupExit(1000)) {
-    throw new LifecycleStopError("无法确认核心操作进程组 " + pid + " 已终止");
+  if (!await waitForGroupExit(1500)) {
+    const rescan = pidAlive(pid) ? posixTreeTargets(pid) : null;
+    signalPosixTargets(rescan ?? targets, pid, "SIGKILL");
+    if (!await waitForGroupExit(1000)) {
+      throw new LifecycleStopError("无法确认核心操作进程组 " + pid + " 已终止");
+    }
   }
 }
 

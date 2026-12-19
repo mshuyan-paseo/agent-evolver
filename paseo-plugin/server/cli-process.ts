@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -258,7 +258,108 @@ function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
   }
 }
 
-/** Minimal whole-process-tree kill (the stopTree pattern from core-lifecycle.ts).
+/** fix-51d G4-01 (Layer A): one row of `ps -eo pid=,ppid=,pgid=`. */
+export interface PosixProcRow { pid: number; ppid: number; pgid: number; }
+
+/**
+ * Pure parser for `ps -eo pid=,ppid=,pgid=` output. Skips blank/malformed lines
+ * and non-positive PIDs. Exported for host-independent unit tests.
+ */
+export function parsePosixPsTable(text: string): PosixProcRow[] {
+  const rows: PosixProcRow[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/).filter(Boolean);
+    if (parts.length < 3) continue;
+    const pid = Number(parts[0]);
+    const ppid = Number(parts[1]);
+    const pgid = Number(parts[2]);
+    if (!Number.isInteger(pid) || !Number.isInteger(ppid) || !Number.isInteger(pgid)) continue;
+    if (pid <= 0) continue;
+    rows.push({ pid, ppid, pgid });
+  }
+  return rows;
+}
+
+/** Distinct kill targets: PGIDs (descendant groups first, root group last) + fallback PIDs. */
+export interface PosixTreeTargets { pgids: number[]; pids: number[]; }
+
+/**
+ * Pure BFS over the ppid chain: collect rootPid and ALL descendants, including
+ * detached grandchildren that lead their OWN process groups (reachable only via
+ * the parent->child ppid link, never via -rootPid). Safety: never target pid <= 1,
+ * selfPid, or selfPgid (the caller's own group), so a tree kill can never signal
+ * the plugin process itself. Exported for host-independent unit tests.
+ */
+export function collectPosixTree(rows: PosixProcRow[], rootPid: number, selfPid: number, selfPgid: number): PosixTreeTargets {
+  const rowByPid = new Map<number, PosixProcRow>();
+  const childrenByParent = new Map<number, number[]>();
+  for (const row of rows) {
+    rowByPid.set(row.pid, row);
+    const siblings = childrenByParent.get(row.ppid) ?? [];
+    siblings.push(row.pid);
+    childrenByParent.set(row.ppid, siblings);
+  }
+  const descendants: number[] = [];
+  const seen = new Set<number>([rootPid]);
+  const queue: number[] = [rootPid];
+  while (queue.length) {
+    const current = queue.shift()!;
+    for (const child of childrenByParent.get(current) ?? []) {
+      if (seen.has(child)) continue;
+      seen.add(child);
+      descendants.push(child);
+      queue.push(child);
+    }
+  }
+  const pgids: number[] = [];
+  const addPgid = (pgid: number) => {
+    if (pgid <= 1 || pgid === selfPgid || pgids.includes(pgid)) return;
+    pgids.push(pgid);
+  };
+  // Descendant groups first (so detached grandchildren are signalled before the
+  // root group), then the root's own group.
+  for (const pid of descendants) {
+    const row = rowByPid.get(pid);
+    if (row) addPgid(row.pgid);
+  }
+  const rootRow = rowByPid.get(rootPid);
+  if (rootRow) addPgid(rootRow.pgid);
+  const pids = [rootPid, ...descendants].filter((pid) => pid > 1 && pid !== selfPid);
+  return { pgids, pids };
+}
+
+/**
+ * Snapshot the live descendant tree of `pid` via a short-timeout `ps` BEFORE any
+ * signal is sent (while the ppid chain is still intact). Returns null on any ps
+ * failure so the caller falls back to the plain -pid group kill. Zero third-party
+ * deps: node:child_process spawnSync only.
+ */
+export function posixTreeTargets(pid: number): PosixTreeTargets | null {
+  let text: string;
+  try {
+    const result = spawnSync("ps", ["-eo", "pid=,ppid=,pgid="], { encoding: "utf8", timeout: 2_000, windowsHide: true });
+    if (result.status !== 0 || typeof result.stdout !== "string") return null;
+    text = result.stdout;
+  } catch {
+    return null;
+  }
+  const rows = parsePosixPsTable(text);
+  const selfRow = rows.find((row) => row.pid === process.pid);
+  // Without our own row we cannot exclude our own group safely: fall back.
+  if (!selfRow) return null;
+  return collectPosixTree(rows, pid, process.pid, selfRow.pgid);
+}
+
+/** Signal every collected PGID (descendant groups first) and fallback PID, then the root group. */
+export function signalPosixTargets(targets: PosixTreeTargets | null, pid: number, signal: NodeJS.Signals): void {
+  if (targets) {
+    for (const pgid of targets.pgids) { try { process.kill(-pgid, signal); } catch { /* gone / not a leader */ } }
+    for (const target of targets.pids) { try { process.kill(target, signal); } catch { /* already gone */ } }
+  }
+  try { signalGroup(pid, signal); } catch { /* already gone */ }
+}
+
+/** Whole-process-tree kill (the stopTree pattern from core-lifecycle.ts).
  *  Kept inline so this module stays standalone: its runtime imports must remain
  *  node:* and relative siblings only (account-marks isolation contract). */
 async function killTree(pid: number): Promise<void> {
@@ -281,16 +382,20 @@ async function killTree(pid: number): Promise<void> {
     return;
   }
   try {
-    // The child is spawned detached, so it leads its own process group and
-    // grandchildren inherit it; signalling -pid reaches the whole tree.
-    if (!signalGroup(pid, "SIGTERM")) return;
+    // fix-51d G4-01: the child leads its own process group, but a runner it spawns
+    // may itself be detached (its OWN group) — signalling -pid alone would NOT reach
+    // that grandchild. Snapshot the full descendant tree via ps while the ppid chain
+    // is intact, then signal every collected PGID (descendant groups first) + PID.
+    const targets = posixTreeTargets(pid);
+    signalPosixTargets(targets, pid, "SIGTERM");
     let deadline = Date.now() + 1_500;
-    while (signalGroup(pid, 0) && Date.now() < deadline) await delay(40);
-    if (signalGroup(pid, 0)) {
-      signalGroup(pid, "SIGKILL");
-      deadline = Date.now() + 1_000;
-      while (signalGroup(pid, 0) && Date.now() < deadline) await delay(40);
-    }
+    while (pidAlive(pid) && Date.now() < deadline) await delay(40);
+    // If the root is still alive, rescan to catch descendants spawned during the
+    // grace window, then escalate every target to SIGKILL.
+    const rescan = pidAlive(pid) ? posixTreeTargets(pid) : null;
+    signalPosixTargets(rescan ?? targets, pid, "SIGKILL");
+    deadline = Date.now() + 1_000;
+    while (pidAlive(pid) && Date.now() < deadline) await delay(40);
   } catch {
     try { process.kill(pid, "SIGKILL"); } catch { /* Already gone. */ }
   }

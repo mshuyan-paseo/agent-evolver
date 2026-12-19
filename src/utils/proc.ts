@@ -2,10 +2,16 @@ import { spawnSync, type ExecFileSyncOptions } from "node:child_process";
 import { Worker } from "node:worker_threads";
 import crypto from "node:crypto";
 import os from "node:os";
+import { fileURLToPath } from "node:url";
 import { getEnvCaseInsensitive, isWindows } from "./platform.js";
+import { parentDeathDetected, posixTreeTargets, signalPosixTargets } from "./posix-tree.js";
 import fs from "node:fs";
 import path from "node:path";
 import { quoteWindowsNativeArg, windowsCmdInvocation, CMD_SWITCHES, withUtf8CodePageLine } from "./windows-batch.mjs";
+
+// fix-51d G4-01 (Layer B): the eval'd worker requires this compiled sibling to run
+// the SAME ps-BFS descendant sweep as the main thread (single source, no inline drift).
+const POSIX_TREE_PATH = fileURLToPath(new URL("./posix-tree.js", import.meta.url));
 
 export { quoteWindowsCmdArg } from "./windows-batch.mjs";
 
@@ -109,6 +115,13 @@ export interface ExecCliSyncOptions extends ExecFileSyncOptions, ExecutableOptio
    * from another thread before/while the worker runs IS honored (tree kill).
    */
   signal?: AbortSignal;
+  /**
+   * fix-51d G4-01 (Layer B): internal test hook overriding how the supervision loop
+   * reads the current ppid (defaults to process.ppid). Lets a unit test simulate the
+   * parent process dying mid-run without actually killing a real parent. POSIX-only
+   * effect; ignored on Windows (taskkill /T needs no ppid supervision).
+   */
+  getPpid?: () => number;
 }
 
 /**
@@ -173,8 +186,12 @@ export function decodeDiagnosticBytes(bytes: Buffer): string {
 // the WHOLE tree while the calling thread blocks:
 //   - Windows: taskkill /PID <pid> /T /F (same approach as the plugin's
 //     core-lifecycle stopTree, which is async and cannot be reused here).
-//   - POSIX: the child is spawned detached (process-group leader) and the group
-//     is signalled: kill(-pid, SIGTERM), escalating to SIGKILL after 1s.
+//   - POSIX: the child is spawned detached (process-group leader), but a runner it
+//     spawns may itself be detached (its OWN group) — kill(-pid) alone cannot reach
+//     that grandchild. fix-51d G4-01: sweep the full descendant tree via a ps BFS
+//     (posix-tree.ts, shared with the worker) before signalling, SIGTERM then SIGKILL.
+//     The supervision loop also aborts + sweeps if the parent process dies mid-run
+//     (ppid re-parenting), so a plugin crash/SIGKILL cannot orphan the runner.
 // The main thread waits with Atomics.wait (same primitive as utils/lock.ts) and
 // supervises the worker with a heartbeat + hard deadline so a dead worker can
 // never hang the caller; on supervision failure it best-effort kills the tree.
@@ -220,12 +237,28 @@ function killTree(child) {
     try { spawnSync(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 8000 }); } catch (e) {}
     try { child.kill("SIGKILL"); } catch (e) {}
   } else {
-    try { process.kill(-pid, "SIGTERM"); } catch (e) { try { child.kill("SIGTERM"); } catch (e2) {} }
-    escalation = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) {
-        try { process.kill(-pid, "SIGKILL"); } catch (e) { try { child.kill("SIGKILL"); } catch (e2) {} }
-      }
-    }, 1000);
+    // fix-51d G4-01 (Layer B): the runner may spawn its OWN detached grandchildren
+    // (separate process groups) that kill(-pid) alone cannot reach. Require the shared
+    // posix-tree module and sweep the full descendant tree via ps while the ppid chain
+    // is intact; fall back to the plain group kill if the module cannot be loaded.
+    let pt = null;
+    try { pt = require(workerData.posixTreePath); } catch (e) { pt = null; }
+    if (pt) {
+      const first = pt.posixTreeTargets(pid);
+      pt.signalPosixTargets(first, pid, "SIGTERM");
+      escalation = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          pt.signalPosixTargets(pt.posixTreeTargets(pid) || first, pid, "SIGKILL");
+        }
+      }, 1000);
+    } else {
+      try { process.kill(-pid, "SIGTERM"); } catch (e) { try { child.kill("SIGTERM"); } catch (e2) {} }
+      escalation = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          try { process.kill(-pid, "SIGKILL"); } catch (e) { try { child.kill("SIGKILL"); } catch (e2) {} }
+        }
+      }, 1000);
+    }
   }
 }
 function spawnErrorResult(e) {
@@ -321,12 +354,13 @@ function killTreeFromMain(pid: number): void {
     const taskkill = systemRoot ? path.join(systemRoot, "System32", "taskkill.exe") : "taskkill.exe";
     try { spawnSync(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 8000 }); } catch { /* best effort */ }
   } else {
-    try { process.kill(-pid, "SIGKILL"); } catch { /* best effort */ }
+    // fix-51d G4-01: sweep detached descendant groups (ps BFS), not just -pid.
+    signalPosixTargets(posixTreeTargets(pid), pid, "SIGKILL");
   }
   try { process.kill(pid, "SIGKILL"); } catch { /* best effort */ }
 }
 
-type ExecPlanOptions = ExecFileSyncOptions & { signal?: AbortSignal; windowsVerbatimArguments?: boolean };
+type ExecPlanOptions = ExecFileSyncOptions & { signal?: AbortSignal; windowsVerbatimArguments?: boolean; getPpid?: () => number };
 
 function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions): string {
   const sab = new SharedArrayBuffer(16);
@@ -338,7 +372,7 @@ function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions
   const worker = new Worker(EXEC_WORKER_SOURCE, {
     eval: true,
     workerData: {
-      command, args, sab, resultFile,
+      command, args, sab, resultFile, posixTreePath: POSIX_TREE_PATH,
       opts: {
         cwd: execOpts.cwd, env: execOpts.env, uid: execOpts.uid, gid: execOpts.gid,
         stdio: execOpts.stdio, input: execOpts.input, timeout, killSignal: execOpts.killSignal,
@@ -355,6 +389,12 @@ function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions
   execOpts.signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const started = Date.now();
+    // fix-51d G4-01 (Layer B): on POSIX, watch for the parent process dying mid-run
+    // (plugin crash / SIGKILL). Re-parenting (ppid change) proves the original parent
+    // exited; sweep the runner tree and abort instead of orphaning it. initialPpid > 1
+    // guards against an already-orphaned CLI; Windows uses taskkill /T (no supervision).
+    const readPpid = execOpts.getPpid ?? (() => process.ppid);
+    const initialPpid = readPpid();
     let lastHeartbeat = Atomics.load(state, 1);
     let lastHeartbeatChange = started;
     const hardDeadline = timeout !== undefined ? started + timeout + 60_000 : Infinity;
@@ -367,6 +407,11 @@ function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions
         const pid = Atomics.load(state, 2);
         killTreeFromMain(pid);
         throw new Error("CLI 执行器失去响应，已尝试终止其进程树（pid " + pid + "）");
+      }
+      if (parentDeathDetected(initialPpid, readPpid(), process.platform)) {
+        const pid = Atomics.load(state, 2);
+        killTreeFromMain(pid);
+        throw new Error("CLI 父进程已退出，已终止其执行器进程树（pid " + pid + "）");
       }
       Atomics.wait(state, 0, 0, 250);
     }

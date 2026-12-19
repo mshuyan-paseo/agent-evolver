@@ -1,0 +1,158 @@
+# Agent 自我进化 — 原始需求档案
+
+- 插件 ID：`agent-evolver`
+- 最后更新：`2026-12-20`
+- 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
+
+## 需求条目
+
+### REQ-01：在交互式根会话注入进化工具并尊重宿主能力
+- 状态：`active`
+- 来源：历史提交与文档还原（待用户核对）—— `paseo-plugin/OVERVIEW.md`「内置工具/对话 AI 工具」、`server/agent-tools.ts` 注入判定；能力裁剪见 v0.12.1 CHANGELOG。
+- 原始需求：用户希望在普通对话会话里直接让 AI 登记失误、检索方法论、同步规则；后台会话、非交互用途与子会话不打扰，宿主关闭工具投递或禁用某工具时不注入也不引导。
+- 验收场景与真实宿主契约：
+  1. 真实 `agent.open.before` 请求带 `capabilities.tools=false` 时不附加任何工具；`disabledTools` 命中的工具不注入且提示词不出现该工具名。
+  2. 背景/历史/含 `paseo.parent-agent-id` 标签的子会话不注入；交互根会话注入三工具与精简提示词，保留既有工具与提示词。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/evolver-bridge.test.ts` :: `shouldInjectEvolverTools filters background`
+  - `tests/evolver-bridge.test.ts` :: `agent.open.before injects only capability-allowed tools`
+
+### REQ-02：运行进化并可在中止/超时时终止整棵进程树
+- 状态：`active`
+- 来源：用户原始指令（2026-12-20 派单 51-D G4-01，依据 `artifacts/goal-zero/r1-audit-G4.md`）；进化运行与单飞见 OVERVIEW「常用操作」与 `server/evolution-session.ts`。
+- 原始需求：用户点击「运行进化」后能在后台跑日常/周度进化；取消、超时、溢出或插件卸载时必须终止核心 CLI 及其派生的执行器孙进程，不留孤儿继续消耗额度或写文件。
+- 验收场景与真实宿主契约：
+  1. 同一会话已有进化运行时再次触发被单飞拒绝；外部 abort 信号能真正到达运行并在完成后释放会话。
+  2. 超时/中止终止直接子进程与孙进程；POSIX 上执行器若另立 detached 进程组，须经 ps BFS 后代收集一并终止，且绝不误杀插件自身 PID/PGID 或 pid<=1。
+  3. 插件进程异常退出（ppid 重挂载）时 CLI 监督循环中止并终止执行器树。
+- 验证级别：`hybrid`
+- 自动化验证：
+  - `tests/fix4-plugin-evolution-cancel.test.ts` :: `an external abort cancels the running evolution`
+  - `tests/fix4-plugin-cli-tree-kill.test.ts` :: `timeout kills the direct child AND the grandchild tree`
+  - `tests/fix4-plugin-cli-tree-kill.test.ts` :: `timeout kills a DETACHED grandchild`
+  - `tests/fix51d-posix-tree.test.ts` :: `collectPosixTree collects a multi-level detached tree`
+  - `tests/fix51d-posix-tree.test.ts` :: `never targets self PID, self PGID`
+  - `../test/fix51d-proc-ppid.test.ts` :: `parentDeathDetected: POSIX re-parenting aborts`
+  - `../test/fix4-evolve-proc-tree.test.ts` :: `EN-E1 timeout kills the WHOLE tree: direct spawn`
+- 手动/真机验证范围与最近实测：Windows 本机已实测 taskkill /T 树杀（含 detached 孙进程夹具）与纯逻辑 BFS/安全过滤/psid 判定（2026-12-20）；真实 POSIX 运行时 detached 进程组树杀与 ppid 重挂载中止待主控 cage Linux 门禁阶段实测（POSIX 集成用例已编写，Windows 上按平台跳过）。
+
+### REQ-03：自由文本入参在契约边界即被限长拒绝
+- 状态：`active`
+- 来源：用户原始指令（2026-12-20 派单 51-D G4-06，依据 r1-audit-G4.md）。
+- 原始需求：用户/代理传入超长失误摘要、上下文、回滚原因、项目路径等自由文本时，应在 RPC/工具入参边界即被明确拒绝，而不是到子进程层才以含糊的退出码失败；合法长度请求照常通过。
+- 验收场景与真实宿主契约：
+  1. record-mistake summary>2000、context>8000、source/principle>128、sessionId>256、projectDir>4096 被 zod 拒绝，不 spawn 子进程。
+  2. rollback/project/review-apply/core-install/evolve 同类自由文本字段按单源 `FREE_TEXT_LIMITS` 限长；RPC 与 Agent 工具复用同一常量，绝不漂移。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/fix51d-input-limits.test.ts` :: `record-mistake: summary 1..2000`
+  - `tests/fix51d-input-limits.test.ts` :: `limits are a single authoritative source shared with the agent tools`
+
+### REQ-04：规则全文视图随宿主字号缩放
+- 状态：`active`
+- 来源：用户原始指令（2026-12-20 派单 51-D G4-07，依据 r1-audit-G4.md）。
+- 原始需求：用户在「查看规则」展开全文时，全文字号应跟随宿主「设置→外观」字号缩放（无障碍），旧宿主无字号注入时保留 14/22 回退。
+- 验收场景与真实宿主契约：
+  1. 注入 `theme.fontSize.base=18` 展开全文，`<Text>` fontSize=18 且 lineHeight 按 1.55 比例缩放。
+  2. 宿主未注入 fontSize 时回退 14/22。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/ui-structure/fix51d-font-scale.test.ts` :: `fontSize follows theme.fontSize.base`
+  - `tests/ui-structure/fix51d-font-scale.test.ts` :: `falls back to 14/22`
+
+### REQ-05：从规则仓库同步方法论并如实报告跳过/冲突
+- 状态：`active`
+- 来源：历史提交与文档还原（待用户核对）—— OVERVIEW「规则什么时候更新」、`server/remote-sync.ts`。
+- 原始需求：用户手动或定时从规则仓库检查更新并部署到本机启用目标；拉取关闭/TTL 新鲜/远端未初始化时如实跳过，冲突待自动重试时明确告知，不谎报成功。
+- 验收场景与真实宿主契约：
+  1. `sync` 返回 skipped/reason/publication 真实语义；warnings 经脱敏。
+  2. 启动检查尊重 syncModel pull.enabled/checkOnOpen 与 TTL，dispose 可取消。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/evolver-bridge.test.ts` :: `syncMethodology runs local sync and reports skipped/force semantics`
+  - `tests/evolver-bridge.test.ts` :: `startup update check runs once with the TTL throttle`
+
+### REQ-06：进化报告通知退避恢复且游标不回退
+- 状态：`active`
+- 来源：历史提交与文档还原（待用户核对）—— OVERVIEW「进化报告」、`server/report-notifications.ts`（PL-F5/F6）。
+- 原始需求：用户在新进化报告产出时收到通知；限流/监听失败不永久放弃，退避后周期恢复；首次加载不补发历史，rate_limited 不推进游标。
+- 验收场景与真实宿主契约：
+  1. 监听重建退避预算耗尽后退化为周期恢复，成功恢复重置预算。
+  2. rate_limited 保持游标并周期重试；suppressed/deduplicated 推进游标且日志脱敏。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/fix4-plugin-report-recovery.test.ts` :: `watch rebuild degrades to periodic recovery`
+  - `tests/fix4-plugin-report-recovery.test.ts` :: `rate_limited degrades to periodic polling`
+
+### REQ-07：无系统定时后端时 Paseo 兜底调度串行运行
+- 状态：`active`
+- 来源：历史提交与文档还原（待用户核对）—— OVERVIEW「Paseo 兜底调度」、`server/fallback-scheduler.ts`（PL-F2）。
+- 原始需求：用户在没有可用系统定时后端时启用 Paseo 兜底，按核心 cron/时区运行；不同任务串行不并发操作同一数据目录，离线错过的任务不补跑，系统后端恢复后不并行。
+- 验收场景与真实宿主契约：
+  1. 长同步运行期间后续到期的 daily 排队等待而非并发。
+  2. dispose 丢弃排队任务并中止运行中任务。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/fix4-plugin-fallback-mutex.test.ts` :: `a daily due in a later wake waits`
+  - `tests/fix4-plugin-fallback-mutex.test.ts` :: `dispose drops queued tasks and aborts the running one`
+
+### REQ-08：核心安装/升级/卸载归属核验与降级保护
+- 状态：`active`
+- 来源：历史提交与文档还原（待用户核对）—— OVERVIEW「首次使用/自动升级」、`server/core-lifecycle.ts`。
+- 原始需求：用户安装/升级/卸载核心时保留设置与数据；自动升级只升级较旧的托管核心、只用官方发布标签；卸载前核验归属，拒绝清理链接/非目录位置与归属不明核心。
+- 验收场景与真实宿主契约：
+  1. 自动升级仅对更旧的受管核心生效，标签不存在才回退默认分支（手动安装）。
+  2. 卸载拒绝符号链接 home、归属不明核心与重叠 pack 路径，保留现场。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/evolver-bridge.test.ts` :: `automatic core upgrade uses a matching sibling or the plugin tag only for an older owned core`
+  - `tests/evolver-bridge.test.ts` :: `plugin-only uninstall never executes a core without valid install ownership metadata`
+
+### REQ-09：工作区分页有界且游标环止损
+- 状态：`active`
+- 来源：历史提交与文档还原（待用户核对）—— v0.11.11 CHANGELOG、`server/control-plane.ts` listWorkspaces。
+- 原始需求：用户「添加项目」下拉读取工作区列表时不漏项；遇到重复游标（含周期>1 的环）或超页数上限立即停止并告警，不无限翻页。
+- 验收场景与真实宿主契约：
+  1. 宿主返回重复游标即停止翻页并记录非致命告警。
+  2. 空项目按归一化 cwd 去重合并，内部/归档中工作区排除。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/workspace-pagination.test.ts` :: `caps the page walk when the host never reports the last page`
+  - `tests/workspace-pagination.test.ts` :: `a registered empty project sharing a projectless workspace's directory is not duplicated`
+
+### REQ-10：agy 账号标记薄封装与零三方隔离
+- 状态：`active`
+- 来源：历史提交与文档还原（待用户核对）—— OVERVIEW「agy 账号标记」、`server/account-marks.ts`（P11/EN-E6，v0.13.0 隔离修复）。
+- 原始需求：用户在设置页查看/清除资格失败标记账号；标记读写与提供接口探测由核心 CLI 完成，插件不在主线程阻塞等锁；标记文件损坏 fail-closed，固定中文报错不泄露私有路径。
+- 验收场景与真实宿主契约：
+  1. account-marks.ts 运行时仅依赖 node:* 与同目录相对模块，复制到无 node_modules/无契约目录仍可被全新 Node 24 加载。
+  2. 非法 CLI 载荷被结构校验拒绝并映射为固定读写错误。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/evolver-bridge.test.ts` :: `P11 marks wrapper: list marshals to the CLI`
+  - `tests/evolver-bridge.test.ts` :: `account-marks.ts has zero third-party runtime imports`
+
+### REQ-11：凭据与私有信息脱敏
+- 状态：`active`
+- 来源：历史提交与文档还原（待用户核对）—— OVERVIEW「数据和权限」、`src/utils/secret-patterns.ts`（CO-F8 单一权威）、`server/core-lifecycle.ts` cleanDetail。
+- 原始需求：用户的仓库凭据、令牌、私有路径、模型原始输出绝不进入报告/运行日志/错误提示；HTTPS 凭据经私有 stdin 传递，失败不回显原始子进程错误。
+- 验收场景与真实宿主契约：
+  1. 安装/卸载错误详情脱敏来源地址变体、SCP 远端、凭据与原始命令行。
+  2. sensitiveStdin 失败隐藏 stderr 与原始细节。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/evolver-bridge.test.ts` :: `install redacts source variants, arbitrary SCP remotes, credentials and raw commands`
+  - `tests/fix4-plugin-cli-tree-kill.test.ts` :: `sensitiveStdin failures still hide stderr and raw details`
+
+## 非目标与显式取舍
+
+- 本插件只操作本机守护进程；其他设备通过规则仓库获取更新，不向其他主机派发同步（OVERVIEW 明示）。
+- 真实 POSIX 运行时 detached 进程组树杀与 ppid 重挂载中止的实机验证待主控 cage Linux 门禁阶段执行；Windows 本机以 taskkill /T 与纯逻辑单测覆盖（REQ-02 hybrid）。
+- 旧式二进制 Office 文档宏风险等取舍属 ctrl-click-explorer 范畴，不在本插件。
+- 本次 51-D 仅推 dev，不发版、不改版本号/清单版本前缀、不动 main、不打 tag、不安装/重载插件或重启 Paseo。
+
+## 需求变更记录
+
+- `2026-12-20`：派单 51-D 根治 r1-audit-G4 三项发现 —— REQ-02（G4-01 双层 POSIX 树杀：插件 `cli-process.ts`/`core-lifecycle.ts` ps BFS 后代收集+安全过滤+SIGTERM/SIGKILL 升级；CLI `src/utils/proc.ts` execPlanSync ppid 监督 + killTreeFromMain/worker 共享 `posix-tree.ts` ps 树杀；新增 `tests/fix51d-posix-tree.test.ts`、`../test/fix51d-proc-ppid.test.ts`，并为 fix4 树杀测试补 detached 孙进程夹具）；REQ-03（G4-06 `FREE_TEXT_LIMITS` 单源入参上限，RPC 与工具复用，新增 `tests/fix51d-input-limits.test.ts`）；REQ-04（G4-07 全文视图 `theme.fontSize` 缩放，新增 `tests/ui-structure/fix51d-font-scale.test.ts`）。同步建立本需求档案（Dimension 0）。
+- `2026-12-20`：首次建立 REQUIREMENTS.md，依据 OVERVIEW.md、CHANGELOG.md 与 r1-audit-G4.md 忠实还原 REQ-01/05–11 原始需求并绑定既有通过测试（历史还原条目显式标注待用户核对）。

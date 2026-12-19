@@ -1,7 +1,7 @@
 import path from "node:path";
 import { defineAgentTool, type AgentToolContext, type AgentToolDefinition, type AgentToolResult, type PluginSessionOpenCapabilities } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import type { EvolverLookupResult } from "../shared/contracts.ts";
+import { FREE_TEXT_LIMITS, type EvolverLookupResult } from "../shared/contracts.ts";
 import {
   lookupMethodology,
   recordMistake,
@@ -105,13 +105,13 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
     description:
       "发现自身失误、返工或用户纠偏时，把失误登记进当日全局或项目进化证据池，供进化分析使用。",
     input: z.object({
-      summary: z.string().min(1).describe("失误的一句话摘要（必填，避免包含凭据与隐私）"),
+      summary: z.string().min(1).max(FREE_TEXT_LIMITS.summary).describe("失误的一句话摘要（必填，避免包含凭据与隐私）"),
       severity: z.enum(["normal", "high"]).default("normal").describe("严重程度，重大失误传 high"),
-      principle: z.string().optional().describe("疑似违反的原则 ID，如 P-VERF-01 或 PP-VERF-01"),
-      sessionId: z.string().optional().describe("关联会话 ID，缺省为当前 Paseo 会话"),
-      context: z.string().optional().describe("补充上下文摘录"),
+      principle: z.string().max(FREE_TEXT_LIMITS.label).optional().describe("疑似违反的原则 ID，如 P-VERF-01 或 PP-VERF-01"),
+      sessionId: z.string().max(FREE_TEXT_LIMITS.identifier).optional().describe("关联会话 ID，缺省为当前 Paseo 会话"),
+      context: z.string().max(FREE_TEXT_LIMITS.context).optional().describe("补充上下文摘录"),
       scope: z.enum(["global", "project"]).optional().describe("指定全局或项目进化域，缺省沿用 CLI 行为"),
-      projectDir: z.string().optional().describe("项目路径，项目域下缺省为当前 Agent 工作目录"),
+      projectDir: z.string().max(FREE_TEXT_LIMITS.path).optional().describe("项目路径，项目域下缺省为当前 Agent 工作目录"),
     }),
     async execute(input, context) {
       try {
@@ -143,9 +143,9 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
     description:
       "按原则 ID、技能名或关键词检索全局 P-*/methodology-* 和项目 PP-*/project-*，返回带范围标记的精简摘录。",
     input: z.object({
-      query: z.string().min(1).describe("原则 ID、技能名或关键词"),
+      query: z.string().min(1).max(FREE_TEXT_LIMITS.query).describe("原则 ID、技能名或关键词"),
       scope: z.enum(["global", "project", "all"]).optional().describe("检索范围，默认同时查全局和当前项目"),
-      projectDir: z.string().optional().describe("项目路径，缺省为当前 Agent 工作目录"),
+      projectDir: z.string().max(FREE_TEXT_LIMITS.path).optional().describe("项目路径，缺省为当前 Agent 工作目录"),
     }),
     async execute(input, context) {
       try {

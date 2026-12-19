@@ -35,6 +35,21 @@ export const emptyInput = z.object({}).default({});
 const record = z.record(z.string(), z.unknown());
 const error = z.string().nullable();
 const text = z.string().trim().min(1);
+/**
+ * fix-51d G4-06: single authoritative upper bounds for free-text RPC/tool inputs.
+ * Oversized values are rejected at the zod boundary before any CLI subprocess is
+ * spawned (the CLI additionally redacts/truncates downstream). The agent tools in
+ * server/agent-tools.ts reuse these SAME constants so RPC and tools never drift.
+ */
+export const FREE_TEXT_LIMITS = {
+  summary: 2000,
+  reason: 2000,
+  context: 8000,
+  query: 512,
+  label: 128,
+  identifier: 256,
+  path: 4096,
+} as const;
 const schedulerBackendSchema = z.enum(["systemd", "cron", "launchd", "windows-task", "none"]);
 export const scheduleSchema = z.object({
   timezone: z.string(),
@@ -277,14 +292,14 @@ export const reviewApplyCliResultSchema = z.object({
   reviewBranch: z.string().nullable(), synced: z.literal(true),
 });
 export const evolverReviewApplyRpc = defineRpc({
-  name: "evolver.review-apply", input: z.object({ reviewPath: z.string().optional(), expectedDigest: reviewDigest.optional() }).default({}),
+  name: "evolver.review-apply", input: z.object({ reviewPath: z.string().max(FREE_TEXT_LIMITS.path).optional(), expectedDigest: reviewDigest.optional() }).default({}),
   output: z.object({ ok: z.boolean(), appliedVersion: z.string().optional(), reviewArtifactPath: z.string().optional(), summary: z.string(), error }),
 });
 export type EvolverInspectResult = z.infer<typeof evolverInspectRpc.output>;
 export type PendingGlobalReview = z.infer<typeof pendingGlobalReviewSchema>;
 export const evolverEvolveInputSchema = z.object({
   mode: z.enum(["daily", "weekly"]), scope: evolutionScopeSchema,
-  projectDir: text.optional(), dryRun: z.boolean().optional(), force: z.boolean().optional(),
+  projectDir: text.max(FREE_TEXT_LIMITS.path).optional(), dryRun: z.boolean().optional(), force: z.boolean().optional(),
 });
 export const evolverEvolveRpc = defineRpc({
   name: "evolver.evolve",
@@ -299,10 +314,10 @@ export const evolverEvolveRpc = defineRpc({
 });
 export const evolverRollbackRpc = defineRpc({
   name: "evolver.rollback", input: z.union([
-    z.strictObject({ operation: z.literal("revert"), revertTag: text, reason: text, projectId: text.optional() }),
-    z.strictObject({ operation: z.literal("preview"), toTag: text, projectId: text.optional() }),
-    z.strictObject({ operation: z.literal("restore"), toTag: text, reason: text,
-      expectedHead: text.optional(), projectId: text.optional(), confirmation: confirmationSchema }),
+    z.strictObject({ operation: z.literal("revert"), revertTag: text.max(FREE_TEXT_LIMITS.identifier), reason: text.max(FREE_TEXT_LIMITS.reason), projectId: text.max(FREE_TEXT_LIMITS.identifier).optional() }),
+    z.strictObject({ operation: z.literal("preview"), toTag: text.max(FREE_TEXT_LIMITS.identifier), projectId: text.max(FREE_TEXT_LIMITS.identifier).optional() }),
+    z.strictObject({ operation: z.literal("restore"), toTag: text.max(FREE_TEXT_LIMITS.identifier), reason: text.max(FREE_TEXT_LIMITS.reason),
+      expectedHead: text.max(FREE_TEXT_LIMITS.identifier).optional(), projectId: text.max(FREE_TEXT_LIMITS.identifier).optional(), confirmation: confirmationSchema }),
   ]),
   output: z.object({ ok: z.boolean(), rolledBackTo: z.string().optional(), summary: z.string(), warnings: z.array(z.string()).optional(),
     preview: rollbackPreviewSchema.optional(), error }),
@@ -330,7 +345,7 @@ export const evolverHttpsCredentialWriteRpc = defineRpc({
 export const evolverCoreInstallRpc = defineRpc({
   name: "evolver.core-install",
   input: z.object({
-    source: z.string().optional(), packUrl: z.string().optional(),
+    source: z.string().max(FREE_TEXT_LIMITS.path).optional(), packUrl: z.string().max(FREE_TEXT_LIMITS.path).optional(),
     installScheduler: z.boolean().optional(), force: z.boolean().optional(),
     allowDowngrade: z.boolean().optional(),
     retryAutoUpgrade: z.boolean().optional(),
@@ -385,9 +400,9 @@ export const evolverLogsRpc = defineRpc({
 export const evolverProjectRpc = defineRpc({
   name: "evolver.project", input: z.object({
     action: z.enum(["list", "status", "enable", "disable", "apply", "rollback", "uninstall"]),
-    dir: text.optional(), dirOrId: text.optional(), name: text.optional(), publishMode: publishModeSchema.optional(),
+    dir: text.max(FREE_TEXT_LIMITS.path).optional(), dirOrId: text.max(FREE_TEXT_LIMITS.path).optional(), name: text.max(FREE_TEXT_LIMITS.identifier).optional(), publishMode: publishModeSchema.optional(),
     syncClaudeProjectRules: z.boolean().optional(), syncSkills: z.boolean().optional(),
-    reviewPath: text.optional(), expectedDigest: reviewDigest.optional(), keepDefaultScope: z.boolean().optional(), toVersion: text.optional(), reason: text.optional(),
+    reviewPath: text.max(FREE_TEXT_LIMITS.path).optional(), expectedDigest: reviewDigest.optional(), keepDefaultScope: z.boolean().optional(), toVersion: text.max(FREE_TEXT_LIMITS.identifier).optional(), reason: text.max(FREE_TEXT_LIMITS.reason).optional(),
     keepConfig: z.boolean().optional(), removePrivate: z.boolean().optional(),
   }),
   output: z.object({ ok: z.boolean(), data: z.union([record, z.array(record)]).nullable(), message: z.string(), error }),
@@ -493,14 +508,14 @@ export const evolverSyncRpc = defineRpc({
 });
 
 export const evolverRecordMistakeInputSchema = z.object({
-  summary: z.string().min(1),
+  summary: z.string().min(1).max(FREE_TEXT_LIMITS.summary),
   severity: z.enum(["normal", "high"]).default("normal"),
-  source: z.string().default("paseo"),
-  principle: z.string().optional(),
-  sessionId: z.string().optional(),
-  context: z.string().optional(),
+  source: z.string().max(FREE_TEXT_LIMITS.label).default("paseo"),
+  principle: z.string().max(FREE_TEXT_LIMITS.label).optional(),
+  sessionId: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
+  context: z.string().max(FREE_TEXT_LIMITS.context).optional(),
   scope: z.enum(["global", "project"]).optional(),
-  projectDir: z.string().optional(),
+  projectDir: z.string().max(FREE_TEXT_LIMITS.path).optional(),
 });
 
 export const evolverRecordMistakeRpc = defineRpc({

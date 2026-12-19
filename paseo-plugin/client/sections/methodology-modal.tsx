@@ -15,11 +15,15 @@ function Document({ label, hint, markdown, theme }: {
   label: string; hint?: string; markdown: string | null; theme: Theme;
 }) {
   const [open, setOpen] = useState(false);
+  // fix-51d G4-07: scale with the host accessibility font size (numeric fallback for
+  // older hosts); lineHeight stays proportional (default 14 -> 22).
+  const fontSize = theme.fontSize?.base ?? 14;
   if (markdown === null) return <SettingsRow label={label} hint={hint ?? "此文档暂无可读取的内容。"} />;
   return <Divided theme={theme}>
     <ActionRow label={label} hint={hint} actionLabel={open ? "收起全文" : "查看全文"} onPress={() => setOpen(!open)} theme={theme} />
     {open && <Text selectable style={{
-      color: theme.colors.foreground, backgroundColor: theme.colors.surface0, fontSize: 14, lineHeight: 22,
+      color: theme.colors.foreground, backgroundColor: theme.colors.surface0,
+      fontSize, lineHeight: Math.round(fontSize * 1.55),
       paddingHorizontal: 12, paddingVertical: 10, borderRadius: 8,
     }}>{markdown || "此文档为空。"}</Text>}
   </Divided>;
