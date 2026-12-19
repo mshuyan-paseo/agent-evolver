@@ -1,5 +1,12 @@
 # 更新日志
 
+## v0.13.8
+
+- 测试加固（26B 第 5 项）：新增 `test/paths-sandbox-write.test.ts`，复现 `collectors.test.ts` 的 `agent1.json` 夹具写入路径，证明 `PASEO_HOME` 指向真实 `~/.paseo` 时，沙箱 home（显式 `homeDir`、`AGENT_EVOLVER_TEST_HOME`、敌意绝对覆盖三种路径）的解析与写入仍严格落在沙箱内，绝不触及真实用户的 Paseo 数据目录；`npm test` 先重建 dist，stale dist 无法绕过该守卫。
+- 注释版本归因更正（27B）：projectless 工作区（`projectId: null`）是 Paseo 0.21.6 之后的版本（截至 0.21.6 尚未包含）的能力门控特性，并非 0.21.4 原生行为；更正 `paseo-plugin/server/control-plane.ts` 与 `paseo-plugin/tests/workspace-pagination.test.ts` 的注释，防御代码零改动。
+- SDK pin 对齐 0.21.6（paseo-plugin devDependency，运行时零改动；上游 packages/plugin/src 0.21.5→0.21.6 零变更），清单要求保持 `>=0.21.5`。
+- 插件与核心运行时行为零改动；本版本为测试与文档加固。
+
 ## v0.13.3
 
 - 修复在 Paseo 0.21.2 宿主上打开会话失败的问题：宿主自 0.21.3 起才在会话打开请求中提供 `capabilities`，此前插件直接读取它会抛 `TypeError` 并中断本次会话打开。现在缺失时按完整能力处理（注入工具、追加提示词、无禁用工具），与插件声明的 `>=0.21.2` 底线一致；0.21.3 及更新版本的行为不变。补充了缺少 `capabilities` 的回归测试。
