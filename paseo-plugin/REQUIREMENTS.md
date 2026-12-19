@@ -27,6 +27,7 @@
   2. 超时/中止终止直接子进程与孙进程；POSIX 上执行器若另立 detached 进程组，须经 ps BFS 后代收集一并终止，且绝不误杀插件自身 PID/PGID 或 pid<=1。
   3. 插件进程异常退出（ppid 重挂载）时 CLI 监督循环中止并终止执行器树。
   4. 父进程在子进程 spawn 前死亡（或执行器心跳超时/硬截止被主线程放弃）时，Worker 在 spawn 前后检查中止标志并无条件轮询，主线程先置标志再有界等待 Worker 终态并兜底树杀，不留孤儿进程。
+  5. Worker 在 spawn 后阻塞超过主线程 3s 兜底窗口（pid 尚未公布、spawning 标志置位）时，主线程不得直接 terminate Worker，须 grace 等待其公布 pid 后树杀或等其自杀至终态；已 spawn 的 detached 执行器绝不留孤儿（极端永久阻塞时 POSIX 兜底扫本进程后代，绝不误杀自身）。
 - 验证级别：`hybrid`
 - 自动化验证：
   - `tests/fix4-plugin-evolution-cancel.test.ts` :: `an external abort cancels the running evolution`
@@ -38,7 +39,9 @@
   - `../test/fix4-evolve-proc-tree.test.ts` :: `EN-E1 timeout kills the WHOLE tree: direct spawn`
   - `../test/fix4-evolve-proc-tree.test.ts` :: `parent death mid-run (ppid change) aborts and kills the runner`
   - `../test/fix4-evolve-proc-tree.test.ts` :: `parent death BEFORE spawn never leaves an orphan runner`
-- 手动/真机验证范围与最近实测：Windows 本机已实测 taskkill /T 树杀（含 detached 孙进程夹具）与纯逻辑 BFS/安全过滤/ppid 判定（2026-12-20）；cage Linux（2026-12-20 派单 55）已实测真实 POSIX detached 进程组树杀、`ppid` 运行中途死亡（无 AbortSignal）及 spawn 前死亡监督（含 20 次连续回归）；Windows 侧派单 55 全量门禁待公司-pc 复核。
+  - `../test/fix65d-proc-spawn-grace.test.ts` :: `a worker stalled >3s after spawn must not orphan the runner on abandon`
+  - `../test/fix65d-proc-spawn-grace.test.ts` :: `normal abandon (no spawn stall) still kills the runner promptly`
+- 手动/真机验证范围与最近实测：Windows 本机已实测 taskkill /T 树杀（含 detached 孙进程夹具）与纯逻辑 BFS/安全过滤/ppid 判定（2026-12-20）；cage Linux（2026-12-20 派单 55）已实测真实 POSIX detached 进程组树杀、`ppid` 运行中途死亡（无 AbortSignal）及 spawn 前死亡监督（含 20 次连续回归）；派单 65-D（2026-12-20）已在 Windows 本机实测 spawn 阻塞 >3s 的放弃路径 grace 树杀合成回归（先红后绿、连跑 20 次全绿）；POSIX 真实宿主进化树杀与 Windows 侧派单 55 全量门禁仍待主控 cage / 公司-pc 复核。
 
 ### REQ-03：自由文本入参在契约边界即被限长拒绝
 - 状态：`active`
@@ -151,12 +154,13 @@
 ## 非目标与显式取舍
 
 - 本插件只操作本机守护进程；其他设备通过规则仓库获取更新，不向其他主机派发同步（OVERVIEW 明示）。
-- 真实 POSIX 运行时 detached 进程组树杀与 ppid 重挂载中止的实机验证待主控 cage Linux 门禁阶段执行；Windows 本机以 taskkill /T 与纯逻辑单测覆盖（REQ-02 hybrid）。
+- 真实 POSIX 运行时 detached 进程组树杀、ppid 重挂载中止与 spawn 前死亡监督已于 cage Linux（2026-12-20 派单 55）实测；spawn 阻塞 >3s 的放弃路径 grace 树杀合成回归已于 Windows 本机实测（2026-12-20 派单 65-D，先红后绿、20 次全绿）。POSIX 真实宿主进化树杀与 Windows 侧派单 55 全量门禁仍待主控 cage / 公司-pc 复核（REQ-02 hybrid）。
 - 旧式二进制 Office 文档宏风险等取舍属 ctrl-click-explorer 范畴，不在本插件。
 - 本次 51-D 仅推 dev，不发版、不改版本号/清单版本前缀、不动 main、不打 tag、不安装/重载插件或重启 Paseo。
 
 ## 需求变更记录
 
+- `2026-12-20`：派单 65-D 根治 r2-audit-G4 两项 —— R2-G4-01（`src/utils/proc.ts` 放弃路径 pid=0 残留孤儿窗口：新增 spawning 标志 state[4]，Worker fork 前置位、pid 握手后清零；abandonRunner 在 pid=0 且 spawning=1 时 grace 等待 Worker 公布 pid 再树杀或等其终态，极端永久阻塞 POSIX 兜底扫本进程后代；新增 `../test/fix65d-proc-spawn-grace.test.ts` 跨平台合成回归，先红后绿、20 次全绿）；R2-G4-02（本文件非目标节 POSIX 验证状态与 REQ-02/变更记录同步）。REQ-02 新增验收场景第 5 条与两条测试绑定。
 - `2026-12-20`：派单 55 根治 `src/utils/proc.ts` 执行器放弃路径竞态（REQ-02）—— Worker 在 `spawn` 前后检查中止标志 `state[3]` 并无条件启用 `abortPoll`（去掉 `hasSignal` 门槛）；主线程心跳超时/硬截止与父进程死亡两条路径收敛为 `abandonRunner()`（先置标志 → 有界等待 Worker 终态 → 未终态再 `killTreeFromMain` 兜底）；修正 `parent death mid-run` 测试桩（无 AbortSignal 亦覆盖 Worker 自杀）并新增 `parent death BEFORE spawn never leaves an orphan runner` 回归用例。
 - `2026-12-20`：派单 51-D 根治 r1-audit-G4 三项发现 —— REQ-02（G4-01 双层 POSIX 树杀：插件 `cli-process.ts`/`core-lifecycle.ts` ps BFS 后代收集+安全过滤+SIGTERM/SIGKILL 升级；CLI `src/utils/proc.ts` execPlanSync ppid 监督 + killTreeFromMain/worker 共享 `posix-tree.ts` ps 树杀；新增 `tests/fix51d-posix-tree.test.ts`、`../test/fix51d-proc-ppid.test.ts`，并为 fix4 树杀测试补 detached 孙进程夹具）；REQ-03（G4-06 `FREE_TEXT_LIMITS` 单源入参上限，RPC 与工具复用，新增 `tests/fix51d-input-limits.test.ts`）；REQ-04（G4-07 全文视图 `theme.fontSize` 缩放，新增 `tests/ui-structure/fix51d-font-scale.test.ts`）。同步建立本需求档案（Dimension 0）。
 - `2026-12-20`：首次建立 REQUIREMENTS.md，依据 OVERVIEW.md、CHANGELOG.md 与 r1-audit-G4.md 忠实还原 REQ-01/05–11 原始需求并绑定既有通过测试（历史还原条目显式标注待用户核对）。

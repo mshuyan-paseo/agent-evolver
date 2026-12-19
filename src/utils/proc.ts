@@ -122,6 +122,15 @@ export interface ExecCliSyncOptions extends ExecFileSyncOptions, ExecutableOptio
    * effect; ignored on Windows (taskkill /T needs no ppid supervision).
    */
   getPpid?: () => number;
+  /**
+   * fix-65d R2-G4-01 test-only hooks (no production effect; defaults unchanged).
+   * `__testDelayAfterSpawnMs` blocks the worker between fork and the pid handshake
+   * to reproduce a stalled uv_spawn; `__testHeartbeatStaleMs` shortens the main
+   * loop's heartbeat-staleness threshold so a regression can trigger the real
+   * unresponsive-abandon path quickly. Mirrors the existing getPpid test hook.
+   */
+  __testDelayAfterSpawnMs?: number;
+  __testHeartbeatStaleMs?: number;
 }
 
 /**
@@ -207,7 +216,8 @@ const command = workerData.command;
 const args = workerData.args;
 const opts = workerData.opts;
 // Int32 slots: 0=state (0 running, 1 result ready, 2 fatal), 1=heartbeat,
-// 2=child pid, 3=abort flag (set by AbortSignal or main-thread abandon).
+// 2=child pid, 3=abort flag (set by AbortSignal or main-thread abandon),
+// 4=spawning flag (1 while the worker is between fork and the pid handshake; fix-65d R2-G4-01).
 const state = new Int32Array(workerData.sab);
 const windows = process.platform === "win32";
 const killSignal = typeof opts.killSignal === "string" && opts.killSignal ? opts.killSignal : "SIGTERM";
@@ -281,6 +291,11 @@ try {
   } else {
     const stdio = opts.stdio === undefined ? "pipe" : opts.stdio;
     const stdinMode = Array.isArray(stdio) ? stdio[0] : stdio;
+    // fix-65d R2-G4-01: publish a spawning flag BEFORE fork so main's abandon path
+    // can distinguish "worker is mid-spawn (a detached child may already exist, pid
+    // not yet published)" from "worker has not spawned". Main grace-waits on this
+    // flag instead of terminating the worker while a child could already exist.
+    Atomics.store(state, 4, 1);
     const child = spawn(command, args, {
       cwd: opts.cwd, env: opts.env, uid: opts.uid, gid: opts.gid,
       shell: false, windowsHide: true,
@@ -290,12 +305,20 @@ try {
         Array.isArray(stdio) ? stdio[1] : stdio,
         Array.isArray(stdio) ? stdio[2] : stdio],
     });
+    // fix-65d R2-G4-01 test-only: simulate a worker stalled between fork and the
+    // pid handshake (hung exec / extreme preemption). Production never sets this.
+    if (typeof opts.__testDelayAfterSpawnMs === "number" && opts.__testDelayAfterSpawnMs > 0) {
+      const __delayEnd = Date.now() + opts.__testDelayAfterSpawnMs;
+      while (Date.now() < __delayEnd) { /* block the worker thread */ }
+    }
     // Sequentially-consistent handshake with main's abandonRunner():
-    //   Worker: Atomics.store(pid)   -> Atomics.load(abort)
-    //   Main:   Atomics.store(abort) -> (bounded wait) -> Atomics.load(pid)
-    // Under SC Atomics, at least one side observes the other's write, so a
-    // spawned child is killed either by the worker or by main's fallback sweep.
+    //   Worker: store(spawning=1) -> spawn -> store(pid) -> store(spawning=0) -> load(abort)
+    //   Main:   store(abort) -> bounded wait -> load(pid,spawning) -> grace if spawning && pid=0
+    // Under SC Atomics at least one side observes the other's write; the spawning
+    // flag + grace wait guarantee an already-spawned child is tree-killed BEFORE main
+    // terminates the worker, closing the pid=0 orphan window (r2-audit-G4 R2-G4-01).
     if (typeof child.pid === "number") Atomics.store(state, 2, child.pid);
+    Atomics.store(state, 4, 0);
     const abortedAtSpawn = Atomics.load(state, 3) === 1;
     const maxBuffer = typeof opts.maxBuffer === "number" && opts.maxBuffer > 0 ? opts.maxBuffer : 1024 * 1024;
     const chunks = { stdout: [], stderr: [] };
@@ -386,10 +409,10 @@ function killTreeFromMain(pid: number): void {
   try { process.kill(pid, "SIGKILL"); } catch { /* best effort */ }
 }
 
-type ExecPlanOptions = ExecFileSyncOptions & { signal?: AbortSignal; windowsVerbatimArguments?: boolean; getPpid?: () => number };
+type ExecPlanOptions = ExecFileSyncOptions & { signal?: AbortSignal; windowsVerbatimArguments?: boolean; getPpid?: () => number; __testDelayAfterSpawnMs?: number; __testHeartbeatStaleMs?: number };
 
 function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions): string {
-  const sab = new SharedArrayBuffer(16);
+  const sab = new SharedArrayBuffer(20); // 5 Int32 slots (0..4); slot 4 = spawning flag (fix-65d R2-G4-01)
   const state = new Int32Array(sab);
   const resultFile = path.join(os.tmpdir(), `evolver-exec-${process.pid}-${crypto.randomBytes(6).toString("hex")}.json`);
   const timeout = typeof execOpts.timeout === "number" && execOpts.timeout > 0 && Number.isFinite(execOpts.timeout)
@@ -403,6 +426,7 @@ function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions
         cwd: execOpts.cwd, env: execOpts.env, uid: execOpts.uid, gid: execOpts.gid,
         stdio: execOpts.stdio, input: execOpts.input, timeout, killSignal: execOpts.killSignal,
         maxBuffer: execOpts.maxBuffer, windowsVerbatimArguments: execOpts.windowsVerbatimArguments === true,
+        __testDelayAfterSpawnMs: execOpts.__testDelayAfterSpawnMs,
       },
     },
   });
@@ -419,8 +443,16 @@ function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions
   // past both the worker's killTree and main's fallback sweep. Once the worker
   // reaches a terminal state (state[0] !== 0), main skips killTreeFromMain so
   // it never signals a recycled PID.
+  // fix-65d R2-G4-01: the bounded wait alone could expire while the worker is still
+  // stalled between fork and the pid handshake (pid=0, spawning=1); terminating the
+  // worker then orphaned the already-spawned detached child. When pid=0 && spawning=1
+  // we grace-wait for the worker to publish the pid (then tree-kill) or reach a
+  // terminal state (it self-killed), so a spawned child is always killed before
+  // terminate. Only an extreme permanent spawn stall (grace expired, still spawning,
+  // pid unknown) falls back to sweeping this process's own descendants on POSIX.
   const ABANDON_WAIT_MS = 3_000;
   const ABANDON_SLICE_MS = 50;
+  const SPAWN_GRACE_MS = 10_000;
   const abandonRunner = (reason: "unresponsive" | "parent_exit"): never => {
     Atomics.store(state, 3, 1);
     Atomics.notify(state, 3);
@@ -430,9 +462,26 @@ function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions
       if (remaining <= 0) break;
       Atomics.wait(state, 0, 0, Math.min(ABANDON_SLICE_MS, remaining));
     }
-    const finishedByWorker = Atomics.load(state, 0) !== 0;
-    const pid = Atomics.load(state, 2);
-    if (!finishedByWorker) killTreeFromMain(pid);
+    let finishedByWorker = Atomics.load(state, 0) !== 0;
+    let pid = Atomics.load(state, 2);
+    if (!finishedByWorker && pid === 0 && Atomics.load(state, 4) === 1) {
+      const graceDeadline = Date.now() + SPAWN_GRACE_MS;
+      while (Date.now() < graceDeadline) {
+        if (Atomics.load(state, 0) !== 0) { finishedByWorker = true; break; }
+        pid = Atomics.load(state, 2);
+        if (pid !== 0) break;
+        Atomics.wait(state, 0, 0, ABANDON_SLICE_MS);
+      }
+    }
+    if (!finishedByWorker) {
+      if (pid !== 0) {
+        killTreeFromMain(pid);
+      } else if (Atomics.load(state, 4) === 1 && !isWindows()) {
+        // Extreme permanent spawn stall: the child's ppid is this process, so sweep
+        // our own descendants (self PID/PGID excluded) to reach the unknown-pid child.
+        signalPosixTargets(posixTreeTargets(process.pid), process.pid, "SIGKILL");
+      }
+    }
     if (reason === "parent_exit") {
       throw new Error("CLI 父进程已退出，已终止其执行器进程树（pid " + pid + "）");
     }
@@ -449,12 +498,14 @@ function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions
     let lastHeartbeat = Atomics.load(state, 1);
     let lastHeartbeatChange = started;
     const hardDeadline = timeout !== undefined ? started + timeout + 60_000 : Infinity;
+    const heartbeatStaleMs = typeof execOpts.__testHeartbeatStaleMs === "number" && execOpts.__testHeartbeatStaleMs > 0
+      ? execOpts.__testHeartbeatStaleMs : 15_000;
     for (;;) {
       if (Atomics.load(state, 0) !== 0) break;
       const heartbeat = Atomics.load(state, 1);
       if (heartbeat !== lastHeartbeat) { lastHeartbeat = heartbeat; lastHeartbeatChange = Date.now(); }
       const now = Date.now();
-      if (now - lastHeartbeatChange > 15_000 || now > hardDeadline) {
+      if (now - lastHeartbeatChange > heartbeatStaleMs || now > hardDeadline) {
         abandonRunner("unresponsive");
       }
       if (parentDeathDetected(initialPpid, readPpid(), process.platform)) {

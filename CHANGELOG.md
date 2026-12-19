@@ -1,5 +1,16 @@
 # 更新日志
 
+## Unreleased
+
+- 修复执行器放弃路径的残留孤儿窗口（R2-G4-01，派单 65-D）：主线程因心跳超时/硬截止或父进程死亡放弃执行器时，若 3s 兜底等待超时且 Worker 仍阻塞在 spawn 与 pid 握手之间（pid 尚未公布），旧逻辑读到 pid=0 会跳过树杀并在 finally 直接 terminate Worker，使已 spawn 的 detached 执行器孤儿化继续消耗额度。现新增 spawning 标志（共享内存 slot 4），Worker 在 fork 前置位、pid 握手后清零；abandonRunner 在 pid=0 且 spawning=1 时 grace 等待 Worker 公布 pid 再树杀或等其自杀至终态，确保已 spawn 的子进程一定被树杀后才 terminate；极端永久 spawn 阻塞时 POSIX 兜底扫本进程后代（绝不误杀自身 PID/PGID）。新增跨平台合成回归 `test/fix65d-proc-spawn-grace.test.ts`（模拟 spawn 阻塞 >3s，先红后绿、连跑 20 次全绿）；正常中止/超时路径行为与响应时延不变。
+- 文档同步（R2-G4-02，派单 65-D）：`paseo-plugin/REQUIREMENTS.md` 非目标节的 POSIX 实机验证状态与 REQ-02 及变更记录对齐（cage Linux 派单 55 已实测、Windows 派单 65-D 合成回归已实测），REQ-02 新增验收场景第 5 条与两条测试绑定。
+
+## v0.13.9
+
+- 修复执行器放弃路径的 spawn-vs-abandon 竞态（派单 55）：Worker 在 spawn 前后检查中止标志并无条件启用 abort 轮询（去掉 hasSignal 门槛），主线程心跳超时/硬截止与父进程死亡两条放弃路径收敛为统一的 abandonRunner（先置中止标志 → 有界等待 Worker 终态 → 未终态再兜底树杀），杜绝父进程在 spawn 前死亡时留下孤儿执行器；cage Linux 实测真实 POSIX detached 进程组树杀、ppid 运行中途死亡（无 AbortSignal）与 spawn 前死亡监督（含 20 次连续回归）。
+- 根治 Round 1 G4 三项（派单 51-D）：G4-01 POSIX 中止/卸载时 detached 执行器孙进程孤儿化——插件 `cli-process.ts`/`core-lifecycle.ts` 与 CLI `src/utils/proc.ts` 双层 ps BFS 后代收集 + 安全过滤（绝不误杀自身 PID/PGID 或 pid<=1）+ SIGTERM/SIGKILL 升级，CLI 监督循环新增 ppid 重挂载中止；G4-06 record-mistake 等自由文本入参在 RPC/工具边界按单源 `FREE_TEXT_LIMITS` 限长拒绝，不再到子进程层才含糊失败；G4-07 规则全文视图字号随宿主 `theme.fontSize` 缩放（旧宿主保留 14/22 回退）。
+- SDK pin 对齐 0.22.0（paseo-plugin devDependency，运行时零改动），清单要求保持 `>=0.21.5`；门禁同步：check-host-compile 新增 --managed-install 托管安装模拟（temp 拷贝 + npm ci --omit=dev + 真实宿主编译）、check-requirements 需求档案门禁、精确 ASAR pickle 读取器与脱敏的 local-daemon-connection 检查并入升级门禁。
+
 ## v0.13.8
 
 - 测试加固（26B 第 5 项）：新增 `test/paths-sandbox-write.test.ts`，复现 `collectors.test.ts` 的 `agent1.json` 夹具写入路径，证明 `PASEO_HOME` 指向真实 `~/.paseo` 时，沙箱 home（显式 `homeDir`、`AGENT_EVOLVER_TEST_HOME`、敌意绝对覆盖三种路径）的解析与写入仍严格落在沙箱内，绝不触及真实用户的 Paseo 数据目录；`npm test` 先重建 dist，stale dist 无法绕过该守卫。
