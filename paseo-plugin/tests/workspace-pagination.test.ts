@@ -214,7 +214,7 @@ test("empty projects are merged across every workspace page", async (t) => {
 
 // ---------------------------------------------------------------------------
 // v0.13.1: internal/archiving exclusion, normalized-cwd dedupe, and projectless
-// (Paseo 0.21.4) workspace compatibility.
+// (versions after Paseo 0.21.6; not included as of 0.21.6) workspace compatibility.
 // ---------------------------------------------------------------------------
 
 test("internal and archiving workspaces are excluded from the dropdown", async (t) => {

@@ -138,7 +138,8 @@ async function listWorkspaces(paseo?: ConfigSdk | null): Promise<ConfigGet["work
  * only reads cwd to enable the project, so no real workspace is required.
  *
  * v0.13.1: dedupe by normalized cwd as well. A projectless active workspace
- * (projectId: null, Paseo 0.21.4) does not mark its project as active, so the same
+ * (projectId: null — a capability-gated feature of versions after Paseo 0.21.6,
+ * not included as of 0.21.6) does not mark its project as active, so the same
  * directory could otherwise appear twice — once via the workspace, once via the
  * registered empty project.
  */
