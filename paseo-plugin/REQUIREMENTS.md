@@ -26,6 +26,7 @@
   1. 同一会话已有进化运行时再次触发被单飞拒绝；外部 abort 信号能真正到达运行并在完成后释放会话。
   2. 超时/中止终止直接子进程与孙进程；POSIX 上执行器若另立 detached 进程组，须经 ps BFS 后代收集一并终止，且绝不误杀插件自身 PID/PGID 或 pid<=1。
   3. 插件进程异常退出（ppid 重挂载）时 CLI 监督循环中止并终止执行器树。
+  4. 父进程在子进程 spawn 前死亡（或执行器心跳超时/硬截止被主线程放弃）时，Worker 在 spawn 前后检查中止标志并无条件轮询，主线程先置标志再有界等待 Worker 终态并兜底树杀，不留孤儿进程。
 - 验证级别：`hybrid`
 - 自动化验证：
   - `tests/fix4-plugin-evolution-cancel.test.ts` :: `an external abort cancels the running evolution`
@@ -35,7 +36,9 @@
   - `tests/fix51d-posix-tree.test.ts` :: `never targets self PID, self PGID`
   - `../test/fix51d-proc-ppid.test.ts` :: `parentDeathDetected: POSIX re-parenting aborts`
   - `../test/fix4-evolve-proc-tree.test.ts` :: `EN-E1 timeout kills the WHOLE tree: direct spawn`
-- 手动/真机验证范围与最近实测：Windows 本机已实测 taskkill /T 树杀（含 detached 孙进程夹具）与纯逻辑 BFS/安全过滤/psid 判定（2026-12-20）；真实 POSIX 运行时 detached 进程组树杀与 ppid 重挂载中止待主控 cage Linux 门禁阶段实测（POSIX 集成用例已编写，Windows 上按平台跳过）。
+  - `../test/fix4-evolve-proc-tree.test.ts` :: `parent death mid-run (ppid change) aborts and kills the runner`
+  - `../test/fix4-evolve-proc-tree.test.ts` :: `parent death BEFORE spawn never leaves an orphan runner`
+- 手动/真机验证范围与最近实测：Windows 本机已实测 taskkill /T 树杀（含 detached 孙进程夹具）与纯逻辑 BFS/安全过滤/ppid 判定（2026-12-20）；cage Linux（2026-12-20 派单 55）已实测真实 POSIX detached 进程组树杀、`ppid` 运行中途死亡（无 AbortSignal）及 spawn 前死亡监督（含 20 次连续回归）；Windows 侧派单 55 全量门禁待公司-pc 复核。
 
 ### REQ-03：自由文本入参在契约边界即被限长拒绝
 - 状态：`active`
@@ -154,5 +157,6 @@
 
 ## 需求变更记录
 
+- `2026-12-20`：派单 55 根治 `src/utils/proc.ts` 执行器放弃路径竞态（REQ-02）—— Worker 在 `spawn` 前后检查中止标志 `state[3]` 并无条件启用 `abortPoll`（去掉 `hasSignal` 门槛）；主线程心跳超时/硬截止与父进程死亡两条路径收敛为 `abandonRunner()`（先置标志 → 有界等待 Worker 终态 → 未终态再 `killTreeFromMain` 兜底）；修正 `parent death mid-run` 测试桩（无 AbortSignal 亦覆盖 Worker 自杀）并新增 `parent death BEFORE spawn never leaves an orphan runner` 回归用例。
 - `2026-12-20`：派单 51-D 根治 r1-audit-G4 三项发现 —— REQ-02（G4-01 双层 POSIX 树杀：插件 `cli-process.ts`/`core-lifecycle.ts` ps BFS 后代收集+安全过滤+SIGTERM/SIGKILL 升级；CLI `src/utils/proc.ts` execPlanSync ppid 监督 + killTreeFromMain/worker 共享 `posix-tree.ts` ps 树杀；新增 `tests/fix51d-posix-tree.test.ts`、`../test/fix51d-proc-ppid.test.ts`，并为 fix4 树杀测试补 detached 孙进程夹具）；REQ-03（G4-06 `FREE_TEXT_LIMITS` 单源入参上限，RPC 与工具复用，新增 `tests/fix51d-input-limits.test.ts`）；REQ-04（G4-07 全文视图 `theme.fontSize` 缩放，新增 `tests/ui-structure/fix51d-font-scale.test.ts`）。同步建立本需求档案（Dimension 0）。
 - `2026-12-20`：首次建立 REQUIREMENTS.md，依据 OVERVIEW.md、CHANGELOG.md 与 r1-audit-G4.md 忠实还原 REQ-01/05–11 原始需求并绑定既有通过测试（历史还原条目显式标注待用户核对）。

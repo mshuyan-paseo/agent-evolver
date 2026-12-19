@@ -207,11 +207,14 @@ const command = workerData.command;
 const args = workerData.args;
 const opts = workerData.opts;
 // Int32 slots: 0=state (0 running, 1 result ready, 2 fatal), 1=heartbeat,
-// 2=child pid, 3=abort flag (set from the calling thread's abort listener).
+// 2=child pid, 3=abort flag (set by AbortSignal or main-thread abandon).
 const state = new Int32Array(workerData.sab);
 const windows = process.platform === "win32";
+const killSignal = typeof opts.killSignal === "string" && opts.killSignal ? opts.killSignal : "SIGTERM";
 let finished = false;
 let escalation = null;
+let timer = null;
+let abortPoll = null;
 const heartbeat = setInterval(() => { Atomics.add(state, 1, 1); }, 500);
 function decode(buf) {
   const utf8 = buf.toString("utf8");
@@ -219,11 +222,16 @@ function decode(buf) {
   try { const gbk = new TextDecoder("gbk").decode(buf); if (!gbk.includes("\\uFFFD")) return gbk; } catch (e) {}
   return utf8;
 }
+function abortErrorResult(stdout, stderr) {
+  return { ok: false, error: { message: "The operation was aborted", name: "AbortError", code: "ABORT_ERR", status: null, signal: killSignal, stdout: stdout, stderr: stderr } };
+}
 function finish(result) {
   if (finished) return;
   finished = true;
   clearInterval(heartbeat);
-  if (escalation) clearTimeout(escalation);
+  if (timer) { clearTimeout(timer); timer = null; }
+  if (abortPoll) { clearInterval(abortPoll); abortPoll = null; }
+  if (escalation) { clearTimeout(escalation); escalation = null; }
   try { fs.writeFileSync(workerData.resultFile, JSON.stringify(result)); Atomics.store(state, 0, 1); }
   catch (e) { Atomics.store(state, 0, 2); }
   Atomics.notify(state, 0);
@@ -266,66 +274,84 @@ function spawnErrorResult(e) {
     code: e.code, errno: e.errno, syscall: e.syscall, path: e.path, status: null, signal: null, stdout: "", stderr: "" } };
 }
 try {
-  const stdio = opts.stdio === undefined ? "pipe" : opts.stdio;
-  const stdinMode = Array.isArray(stdio) ? stdio[0] : stdio;
-  const child = spawn(command, args, {
-    cwd: opts.cwd, env: opts.env, uid: opts.uid, gid: opts.gid,
-    shell: false, windowsHide: true,
-    windowsVerbatimArguments: opts.windowsVerbatimArguments === true,
-    detached: !windows,
-    stdio: [opts.input !== undefined ? "pipe" : stdinMode,
-      Array.isArray(stdio) ? stdio[1] : stdio,
-      Array.isArray(stdio) ? stdio[2] : stdio],
-  });
-  if (typeof child.pid === "number") Atomics.store(state, 2, child.pid);
-  const maxBuffer = typeof opts.maxBuffer === "number" && opts.maxBuffer > 0 ? opts.maxBuffer : 1024 * 1024;
-  const chunks = { stdout: [], stderr: [] };
-  const sizes = { stdout: 0, stderr: 0 };
-  let overflow = false;
-  let timedOut = false;
-  let aborted = false;
-  let spawnError = null;
-  const collect = (name, stream) => {
-    if (!stream) return;
-    stream.on("data", (d) => {
-      sizes[name] += d.length;
-      if (sizes[name] > maxBuffer) { if (!overflow) { overflow = true; killTree(child); } return; }
-      chunks[name].push(d);
+  // Check abort flag before spawning so a main-thread abandon (parent exit /
+  // unresponsive / AbortSignal) never forks a detached child unnecessarily.
+  if (Atomics.load(state, 3) === 1) {
+    finish(abortErrorResult("", ""));
+  } else {
+    const stdio = opts.stdio === undefined ? "pipe" : opts.stdio;
+    const stdinMode = Array.isArray(stdio) ? stdio[0] : stdio;
+    const child = spawn(command, args, {
+      cwd: opts.cwd, env: opts.env, uid: opts.uid, gid: opts.gid,
+      shell: false, windowsHide: true,
+      windowsVerbatimArguments: opts.windowsVerbatimArguments === true,
+      detached: !windows,
+      stdio: [opts.input !== undefined ? "pipe" : stdinMode,
+        Array.isArray(stdio) ? stdio[1] : stdio,
+        Array.isArray(stdio) ? stdio[2] : stdio],
     });
-    stream.on("error", () => {});
-  };
-  collect("stdout", child.stdout);
-  collect("stderr", child.stderr);
-  if (child.stdin) {
-    child.stdin.on("error", () => {});
-    if (opts.input !== undefined) child.stdin.end(opts.input);
-    else if (stdinMode === "pipe") child.stdin.end();
+    // Sequentially-consistent handshake with main's abandonRunner():
+    //   Worker: Atomics.store(pid)   -> Atomics.load(abort)
+    //   Main:   Atomics.store(abort) -> (bounded wait) -> Atomics.load(pid)
+    // Under SC Atomics, at least one side observes the other's write, so a
+    // spawned child is killed either by the worker or by main's fallback sweep.
+    if (typeof child.pid === "number") Atomics.store(state, 2, child.pid);
+    const abortedAtSpawn = Atomics.load(state, 3) === 1;
+    const maxBuffer = typeof opts.maxBuffer === "number" && opts.maxBuffer > 0 ? opts.maxBuffer : 1024 * 1024;
+    const chunks = { stdout: [], stderr: [] };
+    const sizes = { stdout: 0, stderr: 0 };
+    let overflow = false;
+    let timedOut = false;
+    let aborted = false;
+    let spawnError = null;
+    const collect = (name, stream) => {
+      if (!stream) return;
+      stream.on("data", (d) => {
+        sizes[name] += d.length;
+        if (sizes[name] > maxBuffer) { if (!overflow) { overflow = true; killTree(child); } return; }
+        chunks[name].push(d);
+      });
+      stream.on("error", () => {});
+    };
+    collect("stdout", child.stdout);
+    collect("stderr", child.stderr);
+    if (child.stdin) {
+      child.stdin.on("error", () => {});
+      if (abortedAtSpawn) child.stdin.end();
+      else if (opts.input !== undefined) child.stdin.end(opts.input);
+      else if (stdinMode === "pipe") child.stdin.end();
+    }
+    child.on("error", (e) => {
+      spawnError = e;
+      // close normally follows a spawn error; keep a fallback so ENOENT etc.
+      // still produce a prompt, execFileSync-shaped result on every platform.
+      setTimeout(() => { if (!finished) finish(spawnErrorResult(e)); }, 1000);
+    });
+    timer = typeof opts.timeout === "number" && opts.timeout > 0 && Number.isFinite(opts.timeout)
+      ? setTimeout(() => { timedOut = true; killTree(child); }, opts.timeout)
+      : null;
+    // Always poll the abort flag: parent-death and unresponsive abandon reuse
+    // slot 3 even when the caller did not pass an AbortSignal.
+    abortPoll = setInterval(() => {
+      if (Atomics.load(state, 3) === 1 && !aborted) { aborted = true; killTree(child); }
+    }, 50);
+    child.on("close", (code, signal) => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (abortPoll) { clearInterval(abortPoll); abortPoll = null; }
+      if (spawnError) { finish(spawnErrorResult(spawnError)); return; }
+      const stdout = Buffer.concat(chunks.stdout).toString("utf8");
+      const stderr = decode(Buffer.concat(chunks.stderr));
+      if (aborted) { finish(abortErrorResult(stdout, stderr)); return; }
+      if (timedOut) { finish({ ok: false, error: { message: "spawnSync " + command + " ETIMEDOUT", code: "ETIMEDOUT", killed: true, status: null, signal: killSignal, stdout: stdout, stderr: stderr } }); return; }
+      if (overflow) { finish({ ok: false, error: { message: "spawnSync " + command + " ENOBUFS", code: "ENOBUFS", killed: true, status: null, signal: killSignal, stdout: stdout, stderr: stderr } }); return; }
+      if (code !== 0) { finish({ ok: false, error: { message: "Command failed: " + [command].concat(args).join(" ") + "\\n" + stderr, status: code, signal: signal, stdout: stdout, stderr: stderr } }); return; }
+      finish({ ok: true, stdout: stdout });
+    });
+    if ((abortedAtSpawn || Atomics.load(state, 3) === 1) && !aborted) {
+      aborted = true;
+      killTree(child);
+    }
   }
-  child.on("error", (e) => {
-    spawnError = e;
-    // close normally follows a spawn error; keep a fallback so ENOENT etc.
-    // still produce a prompt, execFileSync-shaped result on every platform.
-    setTimeout(() => { if (!finished) finish(spawnErrorResult(e)); }, 1000);
-  });
-  const killSignal = typeof opts.killSignal === "string" && opts.killSignal ? opts.killSignal : "SIGTERM";
-  const timer = typeof opts.timeout === "number" && opts.timeout > 0 && Number.isFinite(opts.timeout)
-    ? setTimeout(() => { timedOut = true; killTree(child); }, opts.timeout)
-    : null;
-  const abortPoll = opts.hasSignal ? setInterval(() => {
-    if (Atomics.load(state, 3) === 1 && !aborted) { aborted = true; killTree(child); }
-  }, 100) : null;
-  child.on("close", (code, signal) => {
-    if (timer) clearTimeout(timer);
-    if (abortPoll) clearInterval(abortPoll);
-    if (spawnError) { finish(spawnErrorResult(spawnError)); return; }
-    const stdout = Buffer.concat(chunks.stdout).toString("utf8");
-    const stderr = decode(Buffer.concat(chunks.stderr));
-    if (aborted) { finish({ ok: false, error: { message: "The operation was aborted", name: "AbortError", code: "ABORT_ERR", status: null, signal: killSignal, stdout: stdout, stderr: stderr } }); return; }
-    if (timedOut) { finish({ ok: false, error: { message: "spawnSync " + command + " ETIMEDOUT", code: "ETIMEDOUT", killed: true, status: null, signal: killSignal, stdout: stdout, stderr: stderr } }); return; }
-    if (overflow) { finish({ ok: false, error: { message: "spawnSync " + command + " ENOBUFS", code: "ENOBUFS", killed: true, status: null, signal: killSignal, stdout: stdout, stderr: stderr } }); return; }
-    if (code !== 0) { finish({ ok: false, error: { message: "Command failed: " + [command].concat(args).join(" ") + "\\n" + stderr, status: code, signal: signal, stdout: stdout, stderr: stderr } }); return; }
-    finish({ ok: true, stdout: stdout });
-  });
 } catch (e) {
   finish({ ok: false, error: { message: String((e && e.message) || e), status: null, signal: null, stdout: "", stderr: "" } });
 }
@@ -377,7 +403,6 @@ function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions
         cwd: execOpts.cwd, env: execOpts.env, uid: execOpts.uid, gid: execOpts.gid,
         stdio: execOpts.stdio, input: execOpts.input, timeout, killSignal: execOpts.killSignal,
         maxBuffer: execOpts.maxBuffer, windowsVerbatimArguments: execOpts.windowsVerbatimArguments === true,
-        hasSignal: Boolean(execOpts.signal),
       },
     },
   });
@@ -387,6 +412,32 @@ function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions
   worker.on("exit", () => {});
   const onAbort = () => { Atomics.store(state, 3, 1); Atomics.notify(state, 3); };
   execOpts.signal?.addEventListener("abort", onAbort, { once: true });
+  // Both abandon paths converge here under sequentially-consistent Atomics:
+  //   Main:   Atomics.store(abort=1) -> bounded wait for terminal state -> Atomics.load(pid)
+  //   Worker: Atomics.load(abort) before spawn; Atomics.store(pid) -> Atomics.load(abort) after spawn
+  // Therefore at least one side observes the other's write: a child cannot slip
+  // past both the worker's killTree and main's fallback sweep. Once the worker
+  // reaches a terminal state (state[0] !== 0), main skips killTreeFromMain so
+  // it never signals a recycled PID.
+  const ABANDON_WAIT_MS = 3_000;
+  const ABANDON_SLICE_MS = 50;
+  const abandonRunner = (reason: "unresponsive" | "parent_exit"): never => {
+    Atomics.store(state, 3, 1);
+    Atomics.notify(state, 3);
+    const waitDeadline = Date.now() + ABANDON_WAIT_MS;
+    while (Atomics.load(state, 0) === 0) {
+      const remaining = waitDeadline - Date.now();
+      if (remaining <= 0) break;
+      Atomics.wait(state, 0, 0, Math.min(ABANDON_SLICE_MS, remaining));
+    }
+    const finishedByWorker = Atomics.load(state, 0) !== 0;
+    const pid = Atomics.load(state, 2);
+    if (!finishedByWorker) killTreeFromMain(pid);
+    if (reason === "parent_exit") {
+      throw new Error("CLI 父进程已退出，已终止其执行器进程树（pid " + pid + "）");
+    }
+    throw new Error("CLI 执行器失去响应，已尝试终止其进程树（pid " + pid + "）");
+  };
   try {
     const started = Date.now();
     // fix-51d G4-01 (Layer B): on POSIX, watch for the parent process dying mid-run
@@ -404,14 +455,10 @@ function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions
       if (heartbeat !== lastHeartbeat) { lastHeartbeat = heartbeat; lastHeartbeatChange = Date.now(); }
       const now = Date.now();
       if (now - lastHeartbeatChange > 15_000 || now > hardDeadline) {
-        const pid = Atomics.load(state, 2);
-        killTreeFromMain(pid);
-        throw new Error("CLI 执行器失去响应，已尝试终止其进程树（pid " + pid + "）");
+        abandonRunner("unresponsive");
       }
       if (parentDeathDetected(initialPpid, readPpid(), process.platform)) {
-        const pid = Atomics.load(state, 2);
-        killTreeFromMain(pid);
-        throw new Error("CLI 父进程已退出，已终止其执行器进程树（pid " + pid + "）");
+        abandonRunner("parent_exit");
       }
       Atomics.wait(state, 0, 0, 250);
     }

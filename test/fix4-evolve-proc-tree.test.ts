@@ -171,20 +171,67 @@ test("fix-51d G4-01 POSIX: parent death mid-run (ppid change) aborts and kills t
   const root = fixture(t);
   const pidFile = path.join(root, "child.json");
   const childPath = path.join(root, "child.cjs");
-  fs.writeFileSync(childPath, 'require("node:fs").writeFileSync(process.argv[2], String(process.pid)); setInterval(() => {}, 1000);');
-  t.after(() => { try { killQuietly(Number(fs.readFileSync(pidFile, "utf8"))); } catch { /* gone */ } });
-  let calls = 0;
+  fs.writeFileSync(
+    childPath,
+    'const fs=require("node:fs");const f=process.argv[2];fs.writeFileSync(f+".tmp",String(process.pid));fs.renameSync(f+".tmp",f);setInterval(()=>{},1000);',
+  );
+  t.after(() => {
+    try {
+      const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+      if (Number.isInteger(pid) && pid > 0) killQuietly(pid);
+    } catch { /* gone */ }
+  });
   let caught: (Error & { message: string }) | undefined;
   try {
+    // Wait until the runner has actually started (atomic pidFile exists), then
+    // report re-parenting without passing an AbortSignal — also covers the
+    // unconditional worker abortPoll self-termination path.
     execCliSync(process.execPath, [childPath, pidFile], {
       timeout: 8000,
-      getPpid: () => (calls++ === 0 ? 4242 : 1), // initial real parent, then re-parented to init
+      getPpid: () => (fs.existsSync(pidFile) ? 1 : 4242),
     });
   } catch (error) { caught = error as Error & { message: string }; }
   assert.ok(caught, "the supervision loop must abort when the parent dies");
   assert.match(caught.message, /父进程已退出/);
-  const childPid = Number(fs.readFileSync(pidFile, "utf8"));
+  const childPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+  assert.ok(Number.isInteger(childPid) && childPid > 0, "pidFile must contain a valid child pid");
   assert.ok(await waitTreeDead([childPid], 8000), "the runner must be killed when its parent exits");
+});
+
+test("fix-55 POSIX: parent death BEFORE spawn never leaves an orphan runner", async (t) => {
+  if (process.platform === "win32") { t.skip("POSIX ppid supervision runs on POSIX hosts (cage Linux gate)"); return; }
+  const root = fixture(t);
+  const pidFile = path.join(root, "child.json");
+  const childPath = path.join(root, "child.cjs");
+  fs.writeFileSync(
+    childPath,
+    'const fs=require("node:fs");const f=process.argv[2];fs.writeFileSync(f+".tmp",String(process.pid));fs.renameSync(f+".tmp",f);setInterval(()=>{},1000);',
+  );
+  t.after(() => {
+    try {
+      const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+      if (Number.isInteger(pid) && pid > 0) killQuietly(pid);
+    } catch { /* gone */ }
+  });
+  let calls = 0;
+  let caught: (Error & { message: string }) | undefined;
+  try {
+    // Report re-parenting on the very first loop iteration (before worker spawn),
+    // with no AbortSignal passed.
+    execCliSync(process.execPath, [childPath, pidFile], {
+      timeout: 8000,
+      getPpid: () => (calls++ === 0 ? 4242 : 1),
+    });
+  } catch (error) { caught = error as Error & { message: string }; }
+  assert.ok(caught, "the supervision loop must abort when the parent dies before spawn");
+  assert.match(caught.message, /父进程已退出/);
+  // Give any racing worker spawn a generous window to surface if it escaped.
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  if (fs.existsSync(pidFile)) {
+    const childPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+    assert.ok(Number.isInteger(childPid) && childPid > 0, "pidFile must contain a valid child pid");
+    assert.ok(await waitTreeDead([childPid], 8000), "no orphan runner may survive a pre-spawn parent exit");
+  }
 });
 
 // ---- executor contract compatibility (execFileSync-shaped results) ----
