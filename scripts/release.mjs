@@ -243,6 +243,17 @@ function runReleaseChecks(base) {
   if (pluginPkg.scripts && pluginPkg.scripts.typecheck) runNpmScriptIn(pluginDir, 'typecheck', 'Plugin typecheck');
   if (pluginPkg.scripts && pluginPkg.scripts['build:check']) runNpmScriptIn(pluginDir, 'build:check', 'Plugin build:check');
   if (pluginPkg.scripts && pluginPkg.scripts.test) runNpmScriptIn(pluginDir, 'test', 'Plugin test');
+  // Dispatch 53 / R20: the requirements gate synced into paseo-plugin/scripts blocks release when
+  // present (non-zero aborts); --skip-checks bypasses runReleaseChecks entirely with the audit marker.
+  const reqGate = join(pluginDir, 'scripts', 'check-requirements.mjs');
+  if (existsSync(reqGate)) {
+    const result = spawnSync(process.execPath, [reqGate, pluginDir], { cwd: pluginDir, encoding: 'utf8', windowsHide: true });
+    if (result.error) throw new Error('Plugin check-requirements could not run: ' + result.error.message);
+    if (result.status !== 0) {
+      throw new Error('Plugin check-requirements failed (release aborted):\n' +
+        ((result.stderr || result.stdout || '').trim() || 'exit ' + result.status));
+    }
+  }
 }
 
 function publishLocalRefs(base, commit, tagRef, tagObject) {
