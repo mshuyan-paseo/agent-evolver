@@ -254,6 +254,17 @@ function runReleaseChecks(base) {
         ((result.stderr || result.stdout || '').trim() || 'exit ' + result.status));
     }
   }
+  // Dispatch 65-E (C1/C2): the docs/version-drift and error-log hygiene gates also block release.
+  for (const gate of ['check-docs.mjs', 'check-log-sanitize.mjs']) {
+    const gatePath = join(pluginDir, 'scripts', gate);
+    if (!existsSync(gatePath)) continue;
+    const result = spawnSync(process.execPath, [gatePath, pluginDir], { cwd: pluginDir, encoding: 'utf8', windowsHide: true });
+    if (result.error) throw new Error('Plugin ' + gate + ' could not run: ' + result.error.message);
+    if (result.status !== 0) {
+      throw new Error('Plugin ' + gate + ' failed (release aborted):\n' +
+        ((result.stderr || result.stdout || '').trim() || 'exit ' + result.status));
+    }
+  }
 }
 
 function publishLocalRefs(base, commit, tagRef, tagObject) {
@@ -316,6 +327,9 @@ function release(input, { skipChecks } = {}) {
   }
   if (version === current) throw new Error('This version is already in package.json without a matching release tag');
 
+  // Dispatch 65-E (C1): promote root CHANGELOG.md Unreleased -> vX.Y.Z (or validate an existing entry).
+  prepareHistoryEdit(base, version, edits);
+
   if (skipChecks) {
     // Gate hygiene (D1-5): the emergency bypass must be loud and auditable.
     // ANSI red + bold built from char codes (no escape-sequence ambiguity in this file).
@@ -337,6 +351,27 @@ function release(input, { skipChecks } = {}) {
   });
   publishLocalRefs(base, commit, tagRef, tagObject);
   console.log(tag + ' created at ' + commit);
+}
+
+/**
+ * Dispatch 65-E (C1): deterministically promote the root CHANGELOG.md "Unreleased" heading to the
+ * released version (agent-evolver's single version-history source is the root CHANGELOG.md, checked
+ * against the ROOT package.json version). The rewritten file joins the release tree edits;
+ * publishLocalRefs' `read-tree -m -u` syncs the worktree so it stays clean after release.
+ */
+function prepareHistoryEdit(base, version, edits) {
+  const historyFile = 'CHANGELOG.md';
+  const text = readBlob(base, historyFile);
+  if (text == null) throw new Error('Release refused: no root CHANGELOG.md version-history file');
+  const esc = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp('^#{2,3}\\s+\\[?v' + esc + '\\]?\\b', 'm').test(text)) return; // target entry already present
+  const unreleased = /^(#{2,3})[ \t]+Unreleased[ \t]*$/mi;
+  if (!unreleased.test(text)) {
+    throw new Error('Release refused: CHANGELOG.md has neither an Unreleased section nor a v' + version + ' entry; document the release first');
+  }
+  const date = new Date().toISOString().slice(0, 10);
+  const rewritten = text.replace(unreleased, (_full, level) => level + ' v' + version + '（' + date + '）');
+  edits.push({ file: historyFile, kind: 'text', value: rewritten });
 }
 
 const args = process.argv.slice(2);

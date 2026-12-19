@@ -72,6 +72,14 @@ function fixture(t, options = {}) {
     '',
   ].join(eol));
 
+  // Dispatch 65-E (C1/C2): stub plugin docs/log-sanitize gates; root CHANGELOG is the single
+  // version-history source (Unreleased promoted at release).
+  if (options.docsGate !== undefined) write('paseo-plugin/scripts/check-docs.mjs', `process.exit(${options.docsGate});\n`);
+  if (options.logGate !== undefined) write('paseo-plugin/scripts/check-log-sanitize.mjs', `process.exit(${options.logGate});\n`);
+  if (!options.noHistory) {
+    write('CHANGELOG.md', options.history ?? '# Changelog\n\n## Unreleased\n\n- dev changes\n\n## v0.10.5\n\n- baseline\n');
+  }
+
   git('add', '.');
   git('commit', '-qm', 'Initial fixture');
   const before = git('rev-parse', 'HEAD');
@@ -87,7 +95,7 @@ function fixture(t, options = {}) {
       assert.equal(git('rev-parse', 'refs/heads/main'), before, 'main must not move on a refused release');
     }
   };
-  return { cwd, git, read, readRaw, run, unchanged, before };
+  return { cwd, git, read, readRaw, write, run, unchanged, before };
 }
 
 test('releases all 6 managed files and annotated tag cleanly, and repeating explicit version is a no-op', (t) => {
@@ -133,8 +141,16 @@ test('releases all 6 managed files and annotated tag cleanly, and repeating expl
 });
 
 test('patch, minor, and major bumps synchronize all 6 managed files', (t) => {
-  const { read, readRaw, run } = fixture(t);
+  const { read, readRaw, run, write, git } = fixture(t);
+  const ensureUnreleased = () => {
+    const cl = readRaw('CHANGELOG.md');
+    if (/^## Unreleased/m.test(cl)) return;
+    write('CHANGELOG.md', cl.replace('# Changelog\n', '# Changelog\n\n## Unreleased\n\n- dev changes\n'));
+    git('add', 'CHANGELOG.md');
+    git('commit', '-qm', 'dev changes');
+  };
   for (const [bump, expected] of [['patch', '0.10.6'], ['minor', '0.11.0'], ['major', '1.0.0']]) {
+    ensureUnreleased();
     const result = run(bump);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(read('package.json').version, expected);
@@ -292,6 +308,9 @@ test('release runs the real plugin build:check gate and aborts on violations wit
     'export default function Bad() {\n' +
     '  return <SettingsCard><SettingsCard><SettingsRow label="x" /></SettingsCard></SettingsCard>;\n' +
     '}\n');
+  // The first release consumed Unreleased; re-add it so the second release has a promotable entry.
+  const cl = readFileSync(join(cwd, 'CHANGELOG.md'), 'utf8');
+  if (!/^## Unreleased/m.test(cl)) write('CHANGELOG.md', cl.replace('# Changelog\n', '# Changelog\n\n## Unreleased\n\n- dev\n'));
   git('add', '.');
   git('commit', '-qm', 'Introduce a nested SettingsCard UI violation');
   const head = git('rev-parse', 'HEAD');
@@ -467,4 +486,57 @@ test('a normal dual-package release carries no [skip-checks] marker and runs the
   assert.equal(commitMsg.includes('[skip-checks]'), false);
   const tagMsg = git('tag', '-l', '--format=%(contents)', 'v0.10.6');
   assert.equal(tagMsg.includes('[skip-checks]'), false);
+});
+
+// --- Dispatch 65-E (C1): root CHANGELOG Unreleased auto-promotion -------------------------------
+
+test('promotes root CHANGELOG Unreleased to the released version with today’s date and keeps worktree clean', (t) => {
+  const { git, run, readRaw } = fixture(t, { mainBranch: true });
+  const result = run('patch');
+  assert.equal(result.status, 0, result.stderr);
+  const date = new Date().toISOString().slice(0, 10);
+  const cl = readRaw('CHANGELOG.md');
+  assert.ok(cl.includes(`## v0.10.6（${date}）`), 'Unreleased promoted preserving ## level');
+  assert.ok(!/^## Unreleased/m.test(cl), 'no Unreleased remains');
+  assert.equal(git('status', '--porcelain'), '');
+  assert.ok(git('show', 'HEAD:CHANGELOG.md').includes(`## v0.10.6（${date}）`), 'promotion in the release commit');
+});
+
+test('refuses release when root CHANGELOG has neither Unreleased nor the target version entry', (t) => {
+  const { run, unchanged } = fixture(t, {
+    mainBranch: true,
+    history: '# Changelog\n\n## v0.10.5\n\n- baseline\n',
+  });
+  const result = run('patch');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /neither an Unreleased section nor a v0\.10\.6/);
+  unchanged();
+});
+
+test('passes without rewriting when the target CHANGELOG version entry already exists', (t) => {
+  const { run, git, readRaw } = fixture(t, {
+    history: '# Changelog\n\n## v0.10.6 (2026-01-01) — pre-written\n\n## v0.10.5\n\n- baseline\n',
+  });
+  const result = run('patch');
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(readRaw('CHANGELOG.md').includes('## v0.10.6 (2026-01-01) — pre-written'), 'pre-written entry preserved');
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('blocks release when the plugin check-docs gate fails and leaves refs untouched', (t) => {
+  const { read, run, unchanged } = fixture(t, { mainBranch: true, docsGate: 1 });
+  const result = run('patch');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /check-docs\.mjs failed/);
+  unchanged();
+  assert.equal(read('package.json').version, '0.10.5');
+});
+
+test('blocks release when the plugin check-log-sanitize gate fails and leaves refs untouched', (t) => {
+  const { read, run, unchanged } = fixture(t, { mainBranch: true, logGate: 1 });
+  const result = run('patch');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /check-log-sanitize\.mjs failed/);
+  unchanged();
+  assert.equal(read('package.json').version, '0.10.5');
 });
