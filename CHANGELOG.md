@@ -5,6 +5,8 @@
 - R26 派单 82-B1（仅 `paseo-plugin/`）：新增 `verify:ui` 真实浏览器 E2E 门禁（`paseo-plugin/tests/ui-browser/`，playwright-core + react-dom 仅 devDependencies，`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`，回退系统 Edge 无头，`CA_BROWSER_CHANNEL` 可覆盖），串入 `npm test`。在忠实 Paseo 0.22.1 `PageLayout` + `Modal.Content` 壳体（desktopCard maxWidth 520 / maxHeight 85% + 宿主滚动容器）中真实渲染设置屏：注入宿主外观字号 18 时 `getComputedStyle` 实测全文 fontSize=18px / lineHeight=28px，旧宿主无注入回退 14px/22px；「查看规则」约 8000 字长全文在模态滚动容器内 scrollHeight>clientHeight 且滚动触底后末尾标记像素可达；4 个顶 Tab 与模态内原则/技能/候选/历史 Tab 真实点击切换无塌陷、无白屏，关闭模态回到设置屏。RPC 夹具用插件真实 zod 输出 schema 构造（与 ui-structure 全量数据同源）。5 用例全绿，未发现产品缺陷。根仓 CLI 代码零改动。
 - 派单 76-C：SDK 对齐 Paseo `0.22.1`（`paseo-plugin` devDependency `@getpaseo/plugin` `0.22.0` → `0.22.1`，lock 同步，未引入 `zod-aot`），运行时零改动；清单要求保持 `>=0.21.5`。真实 `0.22.1` 宿主只读核验：21/21 锚点 PASS；SDK `client/contracts.d.ts` 与 `server/lifecycle.d.ts` 与 `0.22.0` 字节级一致（dist 差异仅 ACP 内部 observer-session-tree 新增）；`paseo.parent-agent-id` 子会话排除标签锚点在位。
 
+- 派单 89-B（R3-G4-02）：按真实 git tag 提交差异回填 v0.11.13、v0.11.14、v0.13.0、v0.13.1、v0.13.2、v0.13.4、v0.13.5、v0.13.6、v0.13.7 共 9 个历史版本条目（C1 版本历史门禁建立前发布遗漏，绝不编造，逐条溯源 release 提交）；既有条目与顶部 Unreleased 原文保留。
+
 ## v0.13.10（2026-12-20）
 
 - 修复执行器放弃路径的残留孤儿窗口（R2-G4-01，派单 65-D）：主线程因心跳超时/硬截止或父进程死亡放弃执行器时，若 3s 兜底等待超时且 Worker 仍阻塞在 spawn 与 pid 握手之间（pid 尚未公布），旧逻辑读到 pid=0 会跳过树杀并在 finally 直接 terminate Worker，使已 spawn 的 detached 执行器孤儿化继续消耗额度。现新增 spawning 标志（共享内存 slot 4），Worker 在 fork 前置位、pid 握手后清零；abandonRunner 在 pid=0 且 spawning=1 时 grace 等待 Worker 公布 pid 再树杀或等其自杀至终态，确保已 spawn 的子进程一定被树杀后才 terminate；极端永久 spawn 阻塞时 POSIX 兜底扫本进程后代（绝不误杀自身 PID/PGID）。新增跨平台合成回归 `test/fix65d-proc-spawn-grace.test.ts`（模拟 spawn 阻塞 >3s，先红后绿、连跑 20 次全绿）；正常中止/超时路径行为与响应时延不变。
@@ -23,9 +25,37 @@
 - SDK pin 对齐 0.21.6（paseo-plugin devDependency，运行时零改动；上游 packages/plugin/src 0.21.5→0.21.6 零变更），清单要求保持 `>=0.21.5`。
 - 插件与核心运行时行为零改动；本版本为测试与文档加固。
 
+## v0.13.7（2026-12-17）
+
+- 插件底线升至 `>=0.21.5`：清理过时 capabilities 注释，测试替身与门禁 provenance 保鲜至 0.21.5（`b7ca455`）。
+
+## v0.13.6（2026-12-17）
+
+- Fix-4 深度审计根治（`4b55a76`）：统一凭据脱敏单一权威 `utils/secret-patterns.ts`（覆盖 camelCase/snake/kebab 键复合、`github_pat_`/`glpat-`/`xapp-`/Basic/URL userinfo/PEM）并接入采集脱敏、发布 lint 门、公开回滚（全局+项目）与推送检测展示层；采集器加固（Codex `.jsonl.zst`/`.zstd` 与迁移 staging 跳过、argv 命令解包 bash/sh/pwsh/cmd、OpenCode filePath/patchText 与 DB、agy/DSH 归因、结构化技能可达、严格 `--since`、failedSources 审计、doctor 采集探针、确定性会话引用）；`utils/proc.ts` 与插件 `cli-process.ts` 整棵进程树终止、UTF-8 代码页回退与 GBK 诊断；进化提示词证据数据边界、账号标记非法条目隔离、陈旧 home 活性守卫；发布/同步加固（原子 tag 推送、configured-remote-first、validatePackPaths、剥离不安全 git 环境、符号链接零泄漏扫描、项目卸载归属+journal、前进回滚守卫、copyDirAtomic 崩溃恢复+可选 fsync、围栏感知原则解析）；插件兜底全局互斥队列、外部取消信号、核心写升级门、通知恢复轮询、尾窗运行计数、`theme.fontSize` 缩放（PL-F1~F8）。
+
+## v0.13.5（2026-12-16）
+
+- 插件底线升至 `>=0.21.4`；标注遗留 `pushOnlineHosts`；双包发版新增可审计 `--skip-checks`（红色警告 + 提交/tag 审计标记）与 main 仅快进的原子 ref 事务；同步插件门禁（`ce635fb`）。
+
+## v0.13.4（2026-12-16）
+
+- dsh-cli 执行器跟随 DSH profile 默认配置（AE-1）：核心设置页对 dsh-cli 隐藏模型选择器与自定义模型输入（与 effort 隐藏一致）并提示「模型跟随 DSH profile 默认配置」；`runnerDraft`/`normalizeRunner`/`runnerPatch`（加载/比较/保存）与 CLI `parseRunnerSpec`（`--runner`）、`runnerField`/`applyConfigPatch`（`--patch`，插件 config-save 转发）各入口统一把模型归一为 `default`；runner-invoke 本就以 `dsh headless` 无 `--model` 启动。SDK 注释对齐 0.21.5（AE-3），`@getpaseo/plugin` 升至 0.21.5；新增插件 ui-structure（dsh-cli 隐藏选择器+保存归一）与根 `test/dsh-cli-model-normalize.test.ts` 回归。
+
 ## v0.13.3
 
 - 修复在 Paseo 0.21.2 宿主上打开会话失败的问题：宿主自 0.21.3 起才在会话打开请求中提供 `capabilities`，此前插件直接读取它会抛 `TypeError` 并中断本次会话打开。现在缺失时按完整能力处理（注入工具、追加提示词、无禁用工具），与插件声明的 `>=0.21.2` 底线一致；0.21.3 及更新版本的行为不变。补充了缺少 `capabilities` 的回归测试。
+
+## v0.13.2（2026-12-15）
+
+- 插件 SDK 依赖升级至 `0.21.4`（`2989991`）。
+
+## v0.13.1（2026-12-15）
+
+- 添加项目下拉过滤内部/归档中工作区、按 cwd 去重合并；InputRow 草稿在重挂载后保留（`d96dfb7`）。
+
+## v0.13.0（2026-12-15）
+
+- agy 账号标记解耦为核心 CLI 子命令（`account-marks <list|clear|clear-all> [--email|--account-id] --json`，复用权威锁 `utils/lock` 与提供接口探测，脱敏结构化 JSON、损坏 fail-closed、租约保留，新增 clearMarkByEmail）；插件 `account-marks.ts` 由 427 行精简为薄 `runCliJson` 封装（移除约 400 行 Atomics.wait 文件锁孪生与重复探测，主线程不再阻塞等锁）；添加项目下拉合并 `projects.list` 使已注册空项目可见；报告通知显式处理 suppressed/deduplicated（推进游标+脱敏日志，Paseo 0.21.0+ 契约）；agy 账号分区在未配置 antigravity 且无提供接口/标记时显示克制中性提示；`account-marks.ts` 移除 zod 运行时依赖（type-only 导入+手写 RPC 输出契约结构孪生，根测试无需 `paseo-plugin/node_modules` 即可加载）（`8446846`、`710a169`）。
 
 ## v0.12.2
 
@@ -51,6 +81,14 @@
 - runtime.json 的安装指针改由安装登记决定：从开发或源码副本运行不再覆盖正式安装指针，正式安装与升级迁移始终更新完整记录；冒烟脚本不再写入任何持久状态。
 - 设置页卡片内各行之间的分隔线恢复，保存、刷新等按钮移入卡片内的操作行，脏/忙/禁用语义保持不变；发版门禁新增宿主真实编译与运行时界面结构检查，违规即中止发版。
 - 规则源校验前置：非法规则源在写入恢复快照或发布之前快速失败，不再留下孤儿恢复快照；规则包激活统一为单一入口，拒绝激活指向包外的符号链接；统一 Windows 批处理双层转义并拒绝含 `!` 的参数，修复 systemd ExecStart 的 `$` 转义。
+
+## v0.11.14（2026-12-11）
+
+- 调度器卸载对遗留 Windows 任务严格发现（`inspectLegacyWindowsTasks` strict 标志，默认 false 保持安装/巡检契约）：`/XML` 与普通 `/Query` 均被拒绝、仍 CSV 可见或非 not-found 错误时判为 failed/unconfirmed 而非折叠为「不存在」；明确 not-found 且无 CSV 匹配仍判不存在零额外警告；「无法确认移除」警告与 wrapper 是否存在解耦（直接回退模式有不可确认遗留任务也告警）；补跨平台回归（`cca1803`、`6f5ee97`）。
+
+## v0.11.13（2026-12-11）
+
+- Windows 计划任务经隐藏 JScript wrapper 启动（避免控制台窗口闪现）；wrapper 不可用时保持任务可用（回退）；测试任务名哈希对齐产品 win32 路径归一化；脱敏失败摘要遍历包裹错误（`9c17338`、`6e7702f`、`44a868c`、`a2072d6`）。
 
 ## v0.11.12
 
