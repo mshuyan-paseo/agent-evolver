@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- R26 派单 82-B1（仅 `paseo-plugin/`）：新增 `verify:ui` 真实浏览器 E2E 门禁（`paseo-plugin/tests/ui-browser/`，playwright-core + react-dom 仅 devDependencies，`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`，回退系统 Edge 无头，`CA_BROWSER_CHANNEL` 可覆盖），串入 `npm test`。在忠实 Paseo 0.22.1 `PageLayout` + `Modal.Content` 壳体（desktopCard maxWidth 520 / maxHeight 85% + 宿主滚动容器）中真实渲染设置屏：注入宿主外观字号 18 时 `getComputedStyle` 实测全文 fontSize=18px / lineHeight=28px，旧宿主无注入回退 14px/22px；「查看规则」约 8000 字长全文在模态滚动容器内 scrollHeight>clientHeight 且滚动触底后末尾标记像素可达；4 个顶 Tab 与模态内原则/技能/候选/历史 Tab 真实点击切换无塌陷、无白屏，关闭模态回到设置屏。RPC 夹具用插件真实 zod 输出 schema 构造（与 ui-structure 全量数据同源）。5 用例全绿，未发现产品缺陷。根仓 CLI 代码零改动。
 - 派单 76-C：SDK 对齐 Paseo `0.22.1`（`paseo-plugin` devDependency `@getpaseo/plugin` `0.22.0` → `0.22.1`，lock 同步，未引入 `zod-aot`），运行时零改动；清单要求保持 `>=0.21.5`。真实 `0.22.1` 宿主只读核验：21/21 锚点 PASS；SDK `client/contracts.d.ts` 与 `server/lifecycle.d.ts` 与 `0.22.0` 字节级一致（dist 差异仅 ACP 内部 observer-session-tree 新增）；`paseo.parent-agent-id` 子会话排除标签锚点在位。
 
 ## v0.13.10（2026-12-20）

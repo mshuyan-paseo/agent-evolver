@@ -62,10 +62,18 @@
 - 验收场景与真实宿主契约：
   1. 注入 `theme.fontSize.base=18` 展开全文，`<Text>` fontSize=18 且 lineHeight 按 1.55 比例缩放。
   2. 宿主未注入 fontSize 时回退 14/22。
+  3. 真实浏览器忠实 PageLayout + Modal.Content 壳体内，`getComputedStyle` 断言实际渲染 fontSize=18px / lineHeight=28px（注入）与 14px / 22px（旧宿主回退），而非仅组件 props 数值。
+  4. 「查看规则」长全文在宿主模态滚动容器内可滚动触底（scrollHeight > clientHeight，桌面 desktopCard maxHeight 85% 契约），全文末尾标记滚动后像素可达。
+  5. 设置屏 4 个顶 Tab 与规则模态内 Tab 真实点击切换无塌陷、无白屏，关闭模态回到设置屏。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/ui-structure/fix51d-font-scale.test.ts` :: `fontSize follows theme.fontSize.base`
   - `tests/ui-structure/fix51d-font-scale.test.ts` :: `falls back to 14/22`
+  - `tests/ui-browser/verify-ui.mjs` :: `rule full text scales with injected host font size 18 (computed 18px / 28px)`
+  - `tests/ui-browser/verify-ui.mjs` :: `old host without font injection falls back to computed 14px / 22px`
+  - `tests/ui-browser/verify-ui.mjs` :: `long rule text scrolls to the bottom inside the host modal scroll container`
+  - `tests/ui-browser/verify-ui.mjs` :: `four top tabs switch with real clicks without collapse or blank panels`
+  - `tests/ui-browser/verify-ui.mjs` :: `methodology modal inner tabs switch with real clicks and close returns to the screen`
 
 ### REQ-05：从规则仓库同步方法论并如实报告跳过/冲突
 - 状态：`active`
@@ -160,6 +168,7 @@
 
 ## 需求变更记录
 
+- `2026-12-20`：R26 派单 82-B1 补齐真实浏览器 E2E（REQ-04 新增验收场景 3/4/5 与 5 条 verify:ui 绑定）：忠实 0.22.1 PageLayout + Modal.Content 壳体（desktopCard maxHeight 85% + 宿主滚动容器），getComputedStyle 实测字号 18→18px/28px 与旧宿主回退 14px/22px，长全文滚动触底像素可达，4 顶 Tab 与模态内 Tab 真实点击无塌陷。仅改 paseo-plugin/ 与根 CHANGELOG，未触根仓 CLI。依据 artifacts/goal-zero/r26-test-audit/report.md §二 G3 与 dispatch-82b1-r26-ui-e2e-batch1.md。
 - `2026-12-20`：派单 65-D 根治 r2-audit-G4 两项 —— R2-G4-01（`src/utils/proc.ts` 放弃路径 pid=0 残留孤儿窗口：新增 spawning 标志 state[4]，Worker fork 前置位、pid 握手后清零；abandonRunner 在 pid=0 且 spawning=1 时 grace 等待 Worker 公布 pid 再树杀或等其终态，极端永久阻塞 POSIX 兜底扫本进程后代；新增 `../test/fix65d-proc-spawn-grace.test.ts` 跨平台合成回归，先红后绿、20 次全绿）；R2-G4-02（本文件非目标节 POSIX 验证状态与 REQ-02/变更记录同步）。REQ-02 新增验收场景第 5 条与两条测试绑定。
 - `2026-12-20`：派单 55 根治 `src/utils/proc.ts` 执行器放弃路径竞态（REQ-02）—— Worker 在 `spawn` 前后检查中止标志 `state[3]` 并无条件启用 `abortPoll`（去掉 `hasSignal` 门槛）；主线程心跳超时/硬截止与父进程死亡两条路径收敛为 `abandonRunner()`（先置标志 → 有界等待 Worker 终态 → 未终态再 `killTreeFromMain` 兜底）；修正 `parent death mid-run` 测试桩（无 AbortSignal 亦覆盖 Worker 自杀）并新增 `parent death BEFORE spawn never leaves an orphan runner` 回归用例。
 - `2026-12-20`：派单 51-D 根治 r1-audit-G4 三项发现 —— REQ-02（G4-01 双层 POSIX 树杀：插件 `cli-process.ts`/`core-lifecycle.ts` ps BFS 后代收集+安全过滤+SIGTERM/SIGKILL 升级；CLI `src/utils/proc.ts` execPlanSync ppid 监督 + killTreeFromMain/worker 共享 `posix-tree.ts` ps 树杀；新增 `tests/fix51d-posix-tree.test.ts`、`../test/fix51d-proc-ppid.test.ts`，并为 fix4 树杀测试补 detached 孙进程夹具）；REQ-03（G4-06 `FREE_TEXT_LIMITS` 单源入参上限，RPC 与工具复用，新增 `tests/fix51d-input-limits.test.ts`）；REQ-04（G4-07 全文视图 `theme.fontSize` 缩放，新增 `tests/ui-structure/fix51d-font-scale.test.ts`）。同步建立本需求档案（Dimension 0）。
