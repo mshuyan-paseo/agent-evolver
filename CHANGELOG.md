@@ -1,5 +1,9 @@
 # 更新日志
 
+## Unreleased
+
+- 派单 76-C：SDK 对齐 Paseo `0.22.1`（`paseo-plugin` devDependency `@getpaseo/plugin` `0.22.0` → `0.22.1`，lock 同步，未引入 `zod-aot`），运行时零改动；清单要求保持 `>=0.21.5`。真实 `0.22.1` 宿主只读核验：21/21 锚点 PASS；SDK `client/contracts.d.ts` 与 `server/lifecycle.d.ts` 与 `0.22.0` 字节级一致（dist 差异仅 ACP 内部 observer-session-tree 新增）；`paseo.parent-agent-id` 子会话排除标签锚点在位。
+
 ## v0.13.10（2026-12-20）
 
 - 修复执行器放弃路径的残留孤儿窗口（R2-G4-01，派单 65-D）：主线程因心跳超时/硬截止或父进程死亡放弃执行器时，若 3s 兜底等待超时且 Worker 仍阻塞在 spawn 与 pid 握手之间（pid 尚未公布），旧逻辑读到 pid=0 会跳过树杀并在 finally 直接 terminate Worker，使已 spawn 的 detached 执行器孤儿化继续消耗额度。现新增 spawning 标志（共享内存 slot 4），Worker 在 fork 前置位、pid 握手后清零；abandonRunner 在 pid=0 且 spawning=1 时 grace 等待 Worker 公布 pid 再树杀或等其自杀至终态，确保已 spawn 的子进程一定被树杀后才 terminate；极端永久 spawn 阻塞时 POSIX 兜底扫本进程后代（绝不误杀自身 PID/PGID）。新增跨平台合成回归 `test/fix65d-proc-spawn-grace.test.ts`（模拟 spawn 阻塞 >3s，先红后绿、连跑 20 次全绿）；正常中止/超时路径行为与响应时延不变。
