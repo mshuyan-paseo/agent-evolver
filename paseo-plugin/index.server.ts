@@ -265,7 +265,7 @@ export default function contribute(server: PluginServerContext) {
     // of them gets neither the tool nor a prompt line steering toward it.
     const allowedTools = selectEvolverTools(createEvolverTools({ readSettings: requireCoreWrites }), request.capabilities);
     if (allowedTools.length === 0) return undefined;
-    // The >=0.21.5 floor guarantees request.capabilities (the field arrived in 0.21.3); the
+    // The >=0.22.0 floor guarantees request.capabilities (the field arrived in 0.21.3); the
     // optional chain and `?? true` stay as a zero-cost defense-in-depth guard, not a version shim.
     const hint = (request.capabilities?.appendSystemPrompt ?? true) ? buildEvolverToolsHint(allowedTools.map((tool) => tool.name)) : undefined;
     return {

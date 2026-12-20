@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-20`（派单 100-D：AE-1 长耗时操作后台化/取消 + configGet 预算 + AE-2 + G1-11 + 底线 >=0.22.0）
+- 最后更新：`2026-12-21`（派单 102-B：AE-F1 configGet 工作区分页纳入同一 25s 总 deadline + AE-F2 旧 0.21.5 注释对齐）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -133,10 +133,13 @@
 - 验收场景与真实宿主契约：
   1. 宿主返回重复游标即停止翻页并记录非致命告警。
   2. 空项目按归一化 cwd 去重合并，内部/归档中工作区排除。
+  3. 宿主分页挂起或极慢时，翻页在 configGet 共享总预算（25s）内有界停止：每页翻页前检查剩余时间、单页调用受剩余时间有界等待，超时优雅降级保留已收集条目并记录非致命「列表可能不完整」告警，不拖垮整个 configGet（AE-F1，派单 102-B）。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/workspace-pagination.test.ts` :: `caps the page walk when the host never reports the last page`
   - `tests/workspace-pagination.test.ts` :: `a registered empty project sharing a projectless workspace's directory is not duplicated`
+  - `tests/fix102b-configget-workspace-deadline.test.ts` :: `AE-F1: a hung workspace page cannot drag configGet past the shared 25s budget`
+  - `tests/fix102b-configget-workspace-deadline.test.ts` :: `AE-F1: slow workspace pages stop at the shared budget and keep the collected entries`
 
 ### REQ-10：agy 账号标记薄封装与零三方隔离
 - 状态：`active`
@@ -170,7 +173,7 @@
 - 验收场景与真实宿主契约：
   1. 长耗时操作 background:true 立即返回 pending:true 与 runId；operation:"status" 轮询取到完整结构化结果；省略 background 保持旧同步语义，不破坏旧调用方与旧测试。
   2. 同一操作运行中再次触发被单飞拒绝；外部 lifecycleAbort 信号真正到达运行；dispose() 立即 abort 进行中操作、不触发完成钩子、拒绝后续调用。
-  3. configGet 能力探测 + 配置读取总预算 ≤25s 且严格 <30s；意外收到的裸 Plugin RPC timed out 映射为中文「操作仍在后台进行，请稍后刷新状态确认结果」。
+  3. configGet 能力探测 + 配置读取总预算 ≤25s 且严格 <30s；并行的工作区分页与空项目合并共享同一 25s 绝对总截止时间（`CONFIG_GET_TOTAL_TIMEOUT_MS`），宿主慢/挂起时优雅降级而不拖垮整个 configGet 超过宿主 30s 帽（AE-F1，派单 102-B）；意外收到的裸 Plugin RPC timed out 映射为中文「操作仍在后台进行，请稍后刷新状态确认结果」。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/fix100d-background-operations.test.ts` :: `AE-1 session: background:true returns pending and operation status polls the finished result`
@@ -179,6 +182,9 @@
   - `tests/fix100d-background-operations.test.ts` :: `AE-1 session: dispose aborts the in-flight run, fires no completion hook, and refuses further work`
   - `tests/fix100d-background-operations.test.ts` :: `AE-1 session: a second invoke while active is refused single-flight`
   - `tests/fix100d-background-operations.test.ts` :: `AE-1: configGet worst-case budget stays strictly under the host 30s invoke RPC cap`
+  - `tests/fix102b-configget-workspace-deadline.test.ts` :: `AE-F1: configGet shares one 25s total budget strictly under the host 30s cap`
+  - `tests/fix102b-configget-workspace-deadline.test.ts` :: `AE-F1: a hung workspace page cannot drag configGet past the shared 25s budget`
+  - `tests/fix102b-configget-workspace-deadline.test.ts` :: `AE-F1: slow workspace pages stop at the shared budget and keep the collected entries`
 
 ## 非目标与显式取舍
 
@@ -189,6 +195,7 @@
 
 ## 需求变更记录
 
+- `2026-12-21`（派单 102-B）：AE-F1 根治 configGet 并行工作区分页无时间帽的残留缺口（101-F3 终审立项，非上轮引入）——`getEvolverConfig` 入口建立统一 25s 绝对总截止时间（`CONFIG_GET_TOTAL_TIMEOUT_MS`，与两段 CLI 5s+20s 一致），传入 `listWorkspaces` 与空项目合并：每页翻页前检查剩余时间、单页调用经 `beforeDeadline` 受剩余时间有界等待，超时优雅降级保留已收集/空列表并记录非致命告警，宿主慢/挂起时 configGet 仍严格 <30s。新增 3 项最坏时序对抗回归（挂起页、慢页累计超预算、25s 常量契约；先红后绿：旧代码挂起不返回/36s 超帽红 → 修后 25s 内有界降级绿）。AE-F2 将 3 处旧 `>=0.21.5 / 0.21.5 SDK` 现时态源码注释对齐 `>=0.22.0 / 0.22.1`（index.server.ts / agent-tools.ts / types.ts），横扫另对齐 tests/evolver-bridge.test.ts 1 处现时态旧底线注释；带日期的历史核验记录与母版同步门禁脚本示例原文不动。REQ-09 新增验收 3、REQ-12 验收 3 增补并补绑 3 条新测试。对应提交：dispatch 102-B dev 修复（仅推 dev 不发版）。
 - `2026-12-20`（派单 100-D）：AE-1 将全部长耗时 RPC（手动同步/核心安装升级与重试/规则来源切换/整体恢复）统一推广 evolution-session 的 background:true + operation:"status" 轮询范式（新增通用 server/background-session.ts），绑定 lifecycleAbort.signal 使 dispose 即中止并整树杀子进程；configGet 最坏总预算收紧 ≤25s（能力探测 ≤5s + 配置读取 ≤20s）；common.tsx 裸 Plugin RPC timed out 兜底中文提示；横扫 index.server.ts 全部 server.handle 确认无其他长耗时 CLI 裸 awaited。AE-2 纠偏 control-plane projectless 注释为 0.22.0 opt-in 与插件 SDK 连接上游边界。G1-11 根发版脚本强接 check-host-compile.mjs --managed-install。底线 >=0.21.5→>=0.22.0；同步母版 G1-12。新增 REQ-12 与 REQ-05 验收 3 及 fix100d 最坏时序对抗绑定（先红后绿：红基线 8 项→全绿）。对应提交：dispatch 100-D dev 修复。
 - `2026-12-20`：派单 82-C（R26 共享门禁 U0–U5 升级）：REQ-10 原始需求含「设置页」UI 落点（账号标记分区位于「核心与维护」Tab，client/sections/agy-accounts.tsx 经 plugin-settings.tsx:163 挂载），按 U1 如实补绑既有真实浏览器 E2E `tests/ui-browser/verify-ui.mjs` 四 Tab 真实点击渲染用例（真实渲染含账号标记分区的维护 Tab 并断言像素高度>0）；标记读写/零三方隔离逻辑仍由 evolver-bridge 绑定覆盖。仅补绑既有真实用例，未改生产代码、未新增测试、未弱化规则。依据见 artifacts/goal-zero/r26-fix-82C/report.md。
 - `2026-12-20`：R26 派单 82-B1 补齐真实浏览器 E2E（REQ-04 新增验收场景 3/4/5 与 5 条 verify:ui 绑定）：忠实 0.22.1 PageLayout + Modal.Content 壳体（desktopCard maxHeight 85% + 宿主滚动容器），getComputedStyle 实测字号 18→18px/28px 与旧宿主回退 14px/22px，长全文滚动触底像素可达，4 顶 Tab 与模态内 Tab 真实点击无塌陷。仅改 paseo-plugin/ 与根 CHANGELOG，未触根仓 CLI。依据 artifacts/goal-zero/r26-test-audit/report.md §二 G3 与 dispatch-82b1-r26-ui-e2e-batch1.md。

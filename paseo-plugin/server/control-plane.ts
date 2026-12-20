@@ -70,17 +70,25 @@ const providerDiscoveryTimeoutMs = 2_500;
  * AE-1 (dispatch 100-D): configGet must stay strictly under the host's 30s invoke RPC
  * cap. The capability probe runs BEFORE the config read (sequential), so the read is
  * capped at 20s: 5s + 20s = 25s worst-case total. Provider discovery (2.5s) and the
- * workspace walk run in parallel within the same budget. The host does not cancel an
- * invoke handler on timeout, so a >30s configGet would otherwise lose its result.
+ * workspace walk run in parallel. The host does not cancel an invoke handler on
+ * timeout, so a >30s configGet would otherwise lose its result.
+ *
+ * AE-F1 (dispatch 102-B): the workspace walk previously had only page-count/cursor
+ * bounds, so a hung or pathologically slow host page could still drag configGet past
+ * the cap. It now shares ONE absolute total deadline (`CONFIG_GET_TOTAL_TIMEOUT_MS`,
+ * 25s, matching the two CLI legs): every page checks the remaining time before
+ * dialing and each page call is bounded by it; on exhaustion the walk degrades
+ * gracefully to the entries already collected instead of hanging the whole RPC.
  */
 export const CONFIG_GET_CAPABILITY_TIMEOUT_MS = 5_000;
 export const CONFIG_GET_READ_TIMEOUT_MS = 20_000;
+export const CONFIG_GET_TOTAL_TIMEOUT_MS = 25_000;
 
 const workspacePageLimit = 200;
 /** Bound the walk so a misbehaving host cannot stall config loading forever. */
 const workspacePageCap = 50;
 
-async function listWorkspaces(paseo?: ConfigSdk | null): Promise<ConfigGet["workspaces"]> {
+async function listWorkspaces(paseo?: ConfigSdk | null, deadline?: number): Promise<ConfigGet["workspaces"]> {
   try {
     const workspaces = paseo?.workspaces;
     if (!workspaces) return [];
@@ -95,11 +103,20 @@ async function listWorkspaces(paseo?: ConfigSdk | null): Promise<ConfigGet["work
     const requested = new Set<string>();
     let cursor: string | undefined;
     let ended = false;
+    let budgetStopped = false;
     for (let page = 0; page < workspacePageCap; page += 1) {
-      const response = await workspaces.list({
-        page: { limit: workspacePageLimit, ...(cursor ? { cursor } : {}) },
-      });
-      if (!response) { ended = true; break; }
+      // AE-F1: check the shared total budget before every page, and bound the page
+      // call itself by the remaining time so a hung host cannot stall configGet.
+      if (deadline !== undefined && Date.now() >= deadline) { budgetStopped = true; break; }
+      const pageRequest = { page: { limit: workspacePageLimit, ...(cursor ? { cursor } : {}) } };
+      const response = deadline === undefined
+        ? await workspaces.list(pageRequest)
+        : await beforeDeadline(deadline, () => workspaces.list(pageRequest));
+      if (!response) {
+        if (deadline !== undefined && Date.now() >= deadline) { budgetStopped = true; break; }
+        ended = true;
+        break;
+      }
       for (const item of response.entries) {
         const workspace = record(item);
         if (!workspace) continue;
@@ -128,10 +145,12 @@ async function listWorkspaces(paseo?: ConfigSdk | null): Promise<ConfigGet["work
       requested.add(info.nextCursor);
       cursor = info.nextCursor;
     }
-    if (!ended) {
+    if (budgetStopped) {
+      console.warn(`[agent-evolver] 工作区列表读取超出 configGet 总预算，已停止翻页，列表可能不完整。`);
+    } else if (!ended) {
       console.warn(`[agent-evolver] 工作区列表超过 ${workspacePageCap} 页仍未结束，已停止翻页，列表可能不完整。`);
     }
-    await appendEmptyProjects(paseo, result, seen, activeProjectIds);
+    await appendEmptyProjects(paseo, result, seen, activeProjectIds, deadline);
     return result;
   } catch {
     return [];
@@ -160,12 +179,18 @@ async function appendEmptyProjects(
   result: ConfigGet["workspaces"],
   seen: Set<string>,
   activeProjectIds: Set<string>,
+  deadline?: number,
 ): Promise<void> {
   const projects = paseo?.projects;
   if (!projects?.list) return;
   try {
     const seenCwds = new Set(result.map((entry) => normalizeProjectPath(entry.cwd)));
-    const response = await projects.list();
+    // AE-F1: the empty-project merge shares the same total budget; a slow or hung
+    // projects.list degrades to "no merge" and never discards collected workspaces.
+    const response = deadline === undefined
+      ? await projects.list()
+      : await beforeDeadline(deadline, () => projects.list());
+    if (!response) return;
     for (const item of response?.projects ?? []) {
       const project = record(item);
       if (!project) continue;
@@ -339,10 +364,13 @@ export function parsePluginConfig(value: unknown) {
 export async function getEvolverConfig(
   opts: EvolverBridgeOptions & { providerTimeoutMs?: number } = {}, paseo?: ConfigSdk | null,
 ): Promise<ConfigGet> {
+  // AE-F1: one absolute total deadline shared by the workspace walk (and the
+  // empty-project merge); the CLI legs keep their own 5s + 20s caps inside it.
+  const deadline = Date.now() + CONFIG_GET_TOTAL_TIMEOUT_MS;
   const capabilityCheck = getCoreCapabilities(opts);
   const [config, workspaces, providerCatalog] = await Promise.allSettled([
     capabilityCheck.then(capabilities => runCliJson(["config", ...(capabilities?.syncModel === 1 ? ["--sync-model"] : [])],
-      { ...opts, timeoutMs: Math.min(opts.timeoutMs ?? CONFIG_GET_READ_TIMEOUT_MS, CONFIG_GET_READ_TIMEOUT_MS) })), listWorkspaces(paseo),
+      { ...opts, timeoutMs: Math.min(opts.timeoutMs ?? CONFIG_GET_READ_TIMEOUT_MS, CONFIG_GET_READ_TIMEOUT_MS) })), listWorkspaces(paseo, deadline),
     discoverProviderCatalog(paseo, Math.min(opts.providerTimeoutMs ?? providerDiscoveryTimeoutMs, providerDiscoveryTimeoutMs)),
   ]);
   const extras = {
