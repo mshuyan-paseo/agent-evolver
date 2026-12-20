@@ -11,6 +11,9 @@ type ConfigInput = z.input<typeof evolverConfigSaveRpc.input>;
 type ConfigResult = z.output<typeof evolverConfigSaveRpc.output>;
 type RollbackInput = z.input<typeof evolverRollbackRpc.input>;
 type RollbackResult = z.output<typeof evolverRollbackRpc.output>;
+/** AE-1: the operation:"status" poll variant is intercepted by the RPC handler and never reaches these writers. */
+type ConfigWriteInput = Exclude<ConfigInput, { operation: "status" }>;
+type RollbackWriteInput = Exclude<RollbackInput, { operation: "status" }>;
 type CredentialsInput = z.input<typeof evolverCredentialsRpc.input>;
 type CredentialsResult = z.output<typeof evolverCredentialsRpc.output>;
 type HttpsInput = z.input<typeof evolverHttpsCredentialWriteRpc.input>;
@@ -65,7 +68,7 @@ async function editRuleSource(input: Extract<ConfigInput, { source: unknown }>, 
   return { ok: true, config: null, sourceStatus, recoveryId, error: null };
 }
 
-export async function saveEvolverPluginConfig(input: ConfigInput, opts: EvolverBridgeOptions = {}): Promise<ConfigResult> {
+export async function saveEvolverPluginConfig(input: ConfigWriteInput, opts: EvolverBridgeOptions = {}): Promise<ConfigResult> {
   try {
     const v2 = (await getCoreCapabilities(opts))?.syncModel === 1;
     if ("source" in input) {
@@ -122,7 +125,7 @@ export async function saveEvolverPluginConfig(input: ConfigInput, opts: EvolverB
   }
 }
 
-export async function runEvolverReleaseRollback(input: RollbackInput, opts: EvolverBridgeOptions = {}): Promise<RollbackResult> {
+export async function runEvolverReleaseRollback(input: RollbackWriteInput, opts: EvolverBridgeOptions = {}): Promise<RollbackResult> {
   try {
     if ((await getCoreCapabilities(opts))?.syncModel !== 1) throw new Error(upgrade);
     const args = input.projectId ? ["project", "rollback", cliFlag("--project", input.projectId)] : ["rollback"];

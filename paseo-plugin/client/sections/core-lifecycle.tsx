@@ -3,10 +3,10 @@ import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@get
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import {
-  evolverCoreInstallRpc, evolverCoreUninstallRpc, evolverDoctorRpc, type EvolverStatusResult,
+  evolverCoreInstallRpc, evolverCoreUninstallRpc, evolverDoctorRpc, type EvolverCoreInstallInput, type EvolverStatusResult,
 } from "../../shared/contracts.ts";
 import { compareSemver, isOlderSemver, pluginVersion } from "../../shared/version.ts";
-import { ActionButton, ButtonRow, checkStatusLabels, Confirm, message, queryRoot, Result, useAction, type Theme } from "./common.tsx";
+import { ActionButton, ButtonRow, checkStatusLabels, Confirm, message, queryRoot, Result, runBackgroundToCompletion, useAction, type Theme } from "./common.tsx";
 
 const affectedQueries = ["status", "config", "inspect", "projects", "scheduler", "logs", "reports"];
 const lifecycleKey = (host: string) => [...queryRoot(host), "core-lifecycle"];
@@ -22,6 +22,19 @@ export function useCoreLifecycleMutation<I, O>(host: string, action: (input: I) 
   return useMutation({
     mutationKey: lifecycleKey(host),
     mutationFn: action,
+    onSettled: () => Promise.all(affectedQueries.map((section) =>
+      cache.invalidateQueries({ queryKey: [...queryRoot(host), section] }))),
+  });
+}
+
+/** AE-1: core install/upgrade is a long CLI (git clone + installer + doctor). Trigger
+ *  background:true and poll inside the mutation so busy tracking spans the whole run. */
+export function useCoreInstallMutation(host: string) {
+  const rpc = useRpc(evolverCoreInstallRpc);
+  const cache = useQueryClient();
+  return useMutation({
+    mutationKey: lifecycleKey(host),
+    mutationFn: (input: EvolverCoreInstallInput) => runBackgroundToCompletion(rpc, input),
     onSettled: () => Promise.all(affectedQueries.map((section) =>
       cache.invalidateQueries({ queryKey: [...queryRoot(host), section] }))),
   });
@@ -60,7 +73,7 @@ export function CoreInstallPrompt({ host, status, disabled, theme }: {
   host: string; status?: EvolverStatusResult; disabled?: boolean; theme: Theme;
 }) {
   const [open, setOpen] = useState(false);
-  const install = useCoreLifecycleMutation(host, useRpc(evolverCoreInstallRpc));
+  const install = useCoreInstallMutation(host);
   const busy = useCoreLifecycleBusy(host);
   const mode = installModeFor(status);
   const data = install.data;
@@ -96,7 +109,7 @@ export function CoreSection({ host, status, disabled, theme, saveAction, dataLoc
   const [uninstallOpen, setUninstallOpen] = useState(false);
   const [deleteConfig, setDeleteConfig] = useState(false);
   const [deleteData, setDeleteData] = useState(false);
-  const install = useCoreLifecycleMutation(host, useRpc(evolverCoreInstallRpc));
+  const install = useCoreInstallMutation(host);
   const uninstall = useCoreLifecycleMutation(host, useRpc(evolverCoreUninstallRpc));
   const doctor = useAction(useRpc(evolverDoctorRpc));
   const busy = useCoreLifecycleBusy(host);

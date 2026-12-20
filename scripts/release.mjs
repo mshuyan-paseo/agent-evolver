@@ -242,6 +242,18 @@ function runReleaseChecks(base) {
   if (rootPkg.scripts && rootPkg.scripts.test) runNpmScriptIn(cwd, 'test', 'Root test');
   if (pluginPkg.scripts && pluginPkg.scripts.typecheck) runNpmScriptIn(pluginDir, 'typecheck', 'Plugin typecheck');
   if (pluginPkg.scripts && pluginPkg.scripts['build:check']) runNpmScriptIn(pluginDir, 'build:check', 'Plugin build:check');
+  // G1-11 (dispatch 100-D): the real host-compile gate (--managed-install) is mandatory whenever
+  // synced into paseo-plugin/scripts; a non-zero exit blocks the release. Only --skip-checks bypasses
+  // runReleaseChecks entirely, with the loud [skip-checks] audit marker in the commit AND tag.
+  const hostCompileGate = join(pluginDir, 'scripts', 'check-host-compile.mjs');
+  if (existsSync(hostCompileGate)) {
+    const result = spawnSync(process.execPath, [hostCompileGate, '--managed-install'], { cwd: pluginDir, encoding: 'utf8', windowsHide: true });
+    if (result.error) throw new Error('Plugin check-host-compile.mjs --managed-install could not run: ' + result.error.message);
+    if (result.status !== 0) {
+      throw new Error('Plugin check-host-compile.mjs --managed-install failed (release aborted):\n' +
+        ((result.stderr || result.stdout || '').trim() || 'exit ' + result.status));
+    }
+  }
   if (pluginPkg.scripts && pluginPkg.scripts.test) runNpmScriptIn(pluginDir, 'test', 'Plugin test');
   // Dispatch 53 / R20: the requirements gate synced into paseo-plugin/scripts blocks release when
   // present (non-zero aborts); --skip-checks bypasses runReleaseChecks entirely with the audit marker.

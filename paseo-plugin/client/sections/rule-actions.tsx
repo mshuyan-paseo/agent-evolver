@@ -3,7 +3,7 @@ import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@get
 import { useState } from "react";
 import { evolverConfigSaveRpc, evolverRollbackRpc, evolverSyncRpc, type EvolverConfig, type EvolverStatusResult } from "../../shared/contracts.ts";
 import type { SyncModel } from "../../shared/sync-model.ts";
-import { ActionRow, choice, Confirm, describeCron, InputRow, Result, SaveButton, SelectRow, useAction, type Theme } from "./common.tsx";
+import { ActionRow, choice, Confirm, describeCron, InputRow, Result, SaveButton, SelectRow, useAction, useBackgroundOperation, type Theme } from "./common.tsx";
 import { syncFeedback } from "../sync-navigation.ts";
 
 export function RollbackDialog({ advanced, tags, host, theme, remotePush, projectId, onClose }: {
@@ -16,7 +16,8 @@ export function RollbackDialog({ advanced, tags, host, theme, remotePush, projec
   const [accepted, setAccepted] = useState(false);
   const [settled, setSettled] = useState(false);
   const previewAction = useAction(rpc);
-  const rollback = useAction(rpc, { host, success: (result) => result.summary, after: (result) => { if (result.rolledBackTo) setSettled(true); } });
+  // AE-1: revert/restore are long rebases — background:true + poll; preview stays synchronous.
+  const rollback = useBackgroundOperation(rpc, "rollback", { host, fresh: true, onCompleted: (result) => { if (result.rolledBackTo) setSettled(true); } });
   const preview = previewAction.data?.preview;
   const selected = tag.trim();
   const busy = previewAction.isPending || rollback.isPending;
@@ -55,7 +56,8 @@ export function RollbackDialog({ advanced, tags, host, theme, remotePush, projec
 }
 
 export function useSubscriptionSync(host: string) {
-  return useAction(useRpc(evolverSyncRpc), { host, success: (result) => syncFeedback(result).message });
+  // AE-1: shares the overview's background sync session (same host + operation key).
+  return useBackgroundOperation(useRpc(evolverSyncRpc), "sync", { host });
 }
 
 export function SubscriptionSettings({ config, model, host, disabled, theme, sync }: {
@@ -78,7 +80,7 @@ export function SubscriptionSettings({ config, model, host, disabled, theme, syn
       <ActionRow label="立即同步" actionLabel={sync.isPending ? "同步中…" : "同步"} disabled={busy}
         onPress={() => sync.mutate({})} theme={theme} />
       {save.data?.error && <Result label="订阅设置未保存" error={save.data.error} />}
-      {sync.data?.error && <Result label="同步未完成" error={sync.data.error} />}
+      {sync.data?.runId && sync.data.pending === false && <Result label={sync.data.ok ? "同步完成" : "同步未完成"} hint={syncFeedback(sync.data).message} error={sync.data.error} />}
       {sync.data?.warnings.map((warning, i) => <SettingsRow key={i} label="提示" hint={warning} />)}
       <SaveButton dirty={Boolean(schedule || startup)} disabled={busy || !cron.trim()} busy={save.isPending} theme={theme}
         onSave={() => save.mutate({ patch: { ...(schedule && { schedule }), ...(startup && { syncModel: startup }) } })} />

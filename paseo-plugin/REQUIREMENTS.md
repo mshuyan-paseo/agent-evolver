@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-20`
+- 最后更新：`2026-12-20`（派单 100-D：AE-1 长耗时操作后台化/取消 + configGet 预算 + AE-2 + G1-11 + 底线 >=0.22.0）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -82,10 +82,13 @@
 - 验收场景与真实宿主契约：
   1. `sync` 返回 skipped/reason/publication 真实语义；warnings 经脱敏。
   2. 启动检查尊重 syncModel pull.enabled/checkOnOpen 与 TTL，dispose 可取消。
+  3. 手动同步 background:true 立即返回 pending 并轮询至完整结构化结果；运行中再次触发被单飞拒绝；卸载/重载即中止进行中的同步（AE-1，派单 100-D）。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/evolver-bridge.test.ts` :: `syncMethodology runs local sync and reports skipped/force semantics`
   - `tests/evolver-bridge.test.ts` :: `startup update check runs once with the TTL throttle`
+  - `tests/fix100d-background-operations.test.ts` :: `AE-1: manual sync background:true returns pending immediately and polling reaches the structured result`
+  - `tests/fix100d-background-operations.test.ts` :: `AE-1: a second manual sync while one is running is refused single-flight (not a second CLI)`
 
 ### REQ-06：进化报告通知退避恢复且游标不回退
 - 状态：`active`
@@ -160,6 +163,23 @@
   - `tests/evolver-bridge.test.ts` :: `install redacts source variants, arbitrary SCP remotes, credentials and raw commands`
   - `tests/fix4-plugin-cli-tree-kill.test.ts` :: `sensitiveStdin failures still hide stderr and raw details`
 
+### REQ-12：长耗时操作后台化、状态轮询与卸载即取消
+- 状态：`active`
+- 来源：用户原始指令（2026-12-20 派单 100-D AE-1，依据 `artifacts/optimize-check-97/audit-98-g3.md` §6.3）。
+- 原始需求：手动同步、核心安装/升级与重试升级、规则来源切换、整体恢复等长耗时操作，触发后应立即返回进行中状态并可轮询到完整结构化结果，不被宿主 30 秒 RPC 超时误报为失败；卸载/重载插件立即中止这些操作并终止其子进程树，不留孤儿继续消耗额度或写文件；配置读取总预算严格低于宿主 30 秒帽。
+- 验收场景与真实宿主契约：
+  1. 长耗时操作 background:true 立即返回 pending:true 与 runId；operation:"status" 轮询取到完整结构化结果；省略 background 保持旧同步语义，不破坏旧调用方与旧测试。
+  2. 同一操作运行中再次触发被单飞拒绝；外部 lifecycleAbort 信号真正到达运行；dispose() 立即 abort 进行中操作、不触发完成钩子、拒绝后续调用。
+  3. configGet 能力探测 + 配置读取总预算 ≤25s 且严格 <30s；意外收到的裸 Plugin RPC timed out 映射为中文「操作仍在后台进行，请稍后刷新状态确认结果」。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/fix100d-background-operations.test.ts` :: `AE-1 session: background:true returns pending and operation status polls the finished result`
+  - `tests/fix100d-background-operations.test.ts` :: `AE-1 session: omitting background keeps the legacy await-the-result semantics`
+  - `tests/fix100d-background-operations.test.ts` :: `AE-1 session: an external (lifecycleAbort) abort reaches the run and frees the session`
+  - `tests/fix100d-background-operations.test.ts` :: `AE-1 session: dispose aborts the in-flight run, fires no completion hook, and refuses further work`
+  - `tests/fix100d-background-operations.test.ts` :: `AE-1 session: a second invoke while active is refused single-flight`
+  - `tests/fix100d-background-operations.test.ts` :: `AE-1: configGet worst-case budget stays strictly under the host 30s invoke RPC cap`
+
 ## 非目标与显式取舍
 
 - 本插件只操作本机守护进程；其他设备通过规则仓库获取更新，不向其他主机派发同步（OVERVIEW 明示）。
@@ -169,6 +189,7 @@
 
 ## 需求变更记录
 
+- `2026-12-20`（派单 100-D）：AE-1 将全部长耗时 RPC（手动同步/核心安装升级与重试/规则来源切换/整体恢复）统一推广 evolution-session 的 background:true + operation:"status" 轮询范式（新增通用 server/background-session.ts），绑定 lifecycleAbort.signal 使 dispose 即中止并整树杀子进程；configGet 最坏总预算收紧 ≤25s（能力探测 ≤5s + 配置读取 ≤20s）；common.tsx 裸 Plugin RPC timed out 兜底中文提示；横扫 index.server.ts 全部 server.handle 确认无其他长耗时 CLI 裸 awaited。AE-2 纠偏 control-plane projectless 注释为 0.22.0 opt-in 与插件 SDK 连接上游边界。G1-11 根发版脚本强接 check-host-compile.mjs --managed-install。底线 >=0.21.5→>=0.22.0；同步母版 G1-12。新增 REQ-12 与 REQ-05 验收 3 及 fix100d 最坏时序对抗绑定（先红后绿：红基线 8 项→全绿）。对应提交：dispatch 100-D dev 修复。
 - `2026-12-20`：派单 82-C（R26 共享门禁 U0–U5 升级）：REQ-10 原始需求含「设置页」UI 落点（账号标记分区位于「核心与维护」Tab，client/sections/agy-accounts.tsx 经 plugin-settings.tsx:163 挂载），按 U1 如实补绑既有真实浏览器 E2E `tests/ui-browser/verify-ui.mjs` 四 Tab 真实点击渲染用例（真实渲染含账号标记分区的维护 Tab 并断言像素高度>0）；标记读写/零三方隔离逻辑仍由 evolver-bridge 绑定覆盖。仅补绑既有真实用例，未改生产代码、未新增测试、未弱化规则。依据见 artifacts/goal-zero/r26-fix-82C/report.md。
 - `2026-12-20`：R26 派单 82-B1 补齐真实浏览器 E2E（REQ-04 新增验收场景 3/4/5 与 5 条 verify:ui 绑定）：忠实 0.22.1 PageLayout + Modal.Content 壳体（desktopCard maxHeight 85% + 宿主滚动容器），getComputedStyle 实测字号 18→18px/28px 与旧宿主回退 14px/22px，长全文滚动触底像素可达，4 顶 Tab 与模态内 Tab 真实点击无塌陷。仅改 paseo-plugin/ 与根 CHANGELOG，未触根仓 CLI。依据 artifacts/goal-zero/r26-test-audit/report.md §二 G3 与 dispatch-82b1-r26-ui-e2e-batch1.md。
 - `2026-12-20`：派单 65-D 根治 r2-audit-G4 两项 —— R2-G4-01（`src/utils/proc.ts` 放弃路径 pid=0 残留孤儿窗口：新增 spawning 标志 state[4]，Worker fork 前置位、pid 握手后清零；abandonRunner 在 pid=0 且 spawning=1 时 grace 等待 Worker 公布 pid 再树杀或等其终态，极端永久阻塞 POSIX 兜底扫本进程后代；新增 `../test/fix65d-proc-spawn-grace.test.ts` 跨平台合成回归，先红后绿、20 次全绿）；R2-G4-02（本文件非目标节 POSIX 验证状态与 REQ-02/变更记录同步）。REQ-02 新增验收场景第 5 条与两条测试绑定。

@@ -3,7 +3,7 @@ import { SettingsCard, SettingsRow, SettingsSection } from "@getpaseo/plugin/cli
 import { useState } from "react";
 import { evolverConfigSaveRpc, type EvolverConfig } from "../../shared/contracts.ts";
 import { privateRuleUrl } from "../../shared/sync-model.ts";
-import { Confirm, InputRow, Result, SaveButton, useAction, type Theme } from "./common.tsx";
+import { Confirm, InputRow, Result, SaveButton, useBackgroundOperation, type Theme } from "./common.tsx";
 import { RepositoryCredentials } from "./rule-credentials.tsx";
 
 const shortHead = (head: string | null) => head?.slice(0, 12);
@@ -14,7 +14,8 @@ function RuleRepositoryForm({ config, host, disabled, theme }: RepositoryProps) 
   const current = config.pack.remoteUrl ?? "";
   const [remoteUrl, setRemoteUrl] = useState(current);
   const [branch, setBranch] = useState(config.pack.branch);
-  const save = useAction(useRpc(evolverConfigSaveRpc), { host });
+  // AE-1: switching the rule source is a long rebase — background:true + poll to completion.
+  const save = useBackgroundOperation(useRpc(evolverConfigSaveRpc), "config-save-source", { host, fresh: true });
   const source = { remoteUrl: remoteUrl.trim() || null, branch: branch.trim() };
   const busy = disabled || save.isPending;
   const preview = save.data?.preview?.status === "preview" ? save.data.preview : null;

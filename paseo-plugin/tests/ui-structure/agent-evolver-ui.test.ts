@@ -22,7 +22,8 @@ import { SettingsCard, SettingsRow } from "@getpaseo/plugin/client/ui";
 import {
   evolverStatusRpc, evolverConfigGetRpc, evolverConfigSchema, evolverInspectRpc,
   evolverLogsRpc, evolverProjectRpc, evolverSchedulerRpc, evolverEvolveRpc, evolverCredentialsRpc, evolverDoctorRpc,
-  evolverAccountMarksRpc, projectListEntrySchema, runLogEntrySchema,
+  evolverAccountMarksRpc, evolverSyncRpc, evolverCoreInstallRpc, evolverConfigSaveRpc, evolverRollbackRpc,
+  projectListEntrySchema, runLogEntrySchema,
 } from "../../shared/contracts.ts";
 import { evolverReportsRpc, reportMetadataSchema } from "../../shared/reports.ts";
 
@@ -120,6 +121,13 @@ function setup(opts: { status?: any; config?: any; inspect?: any; statusThrows?:
   harness.rpcImpls["evolver.doctor"] = async () => evolverDoctorRpc.output.parse({ ok: true, reportOk: true, checks: [], error: null });
   harness.rpcImpls["evolver.reports"] = async () => evolverReportsRpc.output.parse({ ok: true, action: "list", reports: [], lastSeenReportId: null });
   harness.rpcImpls["evolver.account-marks"] = async () => marksEmpty;
+  // AE-1 (dispatch 100-D): background operations poll operation:"status" on mount; valid
+  // idle results so the overview/subscription sync and lifecycle sections render their idle
+  // branches instead of crashing on {} (same pattern as the read-path RPCs above).
+  harness.rpcImpls["evolver.sync"] = async () => evolverSyncRpc.output.parse({ ok: true, skipped: false, reason: null, version: null, syncedTargets: [], warnings: [], error: null });
+  harness.rpcImpls["evolver.core-install"] = async () => evolverCoreInstallRpc.output.parse({ ok: true, installedVersion: null, cliPath: null, evolverHome: "", coreDir: null, shimPath: null, packVersion: null, syncedTargets: [], scheduler: null, doctor: null, warnings: [], error: null });
+  harness.rpcImpls["evolver.config-save"] = async () => evolverConfigSaveRpc.output.parse({ ok: true, config: null, error: null });
+  harness.rpcImpls["evolver.rollback"] = async () => evolverRollbackRpc.output.parse({ ok: true, summary: "", error: null });
 }
 
 function withQuery(element: ReactElement): ReactElement {

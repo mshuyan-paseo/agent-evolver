@@ -209,10 +209,15 @@ export const configPatchInputSchema = z.strictObject({ patch: record, reloadSche
   rolePreview: z.literal(true).optional(), roleChoice: z.enum(["keep", "overwrite"]).optional(), confirmation: confirmationSchema.optional() });
 export const evolverConfigSaveRpc = defineRpc({
   name: "evolver.config-save",
-  input: z.union([configPatchInputSchema, z.strictObject({ source: z.strictObject({ remoteUrl: text.max(2048).nullable(), branch: text.max(255) }),
-    confirmation: confirmationSchema.optional() })]),
+  input: z.union([
+    configPatchInputSchema.extend({ background: z.boolean().optional() }),
+    z.strictObject({ source: z.strictObject({ remoteUrl: text.max(2048).nullable(), branch: text.max(255) }),
+      confirmation: confirmationSchema.optional(), background: z.boolean().optional() }),
+    z.strictObject({ operation: z.literal("status") }),
+  ]),
   output: z.object({ ok: z.boolean(), config: evolverConfigSchema.nullable(), preview: configPreviewSchema.optional(),
-    sourceStatus: z.enum(["connected", "waiting-for-initialization", "pending-conflict"]).optional(), recoveryId: text.optional(), error }),
+    sourceStatus: z.enum(["connected", "waiting-for-initialization", "pending-conflict"]).optional(), recoveryId: text.optional(), error,
+    pending: z.boolean().optional(), runId: z.string().optional() }),
 });
 export const pushCheckSchema = z.object({
   ok: z.boolean(),
@@ -314,13 +319,14 @@ export const evolverEvolveRpc = defineRpc({
 });
 export const evolverRollbackRpc = defineRpc({
   name: "evolver.rollback", input: z.union([
-    z.strictObject({ operation: z.literal("revert"), revertTag: text.max(FREE_TEXT_LIMITS.identifier), reason: text.max(FREE_TEXT_LIMITS.reason), projectId: text.max(FREE_TEXT_LIMITS.identifier).optional() }),
+    z.strictObject({ operation: z.literal("revert"), revertTag: text.max(FREE_TEXT_LIMITS.identifier), reason: text.max(FREE_TEXT_LIMITS.reason), projectId: text.max(FREE_TEXT_LIMITS.identifier).optional(), background: z.boolean().optional() }),
     z.strictObject({ operation: z.literal("preview"), toTag: text.max(FREE_TEXT_LIMITS.identifier), projectId: text.max(FREE_TEXT_LIMITS.identifier).optional() }),
     z.strictObject({ operation: z.literal("restore"), toTag: text.max(FREE_TEXT_LIMITS.identifier), reason: text.max(FREE_TEXT_LIMITS.reason),
-      expectedHead: text.max(FREE_TEXT_LIMITS.identifier).optional(), projectId: text.max(FREE_TEXT_LIMITS.identifier).optional(), confirmation: confirmationSchema }),
+      expectedHead: text.max(FREE_TEXT_LIMITS.identifier).optional(), projectId: text.max(FREE_TEXT_LIMITS.identifier).optional(), confirmation: confirmationSchema, background: z.boolean().optional() }),
+    z.strictObject({ operation: z.literal("status") }),
   ]),
   output: z.object({ ok: z.boolean(), rolledBackTo: z.string().optional(), summary: z.string(), warnings: z.array(z.string()).optional(),
-    preview: rollbackPreviewSchema.optional(), error }),
+    preview: rollbackPreviewSchema.optional(), error, pending: z.boolean().optional(), runId: z.string().optional() }),
 });
 const fingerprint = z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/);
 const credentialStatus = z.object({ configured: z.boolean(), username: z.string().optional(), publicKey: z.string().optional(),
@@ -349,12 +355,15 @@ export const evolverCoreInstallRpc = defineRpc({
     installScheduler: z.boolean().optional(), force: z.boolean().optional(),
     allowDowngrade: z.boolean().optional(),
     retryAutoUpgrade: z.boolean().optional(),
+    background: z.boolean().optional(),
+    operation: z.literal("status").optional(),
   }),
   output: z.object({
     ok: z.boolean(), installedVersion: error, cliPath: error, evolverHome: z.string(),
     coreDir: error, shimPath: error, packVersion: error, syncedTargets: z.array(z.string()),
     scheduler: error, doctor: z.object({ ok: z.boolean(), checks: z.array(doctorCheckSchema) }).nullable(),
     warnings: z.array(z.string()), error,
+    pending: z.boolean().optional(), runId: z.string().optional(),
   }),
 });
 export const evolverCoreUninstallRpc = defineRpc({
@@ -492,6 +501,8 @@ export const evolverSyncRpc = defineRpc({
   input: z
     .object({
       force: z.boolean().optional(),
+      background: z.boolean().optional(),
+      operation: z.literal("status").optional(),
     })
     .default({}),
   output: z.object({
@@ -504,6 +515,8 @@ export const evolverSyncRpc = defineRpc({
     error: z.string().nullable(),
     pulled: z.boolean().optional(),
     publication: z.enum(["published", "pending", "tag-pending"]).optional(),
+    pending: z.boolean().optional(),
+    runId: z.string().optional(),
   }),
 });
 

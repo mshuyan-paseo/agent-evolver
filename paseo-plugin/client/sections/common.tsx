@@ -1,7 +1,7 @@
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, SettingsCard, SettingsRow, SettingsSection, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Children, Fragment, isValidElement, useState, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Children, Fragment, isValidElement, useEffect, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 
 export type Theme = PluginSurfaceProps["theme"];
@@ -17,7 +17,64 @@ export function formatTime(date?: string | null) {
 }
 
 export function message(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
+  const text = error instanceof Error ? error.message : String(error);
+  // AE-1 (dispatch 100-D): the host's 30s invoke cap can reject a long RPC with a bare
+  // "Plugin RPC timed out" while the operation keeps running in the background. Surface
+  // the calm refresh-and-verify guidance instead of the raw English timeout.
+  if (/plugin\s+rpc\s+timed\s+out/i.test(text)) return "操作仍在后台进行，请稍后刷新状态确认结果。";
+  return text;
+}
+
+/**
+ * AE-1 (dispatch 100-D): trigger a long CLI RPC with background:true (returns
+ * { pending, runId } immediately) and poll operation:"status" every 2s until the full
+ * structured result lands — the same paradigm as evolve. On completion the host's
+ * queries are invalidated so status/config/inspect refresh. Omitting nothing here:
+ * callers always go background; the server keeps the legacy await path for old callers.
+ */
+export function useBackgroundOperation<Input, Output extends { ok: boolean; error: string | null; pending?: boolean; runId?: string }>(
+  rpc: (input: never) => Promise<Output>,
+  keySuffix: string,
+  opts: { host: string; enabled?: boolean; fresh?: boolean; mutationKey?: readonly unknown[]; onCompleted?: (result: Output) => void },
+) {
+  const invoke = rpc as unknown as (input: Record<string, unknown>) => Promise<Output>;
+  const cache = useQueryClient();
+  const key = [...queryRoot(opts.host), "background", keySuffix];
+  // `fresh` (dialogs): only surface a result this instance triggered, never the server's
+  // retained previous run on mount. Shared operations (sync) keep the latest across views.
+  const [started, setStarted] = useState(false);
+  const status = useQuery({
+    queryKey: key,
+    queryFn: () => invoke({ operation: "status" }),
+    enabled: opts.enabled !== false,
+    refetchInterval: (query) => (query.state.data as Output | undefined)?.pending ? 2_000 : false,
+  });
+  const trigger = useMutation({
+    ...(opts.mutationKey ? { mutationKey: opts.mutationKey } : {}),
+    mutationFn: (input: Input) => invoke({ ...(input as Record<string, unknown>), background: true }),
+    onSuccess: (data) => {
+      setStarted(true);
+      if (data.runId) cache.setQueryData(key, data);
+      void status.refetch();
+    },
+  });
+  const rawData = (status.data ?? trigger.data) as Output | undefined;
+  const data = opts.fresh && !started ? undefined : rawData;
+  const isPending = trigger.isPending || data?.pending === true;
+  const completedRunId = data?.pending === false ? data.runId : undefined;
+  useEffect(() => {
+    if (!completedRunId) return;
+    void cache.invalidateQueries({ queryKey: queryRoot(opts.host) });
+    opts.onCompleted?.(data as Output);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [completedRunId]);
+  return {
+    mutate: trigger.mutate,
+    isPending,
+    data,
+    error: trigger.error,
+    reset: () => { trigger.reset(); if (opts.fresh) setStarted(false); },
+  };
 }
 
 const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六", "周日"];
@@ -59,6 +116,25 @@ export function useAction<Input, Output extends Outcome>(
     },
     onError: (error) => toast.error(message(error)),
   });
+}
+
+/**
+ * AE-1: trigger a long RPC with background:true, then poll operation:"status" inside the
+ * mutation until the structured result lands. Keeping the mutation pending for the whole
+ * operation preserves useIsMutating-based busy tracking (core install/upgrade).
+ */
+export async function runBackgroundToCompletion<Input, Output extends { pending?: boolean }>(
+  rpc: (input: never) => Promise<Output>,
+  input: Input,
+  intervalMs = 2_000,
+): Promise<Output> {
+  const invoke = rpc as unknown as (input: Record<string, unknown>) => Promise<Output>;
+  let result = await invoke({ ...(input as Record<string, unknown>), background: true });
+  while (result.pending) {
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    result = await invoke({ operation: "status" });
+  }
+  return result;
 }
 
 /** Pill button matching Paseo's native page actions. */

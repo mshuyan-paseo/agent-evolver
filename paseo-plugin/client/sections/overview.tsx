@@ -6,10 +6,10 @@ import {
   evolverCoreInstallRpc, evolverEvolveRpc, evolverInspectRpc, evolverReviewApplyRpc, evolverSyncRpc,
   type EvolverStatusResult, type PendingGlobalReview,
 } from "../../shared/contracts.ts";
-import { CoreInstallPrompt, useCoreLifecycleBusy, useCoreLifecycleMutation } from "./core-lifecycle.tsx";
+import { CoreInstallPrompt, useCoreInstallMutation, useCoreLifecycleBusy } from "./core-lifecycle.tsx";
 import {
   ActionRow, SelectRow, ActionButton, ButtonRow, Confirm, formatTime, JsonText, message, queryRoot, Result, useAction,
-  type Theme, type TopTab,
+  useBackgroundOperation, type Theme, type TopTab,
 } from "./common.tsx";
 import { toolLabels } from "./core-settings.tsx";
 import { MethodologyModal } from "./methodology-modal.tsx";
@@ -45,15 +45,13 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
   const [showMethodology, setShowMethodology] = useState(false);
   const [selectedReview, selectReview] = useState<PendingGlobalReview | null>(null);
 
-  const sync = useAction(useRpc(evolverSyncRpc), {
-    host,
-    success: (data) => syncFeedback(data).message,
-  });
+  // AE-1: manual sync is a long CLI — trigger background:true and poll to completion.
+  const sync = useBackgroundOperation(useRpc(evolverSyncRpc), "sync", { host, enabled: Boolean(status?.cliPath) });
   const evolveRpc = useRpc(evolverEvolveRpc);
   const cache = useQueryClient();
   const cliReady = Boolean(status?.cliPath);
   const lifecycleBusy = useCoreLifecycleBusy(host);
-  const retryUpgrade = useCoreLifecycleMutation(host, useRpc(evolverCoreInstallRpc));
+  const retryUpgrade = useCoreInstallMutation(host);
   const upgrade = status?.coreAutoUpgrade;
   const inspectRpc = useRpc(evolverInspectRpc);
   const inspect = useQuery({
@@ -176,7 +174,7 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
         {run?.runId && <Result label={run.pending ? "正在进化…" : run.ok ? "进化完成" : "进化未全部完成"} hint={run.summary} error={run.error} />}
         {run?.raw && !run.pending && <ActionRow label="进化详情" actionLabel="查看" onPress={() => setShowRaw(true)} theme={theme} />}
         {evolution.error && <Result label="无法读取进化状态" error={message(evolution.error)} />}
-        {sync.data?.error && <Result label="同步失败" error={sync.data.error} />}
+        {sync.data?.runId && sync.data.pending === false && <Result label={sync.data.ok ? "同步完成" : "同步未完成"} hint={syncFeedback(sync.data).message} error={sync.data.error} />}
         {sync.data?.warnings.map((warning, i) => <SettingsRow key={i} label="提示" hint={warning} />)}
       </SettingsCard>
     </SettingsSection>

@@ -47,7 +47,9 @@ import {
   evolverCoreUninstallRpc,
   evolverAccountMarksRpc,
   type CoreAutoUpgrade,
+  type EvolverCoreInstallInput,
 } from "./shared/contracts.ts";
+import { createBackgroundSession } from "./server/background-session.ts";
 import { manageAccountMarks } from "./server/account-marks.ts";
 import { manageEvolverCredentials, runEvolverReleaseRollback, saveEvolverPluginConfig, writeEvolverHttpsCredential } from "./server/rule-settings.ts";
 import { createCoreWriteGate, requireCompatibleCore } from "./server/control-plane.ts";
@@ -125,6 +127,31 @@ export default function contribute(server: PluginServerContext) {
     };
   }) : undefined;
   const evolution = createEvolutionSession(undefined, () => reports?.check());
+  // AE-1 (dispatch 100-D): the same background + poll + cancel paradigm as evolve,
+  // generalized to every long CLI RPC. Each session merges lifecycleAbort.signal so
+  // dispose() aborts the in-flight CLI tree (no orphans); background:true returns
+  // { pending, runId } immediately and operation:"status" polls the structured result.
+  const syncSession = createBackgroundSession(
+    (input: { force?: boolean }, opts) => syncMethodology({ force: input.force, cliPath: opts.cliPath, evolverHome: opts.evolverHome, signal: opts.signal }),
+    { ok: true, skipped: false, reason: null, version: null, syncedTargets: [], warnings: [], error: null },
+  );
+  const coreInstallSession = createBackgroundSession(
+    (input: EvolverCoreInstallInput, opts) => input.retryAutoUpgrade
+      ? runUpgrade({ cliPath: opts.cliPath, evolverHome: opts.evolverHome })
+      : installOrUpdateCore(input, { cliPath: opts.cliPath, evolverHome: opts.evolverHome, signal: opts.signal }),
+    { ok: true, installedVersion: null, cliPath: null, evolverHome: "", coreDir: null, shimPath: null, packVersion: null,
+      syncedTargets: [], scheduler: null, doctor: null, warnings: [], error: null },
+  );
+  const configSaveSession = createBackgroundSession(
+    (input: Parameters<typeof saveEvolverPluginConfig>[0], opts) =>
+      saveEvolverPluginConfig(input, { cliPath: opts.cliPath, evolverHome: opts.evolverHome, signal: opts.signal }),
+    { ok: true, config: null, error: null },
+  );
+  const rollbackSession = createBackgroundSession(
+    (input: Parameters<typeof runEvolverReleaseRollback>[0], opts) =>
+      runEvolverReleaseRollback(input, { cliPath: opts.cliPath, evolverHome: opts.evolverHome, signal: opts.signal }),
+    { ok: true, summary: "", error: null },
+  );
   let watchedConfig: { home: string; watch: fs.FSWatcher } | undefined;
   function watchSchedule(home?: string) {
     if (watchedConfig?.home === home) return;
@@ -204,7 +231,7 @@ export default function contribute(server: PluginServerContext) {
     if (state.state === "failed") console.error(title + "：" + state.error);
     else console.info(title + (state.reason ? "：" + state.reason : "：" + state.from + " → " + state.to));
   }
-  function runUpgrade({ cliPath, evolverHome }: EvolverSettingsValues) {
+  function runUpgrade({ cliPath, evolverHome }: { cliPath?: string; evolverHome?: string }) {
     const home = resolveDataHome(evolverHome);
     return autoUpgradeManagedCore({ cliPath, evolverHome, signal: lifecycleAbort.signal }, (state) => {
       autoHome = home;
@@ -256,8 +283,9 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(evolverSyncRpc, async (input) => {
+    if (input.operation === "status") return syncSession.status();
     const values = await requireValues();
-    return syncMethodology({ force: input.force, cliPath: values.cliPath, evolverHome: values.evolverHome });
+    return syncSession.invoke(input, { cliPath: values.cliPath, evolverHome: values.evolverHome, signal: lifecycleAbort.signal }, input.background);
   });
 
   server.handle(evolverRecordMistakeRpc, async (input) => {
@@ -272,8 +300,13 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(evolverConfigGetRpc, async (_input, { paseo }) => getEvolverConfig(await readValues(), paseo));
   server.handle(evolverConfigSaveRpc, async (input) => {
+    if ("operation" in input) return configSaveSession.status();
     const values = await requireValues();
-    const result = await saveEvolverPluginConfig(input, values);
+    // Rule-source switch can be a long rebase: background-capable. Patch saves stay
+    // synchronous (fast config writes / previews) so existing callers are unchanged.
+    const result = "source" in input
+      ? await configSaveSession.invoke(input, { ...values, signal: lifecycleAbort.signal }, input.background)
+      : await saveEvolverPluginConfig(input, values);
     if (result.ok && !result.preview && values.fallbackScheduler) await fallback.refresh();
     return result;
   });
@@ -285,8 +318,13 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(evolverEvolveRpc, async (input) => evolution.invoke(input,
     await ("operation" in input ? requireValues() : requireCoreWrites())));
-  server.handle(evolverRollbackRpc, async (input) => runEvolverReleaseRollback(input,
-    await (input.operation === "preview" ? readValues() : requireValues())));
+  server.handle(evolverRollbackRpc, async (input) => {
+    if (input.operation === "status") return rollbackSession.status();
+    // Preview is a fast read; revert/restore are long rebases and background-capable.
+    if (input.operation === "preview") return runEvolverReleaseRollback(input, await readValues());
+    const values = await requireValues();
+    return rollbackSession.invoke(input, { ...values, signal: lifecycleAbort.signal }, input.background);
+  });
   server.handle(evolverDoctorRpc, async () => runEvolverDoctor(await readValues()));
   server.handle(evolverPushCheckRpc, async () => checkEvolverPush(await readValues()));
   server.handle(evolverSchedulerRpc, async (input) => {
@@ -317,10 +355,9 @@ export default function contribute(server: PluginServerContext) {
   server.handle(evolverReviewApplyRpc, async (input) => applyEvolverGlobalReview(input, await requireCoreWrites()));
 
   server.handle(evolverCoreInstallRpc, async (input) => {
+    if (input.operation === "status") return coreInstallSession.status();
     const values = await requireValues();
-    if (input.retryAutoUpgrade) return runUpgrade(values);
-    const { cliPath, evolverHome } = values;
-    return installOrUpdateCore(input, { cliPath, evolverHome, signal: lifecycleAbort.signal });
+    return coreInstallSession.invoke(input, { ...values, signal: lifecycleAbort.signal }, input.background);
   });
   server.handle(evolverCoreUninstallRpc, async (input) => {
     const { cliPath, evolverHome } = await requireValues();
@@ -338,6 +375,10 @@ export default function contribute(server: PluginServerContext) {
     reports?.dispose();
     lifecycleAbort.abort();
     evolution.dispose();
+    syncSession.dispose();
+    coreInstallSession.dispose();
+    configSaveSession.dispose();
+    rollbackSession.dispose();
     writeGate.dispose();
     unhook();
   };

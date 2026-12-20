@@ -66,6 +66,15 @@ const providersByAdapter: Partial<Record<RunnerAdapter, readonly string[]>> = {
 };
 const mappedProviders = new Set(Object.values(providersByAdapter).flat());
 const providerDiscoveryTimeoutMs = 2_500;
+/**
+ * AE-1 (dispatch 100-D): configGet must stay strictly under the host's 30s invoke RPC
+ * cap. The capability probe runs BEFORE the config read (sequential), so the read is
+ * capped at 20s: 5s + 20s = 25s worst-case total. Provider discovery (2.5s) and the
+ * workspace walk run in parallel within the same budget. The host does not cancel an
+ * invoke handler on timeout, so a >30s configGet would otherwise lose its result.
+ */
+export const CONFIG_GET_CAPABILITY_TIMEOUT_MS = 5_000;
+export const CONFIG_GET_READ_TIMEOUT_MS = 20_000;
 
 const workspacePageLimit = 200;
 /** Bound the walk so a misbehaving host cannot stall config loading forever. */
@@ -138,10 +147,13 @@ async function listWorkspaces(paseo?: ConfigSdk | null): Promise<ConfigGet["work
  * only reads cwd to enable the project, so no real workspace is required.
  *
  * v0.13.1: dedupe by normalized cwd as well. A projectless active workspace
- * (projectId: null — a capability-gated feature of versions after Paseo 0.21.6,
- * not included as of 0.21.6) does not mark its project as active, so the same
- * directory could otherwise appear twice — once via the workspace, once via the
- * registered empty project.
+ * (projectId: null) does not mark its project as active, so the same directory could
+ * otherwise appear twice — once via the workspace, once via the registered empty
+ * project. AE-2 (dispatch 100-D): projectless workspaces landed in Paseo 0.22.0 as a
+ * client-capability opt-in (protocol client-capabilities); the plugin SDK connection
+ * does not declare that capability, so paseo.workspaces.list() here does not currently
+ * receive them. The dedupe is retained defensively for when the host opens
+ * plugin-connection opt-in (upstream boundary, fleet L-6).
  */
 async function appendEmptyProjects(
   paseo: ConfigSdk | null | undefined,
@@ -247,7 +259,7 @@ async function discoverProviderCatalog(paseo: ConfigSdk | null | undefined, time
 export async function getCoreCapabilities(opts: EvolverBridgeOptions): Promise<ConfigGet["capabilities"]> {
   try {
     const result = await cliRecord(["config", "--capabilities"], { ...opts, allowNonZeroJson: false,
-      timeoutMs: Math.min(opts.timeoutMs ?? 5_000, 5_000) });
+      timeoutMs: Math.min(opts.timeoutMs ?? CONFIG_GET_CAPABILITY_TIMEOUT_MS, CONFIG_GET_CAPABILITY_TIMEOUT_MS) });
     if (result.ok !== true) return;
     const parsed = z.object({ checkPush: z.boolean().optional(), verifyPush: z.boolean().optional(), syncModel: z.unknown() })
       .safeParse(result.capabilities);
@@ -329,7 +341,8 @@ export async function getEvolverConfig(
 ): Promise<ConfigGet> {
   const capabilityCheck = getCoreCapabilities(opts);
   const [config, workspaces, providerCatalog] = await Promise.allSettled([
-    capabilityCheck.then(capabilities => runCliJson(["config", ...(capabilities?.syncModel === 1 ? ["--sync-model"] : [])], opts)), listWorkspaces(paseo),
+    capabilityCheck.then(capabilities => runCliJson(["config", ...(capabilities?.syncModel === 1 ? ["--sync-model"] : [])],
+      { ...opts, timeoutMs: Math.min(opts.timeoutMs ?? CONFIG_GET_READ_TIMEOUT_MS, CONFIG_GET_READ_TIMEOUT_MS) })), listWorkspaces(paseo),
     discoverProviderCatalog(paseo, Math.min(opts.providerTimeoutMs ?? providerDiscoveryTimeoutMs, providerDiscoveryTimeoutMs)),
   ]);
   const extras = {
