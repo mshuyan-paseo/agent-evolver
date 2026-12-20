@@ -72,6 +72,7 @@ import {
   formatIncidentSelectionSummary,
   GLOBAL_ELEVATION_CRITERIA,
   parseEvolutionProposal,
+  PLAIN_OUTPUT_STYLE,
   summarizeReviewerEvidence,
 } from "./prompts.js";
 import {
@@ -247,11 +248,12 @@ export function buildProjectEvolutionPrompt(ctx: ProjectPromptContext): string {
       );
     }
     sections.push(
+      PLAIN_OUTPUT_STYLE,
       "仅输出 JSON。每条发现用 evidenceIncidentIds 引用真实事件 id。SESSION_REVIEW_SAMPLE 仅在确认具体失误时才是证据。",
       "满足下列定性标准的发现可标记 elevateToGlobal: true，项目数量不是资格：" + GLOBAL_ELEVATION_CRITERIA,
       "参考孵化池中 ready 候选的独立会话证据，并让升格的 mistakeClass 和根因脱离项目专名与路径。",
       JSON.stringify({
-        analysisSummary: "复盘摘要",
+        analysisSummary: "复盘摘要（通俗、重点置顶）",
         l0ToL3Findings: [{
           mistakeClass: "stable-mistake-class", l0Symptom: "现象", l1ActionError: "行动错误",
           l2ProcessGap: "流程缺口", l3CognitiveRootCause: "认知根因",
@@ -261,8 +263,8 @@ export function buildProjectEvolutionPrompt(ctx: ProjectPromptContext): string {
         }],
         selfCritiquePass: { overfittingRisk: "low | medium | high", sideEffectRisk: "low | medium | high", leakageCheckPassed: true, notes: "依据" },
         bumpLevel: "none | patch | minor",
-        changelogBullets: ["变更摘要"],
-        reportHighlights: ["用一句中文说明改了什么和为什么，最多 5 条"],
+        changelogBullets: ["一句通俗中文变更要点：改了什么、有什么用"],
+        reportHighlights: ["用一句通俗中文说明改了什么和有什么用，最多 5 条"],
         principleChanges: [{
           action: "add | update | merge | demote | deprecate | promote", id: "PP-DOMAIN-01",
           title: "标题", domain: "domain", targetMistakeClass: "stable-mistake-class", playbook: "project-example",

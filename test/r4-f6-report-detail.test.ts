@@ -144,7 +144,8 @@ test("wrapped runner, HTTP, quota and argv-bearing errno errors keep the structu
   assert.equal(httpFailure.technicalDetail, "HTTP 401");
   assertNoLeak(renderEvolutionReport({ ...base, failure: httpFailure }).markdown);
   const quota = new Error("wrap", { cause: markQuotaRunnerError(new Error("Your account quota has been exhausted")) });
-  assert.equal(describeEvolutionFailure(quota).technicalDetail, "quota exhausted");
+  // R32 wording sync: plain Chinese quota summary (structured-only contract unchanged).
+  assert.equal(describeEvolutionFailure(quota).technicalDetail, "额度用尽");
   const spawn = new Error("wrap", { cause: Object.assign(new Error("spawn agy ENOENT"), { code: "ENOENT", syscall: "spawn agy" }) });
   const spawnFailure = describeEvolutionFailure(spawn);
   assert.equal(spawnFailure.technicalDetail, "系统错误 (ENOENT)");

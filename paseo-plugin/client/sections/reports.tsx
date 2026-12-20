@@ -4,11 +4,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { View } from "react-native";
 import { compareReportIds, evolverReportsRpc, reportOutcomeSchema, type ReportMetadata, type ReportOutcome } from "../../shared/reports.ts";
+import { parseEvolutionReportMarkdown } from "../../shared/plain-labels.ts";
 import { evolverEvolveRpc } from "../../shared/contracts.ts";
 import type { EvolverSettingsValues } from "../../shared/settings.ts";
 import { REPORTS_MIN_CORE, supportsReports } from "../../shared/version.ts";
 import { reportHostHint } from "../report-navigation.ts";
-import { ActionButton, ActionRow, FieldRow, formatTime, message, Pill, queryRoot, Result, SelectRow, useAction, type Theme } from "./common.tsx";
+import { ActionButton, ActionRow, FieldRow, formatTime, message, MoreOptions, Pill, queryRoot, Result, SelectRow, useAction, type Theme } from "./common.tsx";
 
 const outcomeLabels: Record<ReportOutcome, string> = {
   published: "已发布", review_pending: "待审批", no_change: "无变化", failed: "失败", rolled_back: "已回滚",
@@ -38,11 +39,12 @@ function ReportRow({ item, lastSeen, theme, latest, open }: {
   item: ReportMetadata; lastSeen?: string | null; theme: Theme; latest?: boolean; open(): void;
 }) {
   const isNew = latest && (!lastSeen || compareReportIds(item.id, lastSeen) > 0);
+  // R32: outcome badge + one key sentence (action needed first, else handling).
   return <FieldRow theme={theme} label={item.headline}
-    hint={[formatTime(item.createdAt), item.autoHandling, item.needsAction].filter(Boolean).join(" · ")}>
+    hint={[formatTime(item.createdAt), item.needsAction ?? item.autoHandling].filter(Boolean).join(" · ")}>
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 }}>
       {isNew && <Pill label="新" tone="warning" theme={theme} />}
-      {!latest && <Pill label={outcomeLabels[item.outcome]} tone={outcomeTone[item.outcome]} theme={theme} />}
+      <Pill label={outcomeLabels[item.outcome]} tone={outcomeTone[item.outcome]} theme={theme} />
       <ActionButton label="查看" size="sm" theme={theme} onPress={open} />
     </View>
   </FieldRow>;
@@ -93,6 +95,7 @@ export function ReportModal({ host, id, sourceHost, currentHostname, canRetry, c
   const rpc = useRpc(evolverReportsRpc);
   const evolveRpc = useRpc(evolverEvolveRpc);
   const cache = useQueryClient();
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const evolveKey = [...queryRoot(host), "evolution"];
   const showRetry = Boolean(canRetry);
   const evolution = useQuery({
@@ -123,20 +126,46 @@ export function ReportModal({ host, id, sourceHost, currentHostname, canRetry, c
   const run = evolution.data;
   const retrying = retryEvolve.isPending || run?.pending === true;
   const retryMode = data?.report.mode;
+  // R32: conclusion-first cards; secondary evidence stays folded behind one
+  // toggle. Unrecognized custom markdown falls back to full Markdown rendering
+  // (details tags stripped) so legacy and custom reports stay 100% readable.
+  const parsed = data ? parseEvolutionReportMarkdown(data.markdown) : null;
+  const report = data?.report;
+  const showRetryRows = report?.outcome === "failed" && showRetry && Boolean(retryMode);
   return <Modal title="进化报告" open onOpenChange={(open) => { if (!open) close(); }}>
     <Modal.Content>
-      <SettingsCard>
-        {data ? <View style={{ padding: 16 }}><Markdown>{data.markdown}</Markdown></View>
+      {data && parsed?.recognized ? <>
+        <SettingsCard>
+          <FieldRow label={parsed.title ?? report!.headline} hint={parsed.subtitle ?? formatTime(report!.createdAt)} theme={theme}>
+            <Pill label={outcomeLabels[report!.outcome]} tone={outcomeTone[report!.outcome]} theme={theme} />
+          </FieldRow>
+          <SettingsRow label="需要你做什么" hint={parsed.needsAction ?? "无"} />
+          <SettingsRow label="系统怎么处理" hint={parsed.autoHandling ?? report!.autoHandling} />
+          {parsed.optionalHint && <SettingsRow label="可选" hint={parsed.optionalHint} />}
+        </SettingsCard>
+        {parsed.changes.length > 0 && <SettingsSection title="本次变化">
+          <SettingsCard>
+            {parsed.changes.map((item, index) => <SettingsRow key={index} label={item} />)}
+          </SettingsCard>
+        </SettingsSection>}
+        <SettingsCard>
+          <MoreOptions title="详细依据与技术细节" open={detailsOpen} onToggle={() => setDetailsOpen((old) => !old)} theme={theme} />
+          {detailsOpen && <View style={{ padding: 16 }}><Markdown>{parsed.detailsMarkdown}</Markdown></View>}
+        </SettingsCard>
+      </> : <SettingsCard>
+        {data && parsed ? <View style={{ padding: 16 }}><Markdown>{parsed.fullMarkdown}</Markdown></View>
           : <SettingsRow label={error ? "无法打开报告" : "读取中…"} hint={hostHint} error={error && !hostHint ? message(error) : undefined} />}
+      </SettingsCard>}
+      {((error && !hostHint) || showRetryRows) && <SettingsCard>
         {error && !hostHint && <ActionRow label="可选操作" actionLabel="重新加载" disabled={isPending} onPress={() => mutate(id)} theme={theme} />}
-        {data?.report.outcome === "failed" && showRetry && retryMode && <ActionRow label="主动重跑"
+        {showRetryRows && <ActionRow label="主动重跑"
           hint={retryMode === "weekly" ? "排查问题后可立即重跑周度进化，也可等待下次定时任务自动执行" : "排查问题后可立即重跑日常进化，也可等待下次定时任务自动执行"}
           actionLabel={retrying ? "进化中…" : retryMode === "weekly" ? "重跑周度进化" : "重跑日常进化"}
           disabled={retrying}
-          onPress={() => retryEvolve.mutate({ mode: retryMode, scope: data.report.scope, background: true })}
+          onPress={() => retryEvolve.mutate({ mode: retryMode!, scope: report!.scope, background: true })}
           theme={theme} />}
-        {data?.report.outcome === "failed" && showRetry && retryMode && run?.runId && <Result label={run.pending ? "正在后台进化…" : run.ok ? "重跑完成" : "重跑未全部完成"} hint={run.summary} error={run.error} />}
-      </SettingsCard>
+        {showRetryRows && run?.runId && <Result label={run.pending ? "正在后台进化…" : run.ok ? "重跑完成" : "重跑未全部完成"} hint={run.summary} error={run.error} />}
+      </SettingsCard>}
     </Modal.Content>
   </Modal>;
 }

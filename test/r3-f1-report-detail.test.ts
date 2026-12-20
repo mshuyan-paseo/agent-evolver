@@ -30,7 +30,8 @@ test("runner ENOENT and exit failures produce an adapter+code summary in the det
     const failure = describeEvolutionFailure(new Error(message));
     assert.equal(failure.technicalDetail, detail, message);
     const report = renderEvolutionReport({ ...base, failure });
-    assert.match(report.markdown, /<details><summary>技术细节<\/summary>/);
+    // R32 wording sync: the folded block now uses the single plain summary title.
+    assert.match(report.markdown, /<details><summary>展开详细记录<\/summary>/);
     assert.match(report.markdown, new RegExp("错误摘要：" + detail.replace(/[()]/g, "\\$&")));
     assert.deepEqual(Object.keys(report.metadata).sort(), METADATA_KEYS);
   }
@@ -86,8 +87,9 @@ test("HTTP and quota failures get a category summary without the response body",
   assert.ok(!report.markdown.includes("secret-token-value"));
   assert.ok(!report.markdown.includes("expired login token"));
   const quota = describeEvolutionFailure(markQuotaRunnerError(new Error("Your account quota has been exhausted")));
-  assert.equal(quota.technicalDetail, "quota exhausted");
-  assert.match(renderEvolutionReport({ ...base, failure: quota }).markdown, /错误摘要：quota exhausted/);
+  // R32 wording sync: the fixed-format quota summary is plain Chinese now.
+  assert.equal(quota.technicalDetail, "额度用尽");
+  assert.match(renderEvolutionReport({ ...base, failure: quota }).markdown, /错误摘要：额度用尽/);
 });
 
 test("weekly failure keeps the troubleshooting hint and still shows the redacted summary", () => {

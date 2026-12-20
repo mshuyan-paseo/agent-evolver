@@ -41,31 +41,98 @@ const configGetFull = evolverConfigGetRpc.output.parse({
   workspaces: [{ workspaceId: 'w1', title: 'Workspace', cwd: '/ws' }],
   providerCatalog: {}, capabilities: { syncModel: 1, checkPush: true }, error: null,
 });
-// ~8000-char CORE.md full text with a unique tail marker for scroll reachability.
-const coreMarkdown = '# CORE 方法论全文\n\n'
+// R32: principle cards with the four elements, then the ~8000-char full text
+// with a unique tail marker for the REQ-04 scroll reachability contract.
+const coreMarkdown = '# CORE 方法论全文\n\n## 核心认知原则\n\n'
+  + '### P-DIAG-01 先核实当前事实与根因\n'
+  + '- **触发**：准备修 Bug 前。\n- **动作**：先读当前源码与运行证据。\n'
+  + '- **反模式**：凭记忆臆测原因。\n- **自检**：动手前是否看到第一手证据？\n\n'
+  + '### P-VERF-01 真实门禁绑定当前内容\n'
+  + '- **触发**：声明完成前。\n- **动作**：末次改动后跑真实门禁。\n'
+  + '- **反模式**：复用旧成功记录。\n- **自检**：是否亲自看到通过输出？\n\n'
   + '工程智能体核心原则段落：先核实当前事实与根因，再动手或定方案；质量优先、方案最简、提速不降质。'.repeat(180)
   + '\n\n【全文末尾标记】';
+// R32: seven version sections so the history tab must fold everything past 5.
+const changelogMarkdown = '# Changelog\n\n' + [
+  ['1.6.0', '2026-12-20', 'Added', '新增完成校验钩子。'],
+  ['1.5.0', '2026-12-13', 'Changed', '精简原则表述。'],
+  ['1.4.0', '2026-12-06', 'Rollback', '回滚到 1.3.0。'],
+  ['1.3.0', '2026-11-29', 'Added', '新增验证门禁。'],
+  ['1.2.0', '2026-11-22', 'Changed', '合并重复原则。'],
+  ['1.1.0', '2026-11-15', 'Added', '补充诊断手册。'],
+  ['1.0.0', '2026-11-08', 'Added', '初始种子包。'],
+].map(([version, date, section, bullet]) => `## [${version}] - ${date}\n\n### ${section}\n- ${bullet}\n`).join('\n');
 const inspectFull = evolverInspectRpc.output.parse({
-  ok: true, version: '1.0.0', remoteUrl: null, branch: 'main', packDir: '/pack',
+  ok: true, version: '1.6.0', remoteUrl: null, branch: 'main', packDir: '/pack',
   coreMarkdown,
   manifest: {
-    schemaVersion: 1, packVersion: '1.0.0', updatedAt: '2026-12-01',
+    schemaVersion: 1, packVersion: '1.6.0', updatedAt: '2026-12-20',
     coreBudget: { maxChineseChars: 6000, maxPrinciples: 20, maxBytes: 24000 },
-    principles: [{ id: 'PP-01', title: '标题', domain: '通用', status: 'active', introducedIn: '1.0.0', lastTouchedIn: '1.0.0', targetMistakeClass: 'x', playbook: 'methodology-diagnosis' }],
-    skills: [{ name: 'methodology-diagnosis', path: 'skills/methodology-diagnosis/SKILL.md', description: 'd' }],
+    principles: [
+      { id: 'P-DIAG-01', title: '先核实当前事实与根因', domain: 'diagnosis', status: 'active', introducedIn: '1.0.0', lastTouchedIn: '1.5.0', targetMistakeClass: 'premature-patching-without-evidence', playbook: 'methodology-diagnosis' },
+      { id: 'P-VERF-01', title: '真实门禁绑定当前内容', domain: 'verification', status: 'probation', introducedIn: '1.3.0', lastTouchedIn: '1.6.0', targetMistakeClass: 'unverified-completion', playbook: 'methodology-verification' },
+    ],
+    skills: [{ name: 'methodology-diagnosis', path: 'skills/methodology-diagnosis/SKILL.md', description: '问题定界与根因归类' }],
     changelogSummary: 'init',
   },
-  skills: [{ name: 'methodology-diagnosis', path: 'skills/methodology-diagnosis/SKILL.md', description: 'd', content: '# skill 全文' }],
-  changelogMarkdown: '# CHANGELOG\n\n版本历史内容', pendingReviews: [], hardenSuggestions: [],
-  candidates: [{ mistakeClass: 'x', severity: 'normal', occurrences: 1, sessionIds: ['s'], firstSeen: '2026-12-01', lastSeen: '2026-12-01', status: 'observing', proposedDomain: '通用', summary: '摘要' }],
-  recentRetros: [], rollbackTags: ['v1.0.0'], error: null,
+  skills: [{ name: 'methodology-diagnosis', path: 'skills/methodology-diagnosis/SKILL.md', description: '问题定界与根因归类', content: '# skill 全文' }],
+  changelogMarkdown, pendingReviews: [],
+  hardenSuggestions: [{ id: 'h1', title: '把完成校验固化为自动检查', targetMistakeClass: 'unverified-completion', mechanism: 'hook', description: '提交前自动运行验证命令', relatedPrincipleId: 'P-VERF-01' }],
+  candidates: [{ mistakeClass: 'unverified-completion', severity: 'normal', occurrences: 2, sessionIds: ['s1', 's2'], firstSeen: '2026-12-15', lastSeen: '2026-12-20', status: 'observing', proposedDomain: 'verification', summary: '未验证就宣称完成', l3RootCause: '把演示成功当成稳定可靠' }],
+  recentRetros: [], rollbackTags: ['v1.5.0', 'v1.4.0'], error: null,
 });
+// R32: a real new-format report (conclusion-first + one folded details block).
+const reportMeta = {
+  id: '2026-12-21-030000-daily', createdAt: '2026-12-21T03:00:00+08:00', mode: 'daily', scope: 'global',
+  trigger: 'scheduler', outcome: 'published', headline: '已发布新版本 1.6.0', needsAction: null,
+  autoHandling: '已发布新版本。', version: '1.6.0', important: true,
+};
+const reportMarkdown = [
+  '# ✅ 已发布新版本 1.6.0',
+  '',
+  '日常进化 · 2026/12/21 11:00:00 · 定时任务',
+  '',
+  '**需要你做什么**：无',
+  '',
+  '**系统会怎么处理**：已发布新版本。',
+  '',
+  '## 这次改了什么',
+  '',
+  '- 明确完成条件，避免误报。',
+  '',
+  '## 依据',
+  '',
+  '- 扫描 6 个会话，新增 2 个失误。观察期内常见类别：未验证即宣称完成（2）',
+  '',
+  '<details><summary>展开详细记录</summary>',
+  '',
+  '## 上一版效果',
+  '',
+  '- 评分版本 1.5.0 覆盖 4 个会话',
+  '',
+  '## 账号使用',
+  '',
+  '- 来源：账号插件接口。所用账号：run@b.com。',
+  '',
+  '## 推送',
+  '',
+  '- 已合并后推送。',
+  '',
+  '## 技术细节',
+  '',
+  '- 执行器：mock/fixture（未用备用执行器）',
+  '',
+  '</details>',
+  '',
+].join('\n');
+const reportsListFull = evolverReportsRpc.output.parse({ ok: true, action: 'list', reports: [reportMeta], lastSeenReportId: null });
+const reportReadFull = evolverReportsRpc.output.parse({ ok: true, action: 'read', report: reportMeta, markdown: reportMarkdown });
 
 controls.rpcImpls['evolver.status'] = async () => statusFull;
 controls.rpcImpls['evolver.config-get'] = async () => configGetFull;
 controls.rpcImpls['evolver.inspect'] = async () => inspectFull;
 controls.rpcImpls['evolver.evolve'] = async () => evolverEvolveRpc.output.parse({ ok: true, summary: '', raw: null, error: null });
-controls.rpcImpls['evolver.reports'] = async () => evolverReportsRpc.output.parse({ ok: true, action: 'list', reports: [], lastSeenReportId: null });
+controls.rpcImpls['evolver.reports'] = async (input) => input?.action === 'read' ? reportReadFull : reportsListFull;
 controls.rpcImpls['evolver.logs'] = async () => evolverLogsRpc.output.parse({ ok: true, logFile: null, total: 0, entries: [], error: null });
 controls.rpcImpls['evolver.project'] = async () => evolverProjectRpc.output.parse({ ok: true, data: [], message: '', error: null });
 controls.rpcImpls['evolver.scheduler'] = async () => evolverSchedulerRpc.output.parse({ ok: true, schedulerOk: true, backend: 'cron', details: [], schedule: null, warnings: [], error: null });

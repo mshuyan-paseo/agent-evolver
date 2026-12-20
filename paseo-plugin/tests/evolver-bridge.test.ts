@@ -3423,10 +3423,13 @@ test("Task B displays report entry points and removes machine retros from the cl
   assert.match(reports!, /label: "仅重要结果"/);
   assert.match(reports!, /<FieldRow theme=\{theme\} label=\{item.headline\}/);
   assert.match(reports!, /<View style=\{\{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 \}\}>\s*\{isNew[\s\S]*?<ActionButton label="查看" size="sm" theme=\{theme\} onPress=\{open\} \/>\s*<\/View>/);
-  assert.match(reports!, /<View style=\{\{ padding: 16 \}\}><Markdown>\{data.markdown\}<\/Markdown><\/View>/);
+  // R32 wording sync: the modal renders the parsed report (folded details or
+  // tag-stripped full fallback) through Markdown inside the padded View.
+  assert.match(reports!, /<View style=\{\{ padding: 16 \}\}><Markdown>\{parsed\.detailsMarkdown\}<\/Markdown><\/View>/);
+  assert.match(reports!, /<View style=\{\{ padding: 16 \}\}><Markdown>\{parsed\.fullMarkdown\}<\/Markdown><\/View>/);
   assert.match(reports!, /<Pill label="新"/);
   assert.match(reports!, /<Markdown>/);
-  assert.match(reports!, /formatTime\(item.createdAt\), item.autoHandling, item.needsAction/);
+  assert.match(reports!, /formatTime\(item\.createdAt\), item\.needsAction \?\? item\.autoHandling/);
   assert.doesNotMatch(reports!, /actionLabel="重试"|修正后|请.*重试|在 Paseo 重试/);
   assert.doesNotMatch(overview! + rules!, /最近复盘/);
   const shared = ts.createSourceFile("common.tsx", common!, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

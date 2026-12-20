@@ -149,7 +149,7 @@ test('old host without font injection falls back to computed 14px / 22px', async
 test('long rule text scrolls to the bottom inside the host modal scroll container', async () => {
   await resetAndMount();
   await openMethodology();
-  assert.equal(await page.locator('[role="dialog"]').getAttribute('aria-label'), '规则 · 1.0.0');
+  assert.equal(await page.locator('[role="dialog"]').getAttribute('aria-label'), '规则 · 1.6.0');
   await expandCore();
   const before = await fx(() => {
     const card = document.querySelector('[data-modal-card]');
@@ -210,15 +210,167 @@ test('methodology modal inner tabs switch with real clicks and close returns to 
   await dialog.getByRole('tab', { name: '技能', exact: true }).click();
   await dialog.getByRole('button', { name: 'methodology-diagnosis: 查看全文', exact: true }).waitFor({ state: 'visible' });
   await dialog.getByRole('tab', { name: '候选', exact: true }).click();
-  await dialog.locator('[data-row-label="x"]').waitFor({ state: 'visible' });
+  // R32: the candidate row is a custom card row (FieldRow), located by its text.
+  await dialog.getByText('未验证就宣称完成', { exact: true }).first().waitFor({ state: 'visible' });
   await dialog.getByText('工程加固建议', { exact: true }).waitFor({ state: 'visible' });
   await dialog.getByRole('tab', { name: '历史', exact: true }).click();
-  await dialog.getByRole('button', { name: 'CHANGELOG.md: 查看全文', exact: true }).waitFor({ state: 'visible' });
+  await dialog.getByRole('button', { name: '查看原始更新记录（CHANGELOG.md）: 查看全文', exact: true }).waitFor({ state: 'visible' });
   assert.equal(await dialog.getByRole('tab', { name: '历史', exact: true }).getAttribute('aria-selected'), 'true');
   // Close via the host header close button: the dialog unmounts, screen stays.
   await dialog.getByRole('button', { name: '关闭', exact: true }).click();
   await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
   await page.getByRole('button', { name: '查看规则', exact: true }).waitFor({ state: 'visible' });
+  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(consoleErrors, []);
+});
+
+// ---------------------------------------------------------------------------
+// R32 (dispatch 107-A): plain-language conclusion-first report cards, folded
+// secondary details with real clicks, zero bare English enums in the rules
+// modal, and the version-card history timeline with folded older versions.
+// ---------------------------------------------------------------------------
+
+const openReport = async () => {
+  await page.getByRole('button', { name: '查看', exact: true }).click();
+  await page.locator('[role="dialog"][aria-label="进化报告"]').waitFor({ state: 'visible' });
+  return page.locator('[role="dialog"][aria-label="进化报告"]');
+};
+const dialogText = (dialog) => dialog.evaluate((el) => el.innerText);
+const assertNoRawHtml = (text) => {
+  for (const tag of ['<details', '</details>', '<summary', '</summary>']) {
+    assert.ok(!text.includes(tag), 'dialog must never expose raw HTML tags: ' + tag);
+  }
+};
+
+test('R32 report modal renders conclusion cards and expands folded details with a real click', async () => {
+  await resetAndMount();
+  const dialog = await openReport();
+  await dialog.getByText('需要你做什么', { exact: true }).waitFor({ state: 'visible' });
+  let text = await dialogText(dialog);
+  assert.ok(text.includes('已发布新版本 1.6.0'), 'conclusion card must show the headline');
+  assert.ok(text.includes('系统怎么处理'), 'conclusion card must show the handling row');
+  assert.ok(text.includes('本次变化'), 'changes card must render');
+  assert.ok(text.includes('明确完成条件，避免误报。'), 'changes bullets must render');
+  assert.ok(!text.includes('账号使用'), 'account details must stay folded by default');
+  assert.ok(!text.includes('上一版效果'), 'previous-version coverage must stay folded');
+  assertNoRawHtml(text);
+  await dialog.getByRole('button', { name: '详细依据与技术细节: 展开', exact: true }).click();
+  await dialog.getByText('账号使用', { exact: false }).first().waitFor({ state: 'visible' });
+  text = await dialogText(dialog);
+  assert.ok(text.includes('上一版效果'), 'expanding must reveal previous-version coverage');
+  assert.ok(text.includes('mock/fixture'), 'expanding must reveal diagnostics');
+  assertNoRawHtml(text);
+  await dialog.getByRole('button', { name: '详细依据与技术细节: 收起', exact: true }).click();
+  text = await dialogText(dialog);
+  assert.ok(!text.includes('账号使用'), 'collapsing must hide the details again');
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
+  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(consoleErrors, []);
+});
+
+test('R32 legacy report with details blocks renders zero raw HTML tags', async () => {
+  await resetAndMount();
+  const legacyMarkdown = [
+    '# 进化失败', '',
+    '**需要你做什么**：无', '',
+    '**系统会怎么处理**：旧版报告未记录系统处理情况。', '',
+    '## 依据', '', '- 保留旧证据', '',
+    '<details><summary>技术细节</summary>', '',
+    '- 错误摘要：rename (EPERM)', '',
+    '</details>', '',
+  ].join('\n');
+  // Swap the read fixture INSIDE the browser context (the RPC double lives there).
+  await fx((markdown) => {
+    const original = window.fixture.rpcImpls['evolver.reports'];
+    window.__originalReports = original;
+    window.fixture.rpcImpls['evolver.reports'] = async (input) => {
+      const result = await original(input);
+      if (input?.action === 'read') {
+        return { ...result, report: { ...result.report, outcome: 'failed', headline: '进化失败', important: true }, markdown };
+      }
+      return result;
+    };
+  }, legacyMarkdown);
+  try {
+    const dialog = await openReport();
+    await dialog.getByText('进化失败', { exact: false }).first().waitFor({ state: 'visible' });
+    let text = await dialogText(dialog);
+    assertNoRawHtml(text);
+    await dialog.getByRole('button', { name: '详细依据与技术细节: 展开', exact: true }).click();
+    await dialog.getByText('保留旧证据', { exact: false }).first().waitFor({ state: 'visible' });
+    text = await dialogText(dialog);
+    assert.ok(text.includes('错误摘要：rename (EPERM)'), 'legacy technical summary must render');
+    assertNoRawHtml(text);
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+    await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
+  } finally {
+    await fx(() => { window.fixture.rpcImpls['evolver.reports'] = window.__originalReports; });
+  }
+  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(consoleErrors, []);
+});
+
+test('R32 methodology principles and candidates show plain Chinese labels without raw enums', async () => {
+  await resetAndMount();
+  await openMethodology();
+  const dialog = page.locator('[role="dialog"]');
+  await dialog.getByText('生效中', { exact: true }).waitFor({ state: 'visible' });
+  let text = await dialogText(dialog);
+  assert.ok(text.includes('观察中'), 'probation must render as the Chinese badge');
+  assert.ok(text.includes('诊断') && text.includes('验证'), 'domains must render in Chinese');
+  assert.ok(!text.includes('diagnosis · active'), 'no bare English enum row');
+  assert.ok(!text.includes('diagnosis'), 'the raw domain value must not render');
+  // Expand one principle: the four CORE.md elements become visible.
+  await dialog.getByRole('button', { name: '展开要点', exact: true }).first().click();
+  await dialog.getByText('先读当前源码与运行证据', { exact: false }).first().waitFor({ state: 'visible' });
+  text = await dialogText(dialog);
+  for (const element of ['触发', '动作', '反模式', '自检']) {
+    assert.ok(text.includes(element), 'expanded principle must show ' + element);
+  }
+  // Candidates tab: Chinese summary title + status badge, raw class folded.
+  await dialog.getByRole('tab', { name: '候选', exact: true }).click();
+  await dialog.getByText('未验证就宣称完成', { exact: true }).first().waitFor({ state: 'visible' });
+  text = await dialogText(dialog);
+  assert.ok(text.includes('观察中'), 'candidate status badge must render in Chinese');
+  assert.ok(text.includes('出现 2 次'), 'occurrence count must render');
+  assert.ok(text.includes('自动钩子'), 'hardening mechanism must render in Chinese');
+  assert.ok(!text.includes('observing'), 'the raw candidate status must stay folded');
+  assert.ok(!text.includes('unverified-completion'), 'the raw mistake class must stay folded');
+  await dialog.getByRole('button', { name: '展开详情', exact: true }).first().click();
+  await dialog.getByText('把演示成功当成稳定可靠', { exact: false }).first().waitFor({ state: 'visible' });
+  text = await dialogText(dialog);
+  assert.ok(text.includes('unverified-completion'), 'the raw class is available on demand');
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
+  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(consoleErrors, []);
+});
+
+test('R32 history tab groups versions into cards with older versions folded', async () => {
+  await resetAndMount();
+  await openMethodology();
+  const dialog = page.locator('[role="dialog"]');
+  await dialog.getByRole('tab', { name: '历史', exact: true }).click();
+  await dialog.getByText('1.6.0', { exact: true }).waitFor({ state: 'visible' });
+  let text = await dialogText(dialog);
+  for (const version of ['1.6.0', '1.5.0', '1.4.0', '1.3.0', '1.2.0']) {
+    assert.ok(text.includes(version), 'recent version card must render: ' + version);
+  }
+  assert.ok(!text.includes('1.1.0') && !text.includes('1.0.0'), 'older versions must stay folded by default');
+  assert.ok(text.includes('新增') && text.includes('优化') && text.includes('回滚'), 'Chinese type badges must render');
+  assert.ok(text.includes('新增完成校验钩子。'), 'version bullets must render');
+  assert.ok(!text.includes('### Added'), 'the raw changelog must stay folded');
+  await dialog.getByRole('button', { name: '更早的历史版本（2）: 展开', exact: true }).click();
+  await dialog.getByText('1.1.0', { exact: true }).waitFor({ state: 'visible' });
+  text = await dialogText(dialog);
+  assert.ok(text.includes('1.0.0'), 'expanding must reveal every older version card');
+  await dialog.getByRole('button', { name: '查看原始更新记录（CHANGELOG.md）: 查看全文', exact: true }).click();
+  await dialog.getByText('### Added', { exact: false }).first().waitFor({ state: 'visible' });
+  text = await dialogText(dialog);
+  assert.ok(text.includes('初始种子包。'), 'the raw changelog full text must expand on demand');
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
   assert.deepEqual(pageErrors, []);
   assert.deepEqual(consoleErrors, []);
 });

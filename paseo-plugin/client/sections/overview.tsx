@@ -8,9 +8,10 @@ import {
 } from "../../shared/contracts.ts";
 import { CoreInstallPrompt, useCoreInstallMutation, useCoreLifecycleBusy } from "./core-lifecycle.tsx";
 import {
-  ActionRow, SelectRow, ActionButton, ButtonRow, Confirm, formatTime, JsonText, message, queryRoot, Result, useAction,
+  ActionRow, SelectRow, ActionButton, ButtonRow, Confirm, formatTime, JsonText, message, MoreOptions, queryRoot, Result, useAction,
   useBackgroundOperation, type Theme, type TopTab,
 } from "./common.tsx";
+import { evolveActionLabel, principleActionLabel } from "../../shared/plain-labels.ts";
 import { toolLabels } from "./core-settings.tsx";
 import { MethodologyModal } from "./methodology-modal.tsx";
 import { LatestReport } from "./reports.tsx";
@@ -22,10 +23,6 @@ const scopes = [
 ] as const;
 type RunMode = "daily" | "weekly";
 type RunScope = typeof scopes[number]["value"];
-
-const reviewActions = {
-  add: "新增", update: "更新", merge: "合并", demote: "下沉", deprecate: "弃用", promote: "转正",
-};
 
 const targetName = (target: string) => toolLabels[target as keyof typeof toolLabels] ?? target;
 
@@ -42,6 +39,7 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
   const [force, setForce] = useState(false);
   const [evolveOpen, setEvolveOpen] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
+  const [rawJsonOpen, setRawJsonOpen] = useState(false);
   const [showMethodology, setShowMethodology] = useState(false);
   const [selectedReview, selectReview] = useState<PendingGlobalReview | null>(null);
 
@@ -99,6 +97,14 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
     if (selectedReview && !reviewCurrent) selectReview(null);
   }, [selectedReview, reviewCurrent]);
   const openMethodology = () => { setShowMethodology(true); if (!inspect.isFetching) void inspect.refetch(); };
+  // R32: the raw evolve JSON is diagnostic evidence — show the plain conclusion
+  // first and keep the JSON folded on demand.
+  const raw = run?.raw ?? null;
+  const rawAction = raw && typeof raw.action === "string" ? raw.action : null;
+  const rawVersion = raw && typeof raw.newVersion === "string" ? raw.newVersion : null;
+  const rawProposal = raw && typeof raw.proposal === "object" && raw.proposal !== null ? raw.proposal as Record<string, unknown> : null;
+  const rawSummary = rawProposal && typeof rawProposal.analysisSummary === "string" ? rawProposal.analysisSummary
+    : raw && typeof raw.summary === "string" ? raw.summary : null;
 
   if (!cliReady) {
     return <SettingsSection title="开始使用">
@@ -114,10 +120,10 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
   return <>
     <LatestReport title="最新进化报告" host={host} active={active} coreVersion={status?.coreVersion} theme={theme} open={openReport} />
     {pendingReviews.length > 0 && <SettingsSection title="待审批">
-      {pendingReviews.map((review) => <SettingsCard key={review.reviewArtifactPath}>
+        {pendingReviews.map((review) => <SettingsCard key={review.reviewArtifactPath}>
         <SettingsRow label={"新版本 " + review.version} hint={review.date + " · " + review.summary} />
         {review.proposal.principleChanges.map((change, index) => <SettingsRow key={change.id + ":" + index}
-          label={reviewActions[change.action] + " " + change.id + (change.title ? " · " + change.title : "")}
+          label={principleActionLabel(change.action) + " " + change.id + (change.title ? " · " + change.title : "")}
           hint={change.actionText || undefined} />)}
         {!review.contentSha256 && <SettingsRow label="缺少校验信息" hint="请用新版核心重新生成后再审批。" />}
         <ButtonRow fill={false}>
@@ -172,7 +178,7 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
           <ActionButton flex label="查看规则" onPress={openMethodology} theme={theme} />
         </ButtonRow>
         {run?.runId && <Result label={run.pending ? "正在进化…" : run.ok ? "进化完成" : "进化未全部完成"} hint={run.summary} error={run.error} />}
-        {run?.raw && !run.pending && <ActionRow label="进化详情" actionLabel="查看" onPress={() => setShowRaw(true)} theme={theme} />}
+        {run?.raw && !run.pending && <ActionRow label="进化详情" actionLabel="查看" onPress={() => { setRawJsonOpen(false); setShowRaw(true); }} theme={theme} />}
         {evolution.error && <Result label="无法读取进化状态" error={message(evolution.error)} />}
         {sync.data?.runId && sync.data.pending === false && <Result label={sync.data.ok ? "同步完成" : "同步未完成"} hint={syncFeedback(sync.data).message} error={sync.data.error} />}
         {sync.data?.warnings.map((warning, i) => <SettingsRow key={i} label="提示" hint={warning} />)}
@@ -221,8 +227,17 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
       </SettingsCard>}
     </Confirm>}
 
-    {showRaw && <Modal title="进化详情" open onOpenChange={setShowRaw}>
-      <Modal.Content><SettingsCard><JsonText value={run?.raw} theme={theme} /></SettingsCard></Modal.Content>
+    {showRaw && <Modal title="进化详情" open onOpenChange={(open) => { setShowRaw(open); if (!open) setRawJsonOpen(false); }}>
+      <Modal.Content>
+        <SettingsCard>
+          {raw && <SettingsRow label="结果" hint={rawAction ? evolveActionLabel(rawAction) : "未知"} />}
+          {raw && rawVersion && <SettingsRow label="版本" hint={rawVersion} />}
+          {raw && rawSummary && <SettingsRow label="摘要" hint={rawSummary} />}
+          {!raw && <SettingsRow label="暂无进化详情数据" />}
+          <MoreOptions title="原始数据（JSON）" open={rawJsonOpen} onToggle={() => setRawJsonOpen((old) => !old)} theme={theme} />
+          {rawJsonOpen && <JsonText value={raw} theme={theme} />}
+        </SettingsCard>
+      </Modal.Content>
     </Modal>}
     {showMethodology && <MethodologyModal data={inspect.data} loading={inspect.isFetching}
       error={inspect.error ? message(inspect.error) : undefined} theme={theme}

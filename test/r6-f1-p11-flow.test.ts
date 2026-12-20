@@ -498,8 +498,9 @@ test("P11 report account section: provider wording, switches, cached quota; toke
   };
   const { markdown } = renderEvolutionReport({ ...baseReport, global });
   assert.match(markdown, /## 账号使用/);
-  assert.match(markdown, /来源：账号插件接口（provider）。所用账号：run@b\.com。/);
-  assert.match(markdown, /额度数据：缓存值（cached，刷新超时，已注明）。/);
+  // R32 wording sync: bare English enum parentheticals removed (provider/cached).
+  assert.match(markdown, /来源：账号插件接口。所用账号：run@b\.com。/);
+  assert.match(markdown, /额度数据：缓存额度（刷新超时，已注明）。/);
   assert.match(markdown, /换号轨迹：bad@b\.com（资格失败，已永久标记） → auth@b\.com（凭据失效，请在账号插件重新登录） → gone@b\.com（本次不可用，跳过）。/);
   assert.ok(!markdown.includes(TOKEN_SIGNATURE_ACCESS) && !markdown.includes(TOKEN_SIGNATURE_REFRESH));
 });
@@ -521,7 +522,7 @@ test("P11 report account section: degradation reason is explicit; project traces
     projects: [{ projectName: "Project One", result: project }],
   }).markdown;
   assert.match(both, /全局：来源：全局登录（降级）/);
-  assert.match(both, /Project One：来源：账号插件接口（provider）。所用账号：pj@b\.com。/);
+  assert.match(both, /Project One：来源：账号插件接口。所用账号：pj@b\.com。/);
 });
 
 test("P11 retro account section: degraded wording from the shared renderer", (t) => {

@@ -20,6 +20,7 @@ import {
 } from "./account-marks.js";
 import { createIsolatedHome, verifyIsolation, cleanupStaleHomes, type IsolatedHome } from "./account-isolation.js";
 import type { RunnerSpec, AccountRunTrace, AccountSwitch } from "../types.js";
+import { quotaSourceLabel } from "./plain-labels.js";
 
 // §13: the trace types live in the neutral types module (acyclic graph); re-exported here so
 // existing callers (runners/report-content) keep importing them from account-run.
@@ -85,9 +86,11 @@ export const ACCOUNT_SWITCH_LABELS: Record<string, string> = {
 export function renderAccountTraceLines(trace: AccountRunTrace): string[] {
   const lines = ["", "## 账号使用"];
   if (trace.source === "provider") {
-    lines.push("- 来源：账号插件接口（provider）。" + (trace.usedEmail ? "所用账号：" + trace.usedEmail + "。" : "未选出可用账号。"));
-    lines.push("- 额度数据：" + (trace.quotaSource === "live" ? "实时（live）。"
-      : trace.quotaSource === "cached" ? "缓存值（cached，刷新超时，已注明）。" : "无。"));
+    // R32: plain Chinese wording, shared with the evolution report via plain-labels.
+    lines.push("- 来源：账号插件接口。" + (trace.usedEmail ? "所用账号：" + trace.usedEmail + "。" : "未选出可用账号。"));
+    lines.push("- 额度数据：" + (trace.quotaSource === "cached"
+      ? quotaSourceLabel("cached") + "（刷新超时，已注明）。"
+      : quotaSourceLabel(trace.quotaSource) + "。"));
   } else {
     lines.push("- 来源：全局登录（降级）。原因：" + (trace.degradeReason ? DEGRADE_LABELS[trace.degradeReason] : "未知") + "。");
   }

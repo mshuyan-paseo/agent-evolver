@@ -6,6 +6,8 @@ import { fallbackAttemptedOnFailure } from "./runners.js";
 import { DEGRADE_LABELS } from "./account-provider.js";
 // P11: one shared wording source for report + retro/journal (account-run).
 import { ACCOUNT_SWITCH_LABELS, getFailedAccountTrace } from "./account-run.js";
+// R32: single authoritative plain-Chinese labels for user-facing enums.
+import { plainMistakeClassLabel, quotaSourceLabel, QUOTA_EXHAUSTED_LABEL, REPORT_DETAILS_SUMMARY } from "./plain-labels.js";
 
 type Result = EvolveResult | ProjectEvolveResult;
 type Mode = ReportMetadata["mode"];
@@ -96,7 +98,7 @@ function safeDetailFrom(node: unknown): string | undefined {
   const message = node instanceof Error ? node.message : "";
   const http = /^Runner HTTP (\d{3})\b/.exec(message);
   if (http) return "HTTP " + http[1];
-  if (isQuotaRunnerError(node)) return "quota exhausted";
+  if (isQuotaRunnerError(node)) return QUOTA_EXHAUSTED_LABEL;
   return undefined;
 }
 
@@ -287,6 +289,13 @@ export function renderEvolutionReport(run: ReportRun): ReportContent {
   const section = (title: string, items: string[]) => {
     if (items.length) lines.push("", "## " + title, "", ...items.map((item) => "- " + item));
   };
+  // R32: secondary evidence (previous-version coverage, account trace, push
+  // details, diagnostics) folds into ONE details block instead of filling the
+  // first screen. The metadata contract and redaction filters are unchanged.
+  const detailSections: Array<{ title: string; items: string[] }> = [];
+  const detailSection = (title: string, items: string[]) => {
+    if (items.length) detailSections.push({ title, items });
+  };
   const changes = results.flatMap((result) => {
     if ((result.action !== "published" && result.action !== "review_pending") || !result.proposal) return [];
     const highlights = result.proposal.reportHighlights?.filter((item) => item.trim());
@@ -305,15 +314,15 @@ export function renderEvolutionReport(run: ReportRun): ReportContent {
       .filter(([, count]) => count > 0).sort((a, b) => b[1] - a[1]).slice(0, 3);
     const windowText = result.reviewWindow
       ? "，复盘时段 " + text(formatWindowBound(result.reviewWindow.from) + " 至 " + formatWindowBound(result.reviewWindow.to)) +
-        (result.reviewWindow.truncated ? "（已按 30 天上限截断）" : "")
+      (result.reviewWindow.truncated ? "（已按 30 天上限截断）" : "")
       : "";
     return (named.length > 1 || !run.global ? text(projectName) + "：" : "") +
       "扫描 " + result.scorecard.totalSessionsScanned + " 个会话" +
       (result.newIncidents === undefined ? "" : "，新增 " + result.newIncidents + " 个失误") +
       windowText +
-      (counts.length ? "。观察期内常见类别：" + counts.map(([key, count]) => text(key, 80) + "（" + count + "）").join("、") : "。");
+      (counts.length ? "。观察期内常见类别：" + counts.map(([key, count]) => text(plainMistakeClassLabel(key), 80) + "（" + count + "）").join("、") : "。");
   }));
-  section("上一版效果", named.flatMap(({ projectName, result }) => {
+  detailSection("上一版效果", named.flatMap(({ projectName, result }) => {
     const { activeVersion, reach, totalIncidents, negativeSideEffects } = result.scorecard;
     if (!activeVersion || !reach.sessionsAttributedToLatest) return [];
     return [(named.length > 1 || !run.global ? text(projectName) + "：" : "") +
@@ -328,10 +337,11 @@ export function renderEvolutionReport(run: ReportRun): ReportContent {
     const prefix = named.length > 1 ? text(projectName) + "：" : "";
     const items: string[] = [];
     if (accountTrace.source === "provider") {
-      items.push(prefix + "来源：账号插件接口（provider）。" +
+      items.push(prefix + "来源：账号插件接口。" +
         (accountTrace.usedEmail ? "所用账号：" + text(accountTrace.usedEmail) + "。" : "未选出可用账号。"));
-      items.push("额度数据：" + (accountTrace.quotaSource === "live" ? "实时（live）。"
-        : accountTrace.quotaSource === "cached" ? "缓存值（cached，刷新超时，已注明）。" : "无。"));
+      items.push("额度数据：" + (accountTrace.quotaSource === "cached"
+        ? quotaSourceLabel("cached") + "（刷新超时，已注明）。"
+        : quotaSourceLabel(accountTrace.quotaSource) + "。"));
     } else {
       items.push(prefix + "来源：全局登录（降级）。原因：" +
         text(accountTrace.degradeReason ? DEGRADE_LABELS[accountTrace.degradeReason] : "未知") + "。");
@@ -343,7 +353,7 @@ export function renderEvolutionReport(run: ReportRun): ReportContent {
     }
     return items;
   });
-  section("账号使用", accountItems);
+  detailSection("账号使用", accountItems);
   if (push) {
     const merged = push.status === "merged" ? "已合并后推送" : "已推送";
     const mergedFiles = push.aiMergedFiles.length ? "。AI 合并：" + push.aiMergedFiles.map((file) => text(file)).join("、") : "";
@@ -352,10 +362,10 @@ export function renderEvolutionReport(run: ReportRun): ReportContent {
       : push.warnings.length || ["failed", "diverged-unrelated"].includes(push.status) ? "未确认推送成功" + (push.status === "merged" ? "，本地已完成合并" + mergedFiles : "")
       : push.status === "up-to-date" ? "本地与远端已一致，无需推送"
       : push.status === "fast-forward" ? "已拉取远端更新，无需推送" : "未开启或无需推送";
-    section("推送", [status + "。", ...push.warnings.filter((warning) => warning !== "Publication push skipped: no-remote" && !manualIntervention.test(warning))
+    detailSection("推送", [status + "。", ...push.warnings.filter((warning) => warning !== "Publication push skipped: no-remote" && !manualIntervention.test(warning))
       .map((warning) => text(warning, 240))]);
   } else if (run.global?.action === "published") {
-    section("推送", ["未开启。"]);
+    detailSection("推送", ["未开启。"]);
   }
   section("项目", run.projects.map(({ projectName, result }) => text(projectName) + "：" +
     (resultOutcome(result) === "failed" ? failureFromResult(result).reason : labels[resultOutcome(result)].title) +
@@ -367,6 +377,11 @@ export function renderEvolutionReport(run: ReportRun): ReportContent {
   if (failure?.technicalDetail && !manualIntervention.test(failure.technicalDetail)) {
     details.unshift("错误摘要：" + text(failure.technicalDetail));
   }
-  if (details.length) lines.push("", "<details><summary>技术细节</summary>", "", ...details.map((item) => "- " + item), "", "</details>");
+  detailSection("技术细节", details);
+  if (detailSections.length) {
+    lines.push("", "<details><summary>" + REPORT_DETAILS_SUMMARY + "</summary>");
+    for (const { title, items } of detailSections) lines.push("", "## " + title, "", ...items.map((item) => "- " + item));
+    lines.push("", "</details>");
+  }
   return { metadata, markdown: lines.join("\n") + "\n" };
 }

@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-21`（派单 102-B：AE-F1 configGet 工作区分页纳入同一 25s 总 deadline + AE-F2 旧 0.21.5 注释对齐）
+- 最后更新：`2026-12-21`（派单 107-A：R32 用户展示内容通俗化、精简、卡片化与折叠细节）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -186,6 +186,31 @@
   - `tests/fix102b-configget-workspace-deadline.test.ts` :: `AE-F1: a hung workspace page cannot drag configGet past the shared 25s budget`
   - `tests/fix102b-configget-workspace-deadline.test.ts` :: `AE-F1: slow workspace pages stop at the shared budget and keep the collected entries`
 
+### REQ-13：进化报告与规则展示通俗精简、重点置顶卡片化、次要细节默认折叠
+- 状态：`active`
+- 来源：用户原始指令（2026-12-21 派单 107-A R32；用户反馈：插件给用户展示的内容过于晦涩、冗长且夹杂大量英文内部枚举/术语，特别是进化报告与规则历史）。
+- 原始需求：用更通俗、言简意赅、突出重点的方式表达——重点结论置顶，一眼看懂「这次改了什么、需要我做什么、系统已怎么处理」；次要依据、账号轨迹、推送状态与诊断明细默认折叠、按需展开；面向用户的界面消除裸英文内部枚举（如 `diagnosis · active`、`unverified-completion`、`hook`/`lint`、`provider`/`live`/`cached` 等）；兼容已落盘的历史报告与旧版 `CHANGELOG.md`（包括旧报告里的 `<details>` 块，绝不暴露裸 HTML 标签）。本条目不含 R33（工具经验库与跨主机工具画像），后者另行派单。
+- 验收场景与真实宿主契约：
+  1. 新版进化报告重点置顶：标题与一行时间/来源之后紧跟「需要你做什么 / 系统会怎么处理 / 这次改了什么」；常见失误类别、账号来源与额度数据使用通俗中文（`quota exhausted`→「额度用尽」、实时额度/缓存额度）；上一版覆盖明细、账号来源与换号轨迹、远端推送细节、执行器/规则检查/独立复核/自检/告警诊断明细全部折叠进单一 `<details><summary>展开详细记录</summary>`；`ReportMetadata` 字段结构、`failureTechnicalDetail` 零私密泄露白名单与 `manualIntervention` 过滤保持不变；全局与项目进化提示词含统一通俗文风约束（重点置顶、每条不超过一句话、不堆砌内部标识）。
+  2. 报告弹窗卡片化：结论卡片（结果徽标 + 标题 + 时间 + 需要你做什么 + 系统怎么处理）→「本次变化」卡片→「详细依据与技术细节」默认折叠、真实点击展开后经 Markdown 渲染；旧版含 `<details>` 报告与无法识别格式的自定义 Markdown 零裸 HTML 标签（回退全文渲染，100% 兼容）；列表行为结果徽标 + 一句话重点摘要。
+  3. 规则弹窗：原则展示通俗中文标题 + 中文状态徽标（生效中/观察中/已停用）+ 中文分类，单条可展开查看从 CORE.md 解析的「触发/动作/反模式/自检」四要素；候选以通俗中文摘要作主标题 + 状态徽标（观察中/待采用/已采纳/已忽略）+ 出现次数 + 中文分类，英文 `mistakeClass` 与 L3 细节折叠收纳；加固建议 `hook`/`lint`/`script`/`ci` 转中文标签；技能突出中文用途描述，路径弱化、正文按需展开。
+  4. 历史 Tab 为按版本分组的卡片化时间线：默认展示最近 5 个版本（版本号、日期、中文类型徽标「新增/优化/回滚」与要点），超出 5 个的历史版本与「查看原始更新记录（CHANGELOG.md）」默认折叠、真实点击展开；可回滚标签保留；兼容新旧所有 CHANGELOG 版本段（`## [x.y.z] - YYYY-MM-DD` / `### Added|Changed|Rollback` 与旧式 `## vX.Y.Z（date）` 裸列表）。
+  5. REQ-04 零回归：`18px/28px` 与旧宿主 `14px/22px` 计算样式、长全文滚到底、4 顶 Tab 与模态内 Tab 真实点击；进化详情弹窗先展示通俗结论摘要、原始 JSON 折叠按需查看；运行记录技术明细与项目评分卡 JSON 折叠、审批动作词中文化，用户可见页无裸英文枚举。
+- 验证级别：`auto`
+- 自动化验证：
+  - `../test/r32-plain-report.test.ts` :: `R32 report puts conclusions first and folds secondary sections into one details block`
+  - `../test/r32-plain-report.test.ts` :: `R32 report uses plain Chinese account and quota wording without English enums`
+  - `../test/r32-plain-report.test.ts` :: `R32 report keeps redaction and manual-intervention filters intact`
+  - `../test/r32-plain-report.test.ts` :: `R32 evolution prompts require plain concise user-facing output`
+  - `tests/r32-plain-labels.test.ts` :: `R32 report parser handles legacy reports with details blocks and old labels`
+  - `tests/r32-plain-labels.test.ts` :: `R32 changelog parser extracts versions badges and bullets across formats`
+  - `tests/ui-structure/r32-plain-ui.test.ts` :: `R32 report modal renders conclusion cards with details collapsed and expands on real press`
+  - `tests/ui-structure/r32-plain-ui.test.ts` :: `R32 history tab shows five version cards with older versions and raw changelog folded`
+  - `tests/ui-browser/verify-ui.mjs` :: `R32 report modal renders conclusion cards and expands folded details with a real click`
+  - `tests/ui-browser/verify-ui.mjs` :: `R32 legacy report with details blocks renders zero raw HTML tags`
+  - `tests/ui-browser/verify-ui.mjs` :: `R32 methodology principles and candidates show plain Chinese labels without raw enums`
+  - `tests/ui-browser/verify-ui.mjs` :: `R32 history tab groups versions into cards with older versions folded`
+
 ## 非目标与显式取舍
 
 - 本插件只操作本机守护进程；其他设备通过规则仓库获取更新，不向其他主机派发同步（OVERVIEW 明示）。
@@ -195,6 +220,7 @@
 
 ## 需求变更记录
 
+- `2026-12-21`（派单 107-A）：R32 用户展示内容通俗化、精简、卡片化与折叠细节。生成端新增 `src/evolve/plain-labels.ts` 单一权威通俗标签（失误类别/账号来源/额度措辞，未知类别保留原样）；进化报告重点置顶、依据类别中文化、上一版覆盖/账号轨迹/推送/诊断明细折叠进单一 `<details><summary>展开详细记录</summary>`，去除 `(provider)`/`(live)`/`(cached)`/`quota exhausted` 裸英文；retro/journal 账号渲染同步；全局与项目提示词新增统一 `PLAIN_OUTPUT_STYLE` 通俗文风约束。`ReportMetadata` 结构、脱敏白名单与 `manualIntervention` 过滤不变。展示端新增 `paseo-plugin/shared/plain-labels.ts`（标签 + 新旧报告/新旧 CHANGELOG/CORE 原则四要素解析，`<details>` 剥离零裸标签）；报告弹窗结论卡片化 + 次要细节默认折叠真实点击展开；规则弹窗原则/候选中文徽标与分类、单条原则展开四要素、加固建议中文标签、历史 Tab 版本卡片时间线（最近 5 版，更早版本与原始 CHANGELOG 默认折叠）；进化详情先通俗结论后折叠 JSON；运行记录技术明细/项目评分卡 JSON 折叠、审批动作词中文化。新增 REQ-13 与 12 条测试绑定（含 4 条真实浏览器 E2E）；先红后绿（红基线 `artifacts/wave5/r32-ae/red-baseline.txt`）。因新文案契约同步更新既有旧测试：`test/r3-f1-report-detail.test.ts`（折叠块标题、quota 摘要）、`test/r4-f6-report-detail.test.ts`（quota 摘要）、`test/r6-f1-p11-flow.test.ts`（账号措辞）、`tests/ui-browser/verify-ui.mjs` 与夹具（内 Tab 定位、模态版本号），未削弱任何安全/脱敏/功能断言；REQ-04 全部回归零变化。对应提交：dispatch 107-A dev（仅推 dev 不发版）。
 - `2026-12-21`（派单 102-B）：AE-F1 根治 configGet 并行工作区分页无时间帽的残留缺口（101-F3 终审立项，非上轮引入）——`getEvolverConfig` 入口建立统一 25s 绝对总截止时间（`CONFIG_GET_TOTAL_TIMEOUT_MS`，与两段 CLI 5s+20s 一致），传入 `listWorkspaces` 与空项目合并：每页翻页前检查剩余时间、单页调用经 `beforeDeadline` 受剩余时间有界等待，超时优雅降级保留已收集/空列表并记录非致命告警，宿主慢/挂起时 configGet 仍严格 <30s。新增 3 项最坏时序对抗回归（挂起页、慢页累计超预算、25s 常量契约；先红后绿：旧代码挂起不返回/36s 超帽红 → 修后 25s 内有界降级绿）。AE-F2 将 3 处旧 `>=0.21.5 / 0.21.5 SDK` 现时态源码注释对齐 `>=0.22.0 / 0.22.1`（index.server.ts / agent-tools.ts / types.ts），横扫另对齐 tests/evolver-bridge.test.ts 1 处现时态旧底线注释；带日期的历史核验记录与母版同步门禁脚本示例原文不动。REQ-09 新增验收 3、REQ-12 验收 3 增补并补绑 3 条新测试。对应提交：dispatch 102-B dev 修复（仅推 dev 不发版）。
 - `2026-12-20`（派单 100-D）：AE-1 将全部长耗时 RPC（手动同步/核心安装升级与重试/规则来源切换/整体恢复）统一推广 evolution-session 的 background:true + operation:"status" 轮询范式（新增通用 server/background-session.ts），绑定 lifecycleAbort.signal 使 dispose 即中止并整树杀子进程；configGet 最坏总预算收紧 ≤25s（能力探测 ≤5s + 配置读取 ≤20s）；common.tsx 裸 Plugin RPC timed out 兜底中文提示；横扫 index.server.ts 全部 server.handle 确认无其他长耗时 CLI 裸 awaited。AE-2 纠偏 control-plane projectless 注释为 0.22.0 opt-in 与插件 SDK 连接上游边界。G1-11 根发版脚本强接 check-host-compile.mjs --managed-install。底线 >=0.21.5→>=0.22.0；同步母版 G1-12。新增 REQ-12 与 REQ-05 验收 3 及 fix100d 最坏时序对抗绑定（先红后绿：红基线 8 项→全绿）。对应提交：dispatch 100-D dev 修复。
 - `2026-12-20`：派单 82-C（R26 共享门禁 U0–U5 升级）：REQ-10 原始需求含「设置页」UI 落点（账号标记分区位于「核心与维护」Tab，client/sections/agy-accounts.tsx 经 plugin-settings.tsx:163 挂载），按 U1 如实补绑既有真实浏览器 E2E `tests/ui-browser/verify-ui.mjs` 四 Tab 真实点击渲染用例（真实渲染含账号标记分区的维护 Tab 并断言像素高度>0）；标记读写/零三方隔离逻辑仍由 evolver-bridge 绑定覆盖。仅补绑既有真实用例，未改生产代码、未新增测试、未弱化规则。依据见 artifacts/goal-zero/r26-fix-82C/report.md。

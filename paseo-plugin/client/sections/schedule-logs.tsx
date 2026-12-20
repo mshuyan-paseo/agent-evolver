@@ -5,7 +5,8 @@ import { useState, type ReactNode } from "react";
 import {
   evolverConfigSaveRpc, evolverLogsRpc, evolverSchedulerRpc, runStatuses, runTriggers, type RunLogEntry, type Schedule,
 } from "../../shared/contracts.ts";
-import { ActionRow, InputRow, SelectRow, ActionButton, ButtonRow, Confirm, describeCron, formatTime, JsonText, message, queryRoot, Result, SaveButton, useAction, type Theme } from "./common.tsx";
+import { runCommandLabels, runScopeLabels, runStatusLabels, runTriggerLabels } from "../../shared/plain-labels.ts";
+import { ActionRow, InputRow, SelectRow, ActionButton, ButtonRow, Confirm, describeCron, formatTime, JsonText, message, MoreOptions, queryRoot, Result, SaveButton, useAction, type Theme } from "./common.tsx";
 
 const backendLabels = {
   systemd: "systemd",
@@ -15,17 +16,9 @@ const backendLabels = {
   none: "未启用",
 } as const;
 
-const commandLabels: Record<RunLogEntry["command"], string> = {
-  sync: "同步",
-  collect: "采集",
-  eval: "评估",
-  evolve: "进化",
-  rollback: "回滚",
-  subscribe: "更换来源",
-  scheduler: "定时任务",
-  project: "项目",
-  review: "审批",
-};
+// R32: run-log command/trigger/scope/status labels live in the single
+// authoritative plain-labels module (shared with the rest of the plugin).
+const commandLabels = runCommandLabels;
 
 // The same action name means different things per command, e.g. scheduler uninstall pauses tasks.
 const actionLabels: Partial<Record<RunLogEntry["command"], Record<string, string>>> = {
@@ -38,15 +31,9 @@ const actionLabels: Partial<Record<RunLogEntry["command"], Record<string, string
 const runTitle = (entry: RunLogEntry) => commandLabels[entry.command] +
   (entry.action ? " · " + (actionLabels[entry.command]?.[entry.action] ?? entry.action) : "");
 
-const triggerLabels: Record<RunLogEntry["trigger"], string> = {
-  scheduler: "定时",
-  paseo: "Paseo",
-  cli: "命令行",
-  hook: "打开会话",
-};
-
-const statusLabels = { ok: "成功", warn: "警告", error: "失败", skipped: "跳过" } as const;
-const scopeLabels = { global: "全局", project: "项目", all: "全局与项目" } as const;
+const triggerLabels = runTriggerLabels;
+const statusLabels = runStatusLabels;
+const scopeLabels = runScopeLabels;
 const duration = (ms: number) => ms >= 1000 ? (ms / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " 秒" : ms + " 毫秒";
 
 type ScheduleKey = keyof Schedule;
@@ -241,6 +228,7 @@ function RunRow({ entry, onOpen, theme }: { entry: RunLogEntry; onOpen(): void; 
 }
 
 function RunDetail({ entry, theme, onClose }: { entry: RunLogEntry; theme: Theme; onClose(): void }) {
+  const [techOpen, setTechOpen] = useState(false);
   return <Modal title="运行详情" open onOpenChange={(open) => { if (!open) onClose(); }}>
     <Modal.Content>
       <SettingsCard>
@@ -252,8 +240,11 @@ function RunDetail({ entry, theme, onClose }: { entry: RunLogEntry; theme: Theme
         <SettingsRow label="摘要" hint={entry.summary} />
         {entry.error && <SettingsRow label="错误" error={entry.error} />}
       </SettingsCard>
-      {entry.details && <SettingsCard><JsonText value={entry.details} theme={theme} /></SettingsCard>}
-      {entry.runnerFailure && <SettingsCard><JsonText value={entry.runnerFailure} theme={theme} /></SettingsCard>}
+      {(entry.details || entry.runnerFailure) && <SettingsCard>
+        <MoreOptions title="技术明细（JSON）" open={techOpen} onToggle={() => setTechOpen((old) => !old)} theme={theme} />
+        {techOpen && entry.details && <JsonText value={entry.details} theme={theme} />}
+        {techOpen && entry.runnerFailure && <JsonText value={entry.runnerFailure} theme={theme} />}
+      </SettingsCard>}
     </Modal.Content>
   </Modal>;
 }

@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Text } from "react-native";
 import { evolverConfigSaveRpc, evolverProjectRpc, projectDetailsSchema, projectListEntrySchema, type WorkspaceChoice } from "../../shared/contracts.ts";
+import { principleActionLabel } from "../../shared/plain-labels.ts";
 import { ActionButton, ActionRow, ButtonRow, Confirm, FieldRow, InputRow, JsonText, message, MoreOptions, Pill, queryRoot, SelectRow, useAction, type Theme } from "./common.tsx";
 import { RollbackDialog } from "./rule-actions.tsx";
 import type { z } from "zod";
@@ -35,6 +36,7 @@ export function Projects({ host, theme, cliReady, defaultScope, workspaces, sync
   const [keepConfig, setKeep] = useState(false);
   const [removePrivate, setRemove] = useState(false);
   const [syncOptionsOpen, setSyncOptionsOpen] = useState(false);
+  const [scorecardOpen, setScorecardOpen] = useState(false);
   const key = queryRoot(host);
 
   const list = useQuery({ queryKey: [...key, "projects"], queryFn: () => rpc({ action: "list" }), enabled: cliReady });
@@ -88,6 +90,7 @@ export function Projects({ host, theme, cliReady, defaultScope, workspaces, sync
     setConfirmReview(false);
     setKeep(false);
     setRemove(false);
+    setScorecardOpen(false);
     setDialog({ kind, project });
   };
   const labelPath = (value: string) => value.split(/[\\/]/).at(-1) ?? value;
@@ -179,7 +182,7 @@ export function Projects({ host, theme, cliReady, defaultScope, workspaces, sync
               }} disabled={action.isPending || details.isFetching || confirmReview} theme={theme} />}
               {pending.length > 0 && pending.some((item) => !item.contentSha256) && <SettingsRow label="部分版本缺少校验信息" hint="请用新版核心重新生成。" />}
               {selectedReview && <SettingsRow label="摘要" hint={selectedReview.summary ?? "无"} />}
-              {selectedReview && selectedReview.principles.map((item, i) => <SettingsRow key={i} label={item.id + " · " + item.action} hint={item.title} />)}
+              {selectedReview && selectedReview.principles.map((item, i) => <SettingsRow key={i} label={item.id + " · " + principleActionLabel(item.action)} hint={item.title} />)}
               {pending.length > 0 && <ActionRow label="应用到项目" actionLabel={action.isPending ? "应用中…" : "审批"}
                 onPress={() => setConfirmReview(true)} disabled={!selectedReview || action.isPending || details.isFetching || Boolean(details.error)} theme={theme} />}
             </SettingsCard>
@@ -198,7 +201,9 @@ export function Projects({ host, theme, cliReady, defaultScope, workspaces, sync
               {syncModelV2 && snapshots.length > 0 && <ActionRow label="整体恢复项目版本" hint="进阶操作，执行前预览所有受影响的发布"
                 actionLabel="选择版本" theme={theme} onPress={() => open("restore", dialog.project)} />}
               <SettingsRow label="评分卡" hint={detail.latestScorecard ? undefined : "暂无"} />
-              {detail.latestScorecard && <JsonText value={detail.latestScorecard} theme={theme} />}
+              {detail.latestScorecard && <MoreOptions title="评分卡原始数据（JSON）" open={scorecardOpen}
+                onToggle={() => setScorecardOpen((old) => !old)} theme={theme} />}
+              {detail.latestScorecard && scorecardOpen && <JsonText value={detail.latestScorecard} theme={theme} />}
             </SettingsCard>
           </SettingsSection>
         </>}
