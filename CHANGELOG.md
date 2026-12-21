@@ -1,6 +1,6 @@
 # 更新日志
 
-## Unreleased
+## v0.14.1（2026-12-21）
 
 - 派单 120-D（0.22.2 先红后绿根治，仅推 dev 不发版）：
   - `G3-AE-01`（必修）：`src/tool-library/types.ts` 的 `ToolLibraryInputError` 支持可选错误码 `code`；`src/tool-library/store.ts` 将 `mergeToolRecord` 全部校验前移至落盘前并附精确错误码；`src/evolve/global/artifacts.ts` 的 `stageGlobalProposal` 支持可选 `onToolLibraryError` 将个体工具/主机合并异常收口为结构化 `LintIssue`；`src/evolve/evolver.ts` 的 `stageAndFinishGlobalEvolution` 统一合并 staging 与 `lintPack` 问题，并在检测到不可修复问题时跳过无效修复轮直接 `lint_rejected`；`src/evolve/prompts.ts` 与 `src/evolve/runners.ts` 扩展 `LintRepairPatch` / `selectLintRepairTargets` / `buildLintRepairPrompt` / `parseLintRepairPatch` / `acceptLintRepair` 支持精准修复出错的工具/主机提案并强制 id 作用域隔离，同时更新 `buildReviewerPrompt`（明确 `tool-library/` 双区脱敏口径）与 `buildReviewerRepairPrompt`（全球撤回时补齐清空 `toolExperienceProposals` 与 `hostToolProfileUpdates`）。
