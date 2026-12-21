@@ -11,7 +11,8 @@ import {
 } from "../../pack/manifest.js";
 import type { SyncNowResult } from "../../sync/syncer.js";
 import { mergeHostRecord, mergeToolRecord } from "../../tool-library/store.js";
-import type { AccountRunTrace, EvolverConfig, EvolutionProposal, HardenSuggestion, LintResult, ReviewerFeedback, VersionScorecard } from "../../types.js";
+import { ToolLibraryInputError } from "../../tool-library/types.js";
+import type { AccountRunTrace, EvolverConfig, EvolutionProposal, HardenSuggestion, LintIssue, LintResult, ReviewerFeedback, VersionScorecard } from "../../types.js";
 import { copyTreePreservingLinks, writeFileAtomic } from "../../utils/fs.js";
 import { copyTrackedWorkTree, gitHasChanges, gitResolveRepoRoot, isGitRepo } from "../../utils/git.js";
 import { renderAccountTraceLines } from "../account-run.js";
@@ -46,7 +47,22 @@ export function assertSeparateGlobalPack(config: EvolverConfig, packDir: string)
   }
 }
 
-export function stageGlobalProposal(packDir: string, stagingPack: string, date: string, proposal: EvolutionProposal): string {
+export interface StageGlobalProposalOptions {
+  /**
+   * When supplied, ToolLibraryInputError thrown by individual tool/host merges
+   * is converted into a structured LintIssue instead of aborting staging, so
+   * the caller's lint / repair gate owns rejection and recovery.
+   */
+  onToolLibraryError?: (issue: LintIssue) => void;
+}
+
+export function stageGlobalProposal(
+  packDir: string,
+  stagingPack: string,
+  date: string,
+  proposal: EvolutionProposal,
+  opts?: StageGlobalProposalOptions,
+): string {
   const toolUpdates = proposal.toolExperienceProposals ?? [];
   const hostUpdates = proposal.hostToolProfileUpdates ?? [];
   if (proposal.bumpLevel === "none" ||
@@ -79,8 +95,34 @@ export function stageGlobalProposal(packDir: string, stagingPack: string, date: 
   // R33: tool experience and host profiles land in the on-demand tool library
   // only. CORE.md and the principle cards are never touched by these updates;
   // the caller's lintPack() hard gate validates tool-library/ before publish.
-  for (const item of toolUpdates) mergeToolRecord(stagingPack, item.tool);
-  for (const item of hostUpdates) mergeHostRecord(stagingPack, item.host);
+  for (const item of toolUpdates) {
+    if (!opts?.onToolLibraryError) { mergeToolRecord(stagingPack, item.tool); continue; }
+    try { mergeToolRecord(stagingPack, item.tool); }
+    catch (err) {
+      if (!(err instanceof ToolLibraryInputError)) throw err;
+      const rawId = typeof item.tool?.id === "string" && item.tool.id.trim() ? item.tool.id.trim() : "unknown";
+      opts.onToolLibraryError({
+        severity: "error",
+        code: err.code ?? "TOOL_SCHEMA",
+        file: `tool-library/tools/${rawId}/tool.json`,
+        message: err.message,
+      });
+    }
+  }
+  for (const item of hostUpdates) {
+    if (!opts?.onToolLibraryError) { mergeHostRecord(stagingPack, item.host); continue; }
+    try { mergeHostRecord(stagingPack, item.host); }
+    catch (err) {
+      if (!(err instanceof ToolLibraryInputError)) throw err;
+      const rawId = typeof item.host?.hostId === "string" && item.host.hostId.trim() ? item.host.hostId.trim() : "unknown";
+      opts.onToolLibraryError({
+        severity: "error",
+        code: err.code ?? "TOOL_INVALID_HOST",
+        file: `tool-library/hosts/${rawId}.json`,
+        message: err.message,
+      });
+    }
+  }
 
   const bullets =
     proposal.changelogBullets.length > 0

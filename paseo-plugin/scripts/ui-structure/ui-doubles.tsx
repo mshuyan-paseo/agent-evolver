@@ -164,6 +164,12 @@ export const StreamedText = "StreamedText";
 export const Shortcut = "Shortcut";
 export const ExternalLink = "ExternalLink";
 export const SidebarRow = "SidebarRow";
+/**
+ * Opaque host node like SidebarRow/SidebarSeparator: keeps its props
+ * (icon/label/active/badge/onPress) in the rendered tree for structural assertions.
+ * Added for SDK 0.22.2 (SidebarFooterIconProps).
+ */
+export const SidebarFooterIcon = "SidebarFooterIcon";
 export const SidebarSeparator = "SidebarSeparator";
 export const WorkspaceRowBadge = "WorkspaceRowBadge";
 export const ComposerPill = "ComposerPill";

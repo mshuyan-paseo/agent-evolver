@@ -179,6 +179,8 @@ function HostCard({ host, hostId, displayName, theme, onDeleteHost }: {
   });
   const data = profile.data;
   const hostInfo = data?.ok && data.mode === "host-profile" ? data.host : undefined;
+  const toolsById = new Map((data?.ok && data.mode === "host-profile" ? (data.tools ?? []) : []).map((tool) => [tool.id, tool]));
+  const records = hostInfo?.tools ?? [];
   return <SettingsCard>
     <FieldRow label={displayName} hint={hostInfo ? toolPlatformLabel(hostInfo.os) : undefined} theme={theme}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -189,11 +191,18 @@ function HostCard({ host, hostId, displayName, theme, onDeleteHost }: {
     {profile.isFetching && <SettingsRow label="读取中…" />}
     {data?.ok === false && <SettingsRow label="无法读取主机画像" error={data.error} />}
     {data?.ok && data.mode === "host-profile" && <View>
-      {(data.tools ?? []).map((tool) =>
-        <FieldRow key={tool.id} label={tool.name} hint={tool.summary} theme={theme}>
-          {tool.hostStatus ? <HostStatusPill status={tool.hostStatus} theme={theme} /> : <Pill label="状态未知" tone="muted" theme={theme} />}
-        </FieldRow>)}
-      {!(data.tools ?? []).length && <FieldRow label="暂无工具记录" theme={theme} />}
+      {records.map((record) => {
+        const matched = toolsById.get(record.toolId);
+        const versionHint = record.version?.trim() ? "版本 " + record.version.trim() : "";
+        const notesHint = record.notes?.trim() ?? "";
+        const hint = matched
+          ? [matched.summary, versionHint, notesHint].filter(Boolean).join(" · ")
+          : ["未建工具手册", versionHint, notesHint].filter(Boolean).join(" · ");
+        return <FieldRow key={record.toolId} label={matched ? matched.name : record.toolId} hint={hint} theme={theme}>
+          <HostStatusPill status={record.status} theme={theme} />
+        </FieldRow>;
+      })}
+      {!records.length && <FieldRow label="暂无工具记录" theme={theme} />}
     </View>}
   </SettingsCard>;
 }

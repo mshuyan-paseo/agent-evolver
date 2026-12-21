@@ -299,3 +299,55 @@ test("R33 playbook full text scales with theme.fontSize.base", async () => {
   assert.equal(style.lineHeight, 28, "lineHeight must stay proportional (round(18 * 1.55))");
   await unmountStructure(r);
 });
+
+test("G3-AE-03 HostCard renders uncatalogued toolId, version/notes and status pill for independent remote backflow", async () => {
+  const state = makeState();
+  state.hosts[1]!.tools.push({
+    toolId: "custom-linter",
+    status: "degraded",
+    version: "2.1.0",
+    notes: "仅用于语法检查",
+    verifiedAt: "2026-12-21T00:00:00Z",
+  } as any);
+  setup(state);
+  const r = await renderStructure(withQuery(h(ToolLibraryModal, { host: "h1", theme, onClose: () => {} })));
+  await settle();
+  const tabs = r.root.findAllByProps({ accessibilityRole: "tab" });
+  await act(async () => { tabs[1]!.props.onPress(); });
+  await settle();
+  assertCleanStructure(r.toJSON());
+  const text = textOf(r);
+  assert.ok(text.has("custom-linter"), "uncatalogued toolId must still render");
+  assert.ok([...text].some((t) => t.includes("未建工具手册")), "missing manual hint must render");
+  assert.ok([...text].some((t) => t.includes("2.1.0")), "version must render");
+  assert.ok([...text].some((t) => t.includes("仅用于语法检查")), "notes must render");
+  assert.ok(text.has("受限"), "degraded status pill must render in Chinese");
+  assert.ok(!text.has("暂无工具记录"), "must not misreport empty host tools");
+  assertNoRawEnums(text);
+  await unmountStructure(r);
+});
+
+test("G3-AE-03 HostCard still displays referenced tool record after the tool manual is deleted", async () => {
+  const state = makeState();
+  setup(state);
+  const r = await renderStructure(withQuery(h(ToolLibraryModal, { host: "h1", theme, onClose: () => {} })));
+  await settle();
+  // Delete container-cli (the only tool referenced by remote-build).
+  const expandButtons = r.root.findAllByProps({ accessibilityRole: "button" })
+    .filter((b: any) => b.props.accessibilityLabel === "展开详情");
+  await act(async () => { expandButtons[1]!.props.onPress(); });
+  await settle();
+  await clickButton(r, "删除工具");
+  await clickButton(r, "确认删除");
+  const tabs = r.root.findAllByProps({ accessibilityRole: "tab" });
+  await act(async () => { tabs[1]!.props.onPress(); });
+  await settle();
+  assertCleanStructure(r.toJSON());
+  const text = textOf(r);
+  assert.ok(text.has("container-cli"), "deleted tool reference on host profile must remain visible");
+  assert.ok([...text].some((t) => t.includes("未建工具手册")), "deleted tool reference must explain missing manual");
+  assert.ok(text.has("可用"), "remote-build status pill must stay visible");
+  assert.ok(!text.has("暂无工具记录"), "host with retained records must not show empty placeholder");
+  assertNoRawEnums(text);
+  await unmountStructure(r);
+});

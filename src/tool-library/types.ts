@@ -281,4 +281,9 @@ export interface ToolDeleteInput {
 }
 
 /** A rejected input has performed zero live writes. */
-export class ToolLibraryInputError extends Error {}
+export class ToolLibraryInputError extends Error {
+  constructor(message: string, public readonly code?: string) {
+    super(message);
+    this.name = "ToolLibraryInputError";
+  }
+}

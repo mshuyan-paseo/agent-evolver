@@ -1,6 +1,6 @@
 /**
  * verify:ui fixture entry (dispatch 82-B1): mounts the REAL EvolverSettingsScreen
- * inside the faithful 0.22.1 PageLayout shell with a real TanStack QueryClient.
+ * inside the faithful 0.22.2 PageLayout shell with a real TanStack QueryClient.
  * RPC fixtures are built with the plugin's REAL zod output schemas (same shapes
  * as tests/ui-structure/agent-evolver-ui.test.ts) so the double never invents a
  * contract the server does not honor. The inspect fixture carries an ~8000-char
@@ -194,7 +194,10 @@ const makeToolLibraryState = () => ({
     {
       schemaVersion: 1, hostId: 'remote-build', displayName: '远程构建机', os: 'linux', hasEvolver: false,
       updatedAt: '2026-12-21T00:00:00Z',
-      tools: [{ toolId: 'container-cli', status: 'available', verifiedAt: '2026-12-21T00:00:00Z' }],
+      tools: [
+        { toolId: 'container-cli', status: 'available', verifiedAt: '2026-12-21T00:00:00Z' },
+        { toolId: 'custom-linter', status: 'degraded', version: '2.1.0', notes: '仅静态检查', verifiedAt: '2026-12-21T00:00:00Z' },
+      ],
     },
   ],
 });

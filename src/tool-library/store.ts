@@ -230,41 +230,41 @@ function unionStrings(existing: string[] | undefined, incoming: string[] | undef
   return [...new Set([...(existing ?? []), ...(incoming ?? [])])];
 }
 
-function requireKebab(value: unknown, label: string): string {
+function requireKebab(value: unknown, label: string, code: string): string {
   if (typeof value !== "string" || !KEBAB_RE.test(value)) {
-    throw new ToolLibraryInputError(`${label}必须为小写 kebab-case（如 headless-browser）`);
+    throw new ToolLibraryInputError(`${label}必须为小写 kebab-case（如 headless-browser）`, code);
   }
   return value;
 }
 
 function validateScriptInput(script: ToolScriptMeta): void {
-  requireKebab(script.id, "脚本 id ");
+  requireKebab(script.id, "脚本 id ", "TOOL_SCRIPT_INVALID");
   if (!isSafeScriptFileName(script.file)) {
-    throw new ToolLibraryInputError(`脚本「${script.id}」的 file 必须是单层安全文件名（不含 / \\ .. 或控制字符）`);
+    throw new ToolLibraryInputError(`脚本「${script.id}」的 file 必须是单层安全文件名（不含 / \\ .. 或控制字符）`, "TOOL_UNSAFE_SCRIPT_FILE");
   }
   if (script.verified !== true) {
-    throw new ToolLibraryInputError(`脚本「${script.id}」未经实测跑通（verified 必须为 true），严禁入库`);
+    throw new ToolLibraryInputError(`脚本「${script.id}」未经实测跑通（verified 必须为 true），严禁入库`, "TOOL_SCRIPT_NOT_VERIFIED");
   }
   if (!(SCRIPT_SIDE_EFFECTS as readonly string[]).includes(script.sideEffect)) {
-    throw new ToolLibraryInputError(`脚本「${script.id}」的 sideEffect 必须为 read-only|write|destructive`);
+    throw new ToolLibraryInputError(`脚本「${script.id}」的 sideEffect 必须为 read-only|write|destructive`, "TOOL_SCRIPT_INVALID");
   }
   if (script.sideEffect !== "read-only" && script.requiresAuth !== true) {
-    throw new ToolLibraryInputError(`脚本「${script.id}」有副作用，requiresAuth 必须为 true`);
+    throw new ToolLibraryInputError(`脚本「${script.id}」有副作用，requiresAuth 必须为 true`, "TOOL_SCRIPT_AUTH_REQUIRED");
   }
   if (!Array.isArray(script.platforms) || script.platforms.length === 0 ||
       !script.platforms.every((p) => (TOOL_PLATFORMS as readonly string[]).includes(p))) {
-    throw new ToolLibraryInputError(`脚本「${script.id}」的 platforms 必须为非空的 windows|linux|macos 列表`);
+    throw new ToolLibraryInputError(`脚本「${script.id}」的 platforms 必须为非空的 windows|linux|macos 列表`, "TOOL_SCRIPT_INVALID");
   }
 }
 
 /** Merge one tool record into a pack directory (staging or live). Throws before partial writes. */
 export function mergeToolRecord(packDir: string, input: ToolRecordToolInput): void {
-  const id = requireKebab(input?.id, "工具 id ");
+  const id = requireKebab(input?.id, "工具 id ", "TOOL_SCHEMA");
   const toolDir = path.join(packDir, TOOL_LIBRARY_DIR, "tools", id);
   const toolFile = path.join(toolDir, "tool.json");
   const existing = fs.existsSync(toolFile) ? readJsonFile<ToolEntry>(toolFile) : null;
   if (fs.existsSync(toolFile) && !existing) {
-    throw new ToolLibraryInputError(`工具「${id}」的 tool.json 已损坏，无法合并`);
+    throw new ToolLibraryInputError(`工具「${id}」的 tool.json 已损坏，无法合并`, "TOOL_INVALID_JSON");
   }
   if (!existing) {
     if (!input.name?.trim() || !input.category || !input.summary?.trim() ||
@@ -272,23 +272,35 @@ export function mergeToolRecord(packDir: string, input: ToolRecordToolInput): vo
         !input.fingerprints || !Object.values(input.fingerprints).some((values) => Array.isArray(values) && values.length > 0) ||
         !Array.isArray(input.notFor) || input.notFor.length === 0 ||
         typeof input.playbook !== "string" || !input.playbook.trim()) {
-      throw new ToolLibraryInputError(`新工具「${id}」缺少必填字段：name/category/summary/platforms/fingerprints/notFor/playbook 均须非空`);
+      throw new ToolLibraryInputError(`新工具「${id}」缺少必填字段：name/category/summary/platforms/fingerprints/notFor/playbook 均须非空`, "TOOL_SCHEMA");
     }
   }
+  if (input.playbook !== undefined) {
+    if (!input.playbook.trim()) throw new ToolLibraryInputError(`工具「${id}」的 playbook 不能为空`, "TOOL_EMPTY_PLAYBOOK");
+    if (Buffer.byteLength(input.playbook, "utf8") > TOOL_PLAYBOOK_MAX_BYTES) {
+      throw new ToolLibraryInputError(`工具「${id}」的 playbook 超过 ${TOOL_PLAYBOOK_MAX_BYTES} 字节硬上限`, "TOOL_PLAYBOOK_TOO_LARGE");
+    }
+  } else if (!existing) {
+    throw new ToolLibraryInputError(`新工具「${id}」必须提供 playbook 正文`, "TOOL_MISSING_PLAYBOOK");
+  }
+
   const incomingScripts = input.scripts ?? [];
   for (const script of incomingScripts) validateScriptInput(script);
 
-  const mergedScripts: ToolScriptMeta[] = existing ? [...existing.scripts] : [];
   const contents = input.scriptContents ?? {};
   for (const [file, content] of Object.entries(contents)) {
     if (!isSafeScriptFileName(file)) {
-      throw new ToolLibraryInputError(`scriptContents 的键「${file}」必须是单层安全文件名`);
+      throw new ToolLibraryInputError(`scriptContents 的键「${file}」必须是单层安全文件名`, "TOOL_UNSAFE_SCRIPT_FILE");
     }
     if (typeof content !== "string") {
-      throw new ToolLibraryInputError(`scriptContents「${file}」的内容必须是字符串`);
+      throw new ToolLibraryInputError(`scriptContents「${file}」的内容必须是字符串`, "TOOL_SCRIPT_INVALID");
     }
   }
+
+  const mergedScripts: ToolScriptMeta[] = existing ? [...existing.scripts] : [];
   const referencedFiles = new Set<string>();
+  const oldFilesToRemove: string[] = [];
+  const scriptsToWrite: Array<{ file: string; content: string }> = [];
   for (const script of incomingScripts) {
     const index = mergedScripts.findIndex((item) => item.id === script.id);
     const previous = index >= 0 ? mergedScripts[index]! : undefined;
@@ -296,7 +308,7 @@ export function mergeToolRecord(packDir: string, input: ToolRecordToolInput): vo
       // The overwritten script's old file must not become an orphan.
       const oldPath = path.join(toolDir, "scripts", previous.file);
       if (!incomingScripts.some((item) => item.file === previous.file) && fs.existsSync(oldPath)) {
-        fs.rmSync(oldPath, { force: true });
+        oldFilesToRemove.push(oldPath);
       }
     }
     if (index >= 0) mergedScripts[index] = script;
@@ -304,15 +316,21 @@ export function mergeToolRecord(packDir: string, input: ToolRecordToolInput): vo
     referencedFiles.add(script.file);
     const content = contents[script.file];
     if (content !== undefined) {
-      writeFileAtomic(path.join(toolDir, "scripts", script.file), content);
+      scriptsToWrite.push({ file: script.file, content });
     } else if (!fs.existsSync(path.join(toolDir, "scripts", script.file))) {
-      throw new ToolLibraryInputError(`脚本「${script.id}」缺少文件内容：请在 scriptContents 中提供「${script.file}」的正文`);
+      throw new ToolLibraryInputError(`脚本「${script.id}」缺少文件内容：请在 scriptContents 中提供「${script.file}」的正文`, "TOOL_MISSING_SCRIPT_FILE");
     }
   }
   for (const file of Object.keys(contents)) {
     if (!referencedFiles.has(file)) {
-      throw new ToolLibraryInputError(`scriptContents「${file}」未被任何脚本引用，禁止写入孤立文件`);
+      throw new ToolLibraryInputError(`scriptContents「${file}」未被任何脚本引用，禁止写入孤立文件`, "TOOL_ORPHAN_SCRIPT");
     }
+  }
+
+  // All validations passed: now perform disk mutations.
+  for (const oldPath of oldFilesToRemove) fs.rmSync(oldPath, { force: true });
+  for (const { file, content } of scriptsToWrite) {
+    writeFileAtomic(path.join(toolDir, "scripts", file), content);
   }
 
   const fingerprints = existing?.fingerprints ?? {};
@@ -339,38 +357,32 @@ export function mergeToolRecord(packDir: string, input: ToolRecordToolInput): vo
   writeFileAtomic(toolFile, JSON.stringify(entry, null, 2) + "\n");
 
   if (input.playbook !== undefined) {
-    if (!input.playbook.trim()) throw new ToolLibraryInputError(`工具「${id}」的 playbook 不能为空`);
-    if (Buffer.byteLength(input.playbook, "utf8") > TOOL_PLAYBOOK_MAX_BYTES) {
-      throw new ToolLibraryInputError(`工具「${id}」的 playbook 超过 ${TOOL_PLAYBOOK_MAX_BYTES} 字节硬上限`);
-    }
     writeFileAtomic(path.join(toolDir, "PLAYBOOK.md"), input.playbook);
-  } else if (!existing) {
-    throw new ToolLibraryInputError(`新工具「${id}」必须提供 playbook 正文`);
   }
 }
 
 function validateHostRecordInput(record: HostToolRecord): void {
-  requireKebab(record.toolId, "主机工具记录 toolId ");
+  requireKebab(record.toolId, "主机工具记录 toolId ", "TOOL_INVALID_HOST");
   if (!(HOST_TOOL_STATUSES as readonly string[]).includes(record.status)) {
-    throw new ToolLibraryInputError(`主机工具记录「${record.toolId}」的 status 必须为 available|unavailable|degraded|preferred`);
+    throw new ToolLibraryInputError(`主机工具记录「${record.toolId}」的 status 必须为 available|unavailable|degraded|preferred`, "TOOL_INVALID_HOST");
   }
   if (typeof record.verifiedAt !== "string" || Number.isNaN(Date.parse(record.verifiedAt))) {
-    throw new ToolLibraryInputError(`主机工具记录「${record.toolId}」的 verifiedAt 必须为合法 ISO 时间`);
+    throw new ToolLibraryInputError(`主机工具记录「${record.toolId}」的 verifiedAt 必须为合法 ISO 时间`, "TOOL_INVALID_HOST");
   }
 }
 
 /** Merge one host profile into a pack directory; tools merge by toolId. */
 export function mergeHostRecord(packDir: string, input: HostRecordInput): void {
-  const hostId = requireKebab(input?.hostId, "主机 id ");
+  const hostId = requireKebab(input?.hostId, "主机 id ", "TOOL_INVALID_HOST");
   const hostsDir = path.join(packDir, TOOL_LIBRARY_DIR, "hosts");
   const hostFile = path.join(hostsDir, hostId + ".json");
   const existing = fs.existsSync(hostFile) ? readJsonFile<HostProfile>(hostFile) : null;
   if (fs.existsSync(hostFile) && !existing) {
-    throw new ToolLibraryInputError(`主机「${hostId}」的画像文件已损坏，无法合并`);
+    throw new ToolLibraryInputError(`主机「${hostId}」的画像文件已损坏，无法合并`, "TOOL_INVALID_HOST");
   }
   if (!existing) {
     if (!input.displayName?.trim() || !input.os || typeof input.hasEvolver !== "boolean") {
-      throw new ToolLibraryInputError(`新主机「${hostId}」缺少必填字段：displayName/os/hasEvolver（远程未装插件主机传 hasEvolver: false）`);
+      throw new ToolLibraryInputError(`新主机「${hostId}」缺少必填字段：displayName/os/hasEvolver（远程未装插件主机传 hasEvolver: false）`, "TOOL_INVALID_HOST");
     }
   }
   const incomingTools = input.tools ?? [];

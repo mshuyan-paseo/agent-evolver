@@ -38,7 +38,9 @@ import {
   buildEvolutionPrompt,
   buildReviewerPrompt,
   parseEvolutionProposal,
+  selectLintRepairTargets,
 } from "./prompts.js";
+import { ToolLibraryInputError } from "../tool-library/types.js";
 import {
   isInvalidRunnerOutput,
   lintRepairFailureNote,
@@ -693,21 +695,43 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
   const stagingRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agent-evolver-stage-"));
   try {
     const stageAndCheckLint = (baseDir: string, candidate: EvolutionProposal) => {
-      const stage = (dest: string, item: EvolutionProposal) => {
+      const lintOpts = { extraDenylist: getGlobalDenylistPatterns(config) };
+      const stage = (dest: string, item: EvolutionProposal): { version: string; stageIssues: LintResult["issues"] } => {
+        const stageIssues: LintResult["issues"] = [];
         const prepare = () => {
           assertCurrentBase();
-          return stageGlobalProposal(packDir, dest, dateStr, item);
+          return stageGlobalProposal(packDir, dest, dateStr, item, {
+            onToolLibraryError: (issue) => { stageIssues.push(issue); },
+          });
         };
-        return opts.dryRun ? prepare() : withPackWriteLock(config, paths, prepare);
+        try {
+          const stagedVersion = opts.dryRun ? prepare() : withPackWriteLock(config, paths, prepare);
+          return { version: stagedVersion, stageIssues };
+        } catch (err) {
+          if (!(err instanceof ToolLibraryInputError)) throw err;
+          stageIssues.push({
+            severity: "error",
+            code: err.code ?? "TOOL_SCHEMA",
+            file: "tool-library/unknown",
+            message: err.message,
+          });
+          return { version: manifest.packVersion, stageIssues };
+        }
+      };
+      const checkLint = (dest: string, stageIssues: LintResult["issues"]): LintResult => {
+        const result = lintPack(dest, lintOpts);
+        if (!stageIssues.length) return result;
+        const issues = [...stageIssues, ...result.issues];
+        return { ...result, issues, ok: issues.every((issue) => issue.severity !== "error") };
       };
       const initialDir = path.join(baseDir, "initial");
-      let version = stage(initialDir, candidate);
-      const lintOpts = { extraDenylist: getGlobalDenylistPatterns(config) };
-      let currentLint = lintPack(initialDir, lintOpts);
+      const initialStaged = stage(initialDir, candidate);
+      let version = initialStaged.version;
+      let currentLint = checkLint(initialDir, initialStaged.stageIssues);
       let currentDir = initialDir;
       let currentProposal = candidate;
       let note = "";
-      return { stage, lintOpts, initialDir, version, currentLint, currentDir, currentProposal, note };
+      return { stage, checkLint, lintOpts, initialDir, version, currentLint, currentDir, currentProposal, note };
     };
 
     const runLintGate = async (baseDir: string, candidate: EvolutionProposal) => {
@@ -715,21 +739,27 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
       let { version, currentLint, currentDir, currentProposal, note } = state;
       if (!currentLint.ok) {
         const firstIssues = currentLint.issues.filter((issue) => issue.severity === "error").map((issue) => issue.code).join(", ");
-        try {
-          const repair = await runLintRepair(config.runner, {
-            mode: opts.mode, date: dateStr, originalProposal: currentProposal, lintIssues: currentLint.issues, coreMarkdown, manifest,
-          }, { paths, mockHandler: opts.mockHandler, beforeInvoke: () => assertEvolutionEnabled(config, paths), accountSession, runId: dateStr, execCli: opts.execCli });
-          const repaired = repair.parsed!;
-          const fresh = path.join(baseDir, "repaired");
-          version = state.stage(fresh, repaired);
-          currentLint = lintPack(fresh, state.lintOpts);
-          currentDir = fresh;
-          currentProposal = repaired;
-          usedFallback ||= repair.usedFallback;
-          runnerUsed = repair.runnerUsed;
-          note = "Lint repair " + (currentLint.ok ? "passed" : "failed") + " after: " + firstIssues;
-        } catch (error) {
-          note = lintRepairFailureNote(error, firstIssues, opts.propagateInvocationFailure);
+        const targets = selectLintRepairTargets(currentProposal, currentLint.issues);
+        if (targets.unrepairable) {
+          note = "Lint repair skipped (unrepairable issues): " + firstIssues;
+        } else {
+          try {
+            const repair = await runLintRepair(config.runner, {
+              mode: opts.mode, date: dateStr, originalProposal: currentProposal, lintIssues: currentLint.issues, coreMarkdown, manifest,
+            }, { paths, mockHandler: opts.mockHandler, beforeInvoke: () => assertEvolutionEnabled(config, paths), accountSession, runId: dateStr, execCli: opts.execCli });
+            const repaired = repair.parsed!;
+            const fresh = path.join(baseDir, "repaired");
+            const restaged = state.stage(fresh, repaired);
+            version = restaged.version;
+            currentLint = state.checkLint(fresh, restaged.stageIssues);
+            currentDir = fresh;
+            currentProposal = repaired;
+            usedFallback ||= repair.usedFallback;
+            runnerUsed = repair.runnerUsed;
+            note = "Lint repair " + (currentLint.ok ? "passed" : "failed") + " after: " + firstIssues;
+          } catch (error) {
+            note = lintRepairFailureNote(error, firstIssues, opts.propagateInvocationFailure);
+          }
         }
       }
       return { stagingPack: currentDir, nextVersion: version, lint: currentLint, proposal: currentProposal, lintRepairNote: note };

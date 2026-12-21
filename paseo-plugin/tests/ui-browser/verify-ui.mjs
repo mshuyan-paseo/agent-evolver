@@ -1,7 +1,7 @@
 /**
  * verify:ui — real-browser DOM render + real-click E2E gate (dispatch 82-B1, R26 G3).
  *
- * Runs the REAL agent-evolver settings screen inside the faithful Paseo 0.22.1
+ * Runs the REAL agent-evolver settings screen inside the faithful Paseo 0.22.2
  * PageLayout + Modal.Content shell (tests/ui-browser/browser-host.jsx) in
  * headless Chromium/Edge via playwright-core. Covers the fix-51d font-scale
  * requirement with REAL computed styles (getComputedStyle), the host modal
@@ -391,7 +391,8 @@ const openToolLibrary = async () => {
 const assertNoRawToolEnums = (text) => {
   const rawEnums = ['read-only', 'destructive', 'active', 'disabled', 'available', 'unavailable', 'degraded', 'preferred', 'gui', 'cli', 'mcp', 'browser', 'desktop-app', 'system', 'windows', 'linux', 'macos'];
   for (const raw of rawEnums) {
-    assert.ok(!new RegExp('\\b' + raw.replace(/-/g, '\\-') + '\\b').test(text), 'raw English enum leaked: ' + raw);
+    // Exclude hyphenated kebab-case tool IDs (e.g. container-cli), matching only standalone enums.
+    assert.ok(!new RegExp('(?<![A-Za-z0-9-])' + raw.replace(/-/g, '\\-') + '(?![A-Za-z0-9-])').test(text), 'raw English enum leaked: ' + raw);
   }
 };
 
@@ -488,6 +489,38 @@ test('R33 host profile tab shows installed and remote-backflow badges with Chine
   assert.ok(text.includes('优先'), 'preferred status must be Chinese');
   assert.ok(text.includes('可用'), 'available status must be Chinese');
   assert.ok(text.includes('不可用'), 'unavailable status must be Chinese');
+  assert.ok(text.includes('custom-linter'), 'uncatalogued remote backflow toolId must render');
+  assert.ok(text.includes('未建工具手册'), 'missing manual hint must render');
+  assert.ok(text.includes('2.1.0') && text.includes('仅静态检查'), 'version and notes must render');
+  assert.ok(text.includes('受限'), 'degraded status pill must render in Chinese');
+  assert.ok(!text.includes('暂无工具记录'), 'host with records must not misreport empty');
+  assertNoRawToolEnums(text);
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
+  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(consoleErrors, []);
+});
+
+test('G3-AE-03 deleting a referenced tool keeps its host profile record visible without empty placeholder', async () => {
+  await resetAndMount();
+  const dialog = await openToolLibrary();
+  await dialog.getByText('容器命令行', { exact: true }).first().waitFor({ state: 'visible' });
+  await dialog.getByRole('button', { name: '展开详情', exact: true }).nth(1).click();
+  await dialog.getByRole('button', { name: '删除工具', exact: true }).click();
+  const confirm = page.locator('[role="dialog"][aria-label="删除工具"]');
+  await confirm.waitFor({ state: 'visible' });
+  await confirm.getByRole('button', { name: '确认删除', exact: true }).click();
+  await confirm.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => {
+    const dialogEl = document.querySelector('[role="dialog"][aria-label="工具经验库"]');
+    return dialogEl && !dialogEl.innerText.includes('容器命令行');
+  });
+  await dialog.getByRole('tab', { name: '主机画像', exact: true }).click();
+  await dialog.getByText('container-cli', { exact: true }).first().waitFor({ state: 'visible' });
+  const text = await dialogText(dialog);
+  assert.ok(text.includes('未建工具手册'), 'deleted tool record must explain missing manual');
+  assert.ok(text.includes('可用') && text.includes('不可用'), 'host tool status pills must stay visible');
+  assert.ok(!text.includes('暂无工具记录'), 'must not render empty placeholder');
   assertNoRawToolEnums(text);
   await dialog.getByRole('button', { name: '关闭', exact: true }).click();
   await page.locator('[role="dialog"]').waitFor({ state: 'detached' });

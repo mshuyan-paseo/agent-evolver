@@ -736,25 +736,69 @@ export interface LintRepairPatch {
   /** Only the skill updates the repair rewrote; omitted ones stay unchanged. */
   skillUpdates?: EvolutionProposal["skillUpdates"];
   changelogBullets?: string[];
+  /** R33: only failing tool/host records offered for editing; omitted ones stay unchanged. */
+  toolExperienceProposals?: EvolutionProposal["toolExperienceProposals"];
+  hostToolProfileUpdates?: EvolutionProposal["hostToolProfileUpdates"];
+}
+
+export interface LintRepairTargets {
+  skillNames: string[];
+  changelog: boolean;
+  toolIds?: string[];
+  hostIds?: string[];
+  /** True when at least one error-level issue cannot be fixed by rewriting this proposal. */
+  unrepairable?: boolean;
 }
 
 /** Raised before any runner call when the editable payload cannot be sent intact. */
 export class LintRepairPromptError extends Error {}
 
 const pathSegments = (file: string) => file.split(/[\\/]+/).filter(Boolean);
+const TOOL_KEBAB_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const UNREPAIRABLE_LINT_CODES = new Set([
+  "TOOL_SYMLINK",
+  "TOOL_UNEXPECTED_ENTRY",
+  "LEAK_SYMLINK_ESCAPE",
+  "TOOL_SCRIPT_NOT_VERIFIED",
+]);
 
 /** Map error-level lint issues to the proposal parts that produced the failing files. */
 export function selectLintRepairTargets(
   proposal: EvolutionProposal,
   issues: LintResult["issues"],
-): { skillNames: string[]; changelog: boolean } {
+): LintRepairTargets {
   const names = proposal.skillUpdates.map((item) => item.name);
+  const proposalTools = proposal.toolExperienceProposals ?? [];
+  const proposalHosts = proposal.hostToolProfileUpdates ?? [];
   const skills = new Set<string>();
+  const toolIds = new Set<string>();
+  const hostIds = new Set<string>();
   let changelog = false;
   let unmapped = false;
-  for (const issue of issues.filter((item) => item.severity === "error")) {
+  let unrepairable = false;
+  const errorIssues = issues.filter((item) => item.severity === "error");
+  for (const issue of errorIssues) {
+    if (UNREPAIRABLE_LINT_CODES.has(issue.code)) { unrepairable = true; continue; }
     const segments = pathSegments(issue.file);
     const base = segments.at(-1) ?? "";
+    if (segments[0] === "tool-library") {
+      if (segments[1] === "tools" && segments[2]) {
+        const key = segments[2];
+        const match = proposalTools.find((item) => item.tool.id === key || item.tool.id.trim() === key);
+        if (match && TOOL_KEBAB_RE.test(match.tool.id)) toolIds.add(match.tool.id);
+        else unrepairable = true;
+        continue;
+      }
+      if (segments[1] === "hosts" && segments[2]) {
+        const key = segments[2].replace(/\.json$/i, "");
+        const match = proposalHosts.find((item) => item.host.hostId === key || item.host.hostId.trim() === key);
+        if (match && TOOL_KEBAB_RE.test(match.host.hostId)) hostIds.add(match.host.hostId);
+        else unrepairable = true;
+        continue;
+      }
+      unrepairable = true;
+      continue;
+    }
     if (base === "CHANGELOG.md") { changelog = true; continue; }
     const owner = names.find((name) => segments.includes(name) || base.replace(/\.md$/i, "") === name);
     if (owner) { skills.add(owner); continue; }
@@ -762,15 +806,37 @@ export function selectLintRepairTargets(
     if (/\.json$/i.test(base) || segments.length === 1) continue;
     unmapped = true;
   }
-  return unmapped ? { skillNames: names, changelog: true } : { skillNames: names.filter((name) => skills.has(name)), changelog };
+  const selectedSkills = unmapped ? names : names.filter((name) => skills.has(name));
+  const selectedChangelog = unmapped ? true : changelog;
+  const selectedTools = proposalTools.map((item) => item.tool.id).filter((id) => toolIds.has(id));
+  const selectedHosts = proposalHosts.map((item) => item.host.hostId).filter((id) => hostIds.has(id));
+  if (errorIssues.length > 0 && proposal.principleChanges.length === 0 &&
+      selectedSkills.length === 0 && !selectedChangelog && selectedTools.length === 0 && selectedHosts.length === 0) {
+    unrepairable = true;
+  }
+  return {
+    skillNames: selectedSkills,
+    changelog: selectedChangelog,
+    ...(selectedTools.length ? { toolIds: selectedTools } : {}),
+    ...(selectedHosts.length ? { hostIds: selectedHosts } : {}),
+    ...(unrepairable ? { unrepairable: true } : {}),
+  };
 }
 
 export function buildLintRepairPrompt(ctx: LintRepairContext): string {
   const targets = selectLintRepairTargets(ctx.originalProposal, ctx.lintIssues);
+  const editableTools = targets.toolIds?.length
+    ? (ctx.originalProposal.toolExperienceProposals ?? []).filter((item) => targets.toolIds!.includes(item.tool.id))
+    : undefined;
+  const editableHosts = targets.hostIds?.length
+    ? (ctx.originalProposal.hostToolProfileUpdates ?? []).filter((item) => targets.hostIds!.includes(item.host.hostId))
+    : undefined;
   const editable: LintRepairPatch = {
     principleChanges: ctx.originalProposal.principleChanges,
     skillUpdates: ctx.originalProposal.skillUpdates.filter((item) => targets.skillNames.includes(item.name)),
     ...(targets.changelog ? { changelogBullets: ctx.originalProposal.changelogBullets } : {}),
+    ...(editableTools?.length ? { toolExperienceProposals: editableTools } : {}),
+    ...(editableHosts?.length ? { hostToolProfileUpdates: editableHosts } : {}),
   };
   const untouchedSkills = ctx.originalProposal.skillUpdates
     .map((item) => item.name).filter((name) => !targets.skillNames.includes(name));
@@ -783,11 +849,12 @@ export function buildLintRepairPrompt(ctx: LintRepairContext): string {
       "仅修正下列 lint 问题，所需内容均已在下方给出，不要读取本地文件或调用工具。",
       EVIDENCE_DATA_BOUNDARY,
       "规则：\n" +
-        "1. 只返回一个 JSON 对象，字段仅限 principleChanges、skillUpdates、changelogBullets；其他字段一律忽略。\n" +
+        "1. 只返回一个 JSON 对象，字段仅限 principleChanges、skillUpdates、changelogBullets、toolExperienceProposals、hostToolProfileUpdates；其他字段一律忽略。\n" +
         "2. principleChanges：必须按原顺序完整返回全部条目，不得增删条目或修改 id、action、targetMistakeClass、replacesIds；只改写导致问题的文本字段。\n" +
         "3. skillUpdates：只返回你修改过的条目（name 必须来自“可编辑提案”），未返回的条目原样保留。\n" +
         "4. changelogBullets：仅当“可编辑提案”中给出且需要修改时返回完整列表；保持通俗中文、每条一句话。\n" +
-        "5. 超预算时压缩到上限的 85% 以内留出余量（单条原则正文上限 " + HARD_MAX_PRINCIPLE_CHINESE_CHARS +
+        "5. toolExperienceProposals / hostToolProfileUpdates：仅当“可编辑提案”中给出时按 tool.id / host.hostId 原样匹配返回修复后的条目，不得增删或改写 id；补齐必填字段（notFor/fingerprints/playbook/displayName/合法 ISO verifiedAt），严禁泄露邮箱/凭据/私钥/个人路径/私网地址，严禁把未实测脚本伪造为 verified: true。\n" +
+        "6. 超预算时压缩到上限的 85% 以内留出余量（单条原则正文上限 " + HARD_MAX_PRINCIPLE_CHINESE_CHARS +
         " 个中文字符，建议不超过 " + RECOMMENDED_PRINCIPLE_CHINESE_CHARS + " 字）；移除泄露词；补齐 触发/动作/反模式/自检。",
       "## Lint issues\n" + data.json(ctx.lintIssues),
       "## Editable proposal\n" + editableJson,
@@ -803,7 +870,7 @@ export function buildLintRepairPrompt(ctx: LintRepairContext): string {
 /** Validate only the fields a lint repair is allowed to return. */
 export function parseLintRepairPatch(rawOutput: string): LintRepairPatch {
   const obj = parseRunnerObject(rawOutput);
-  if (!["principleChanges", "skillUpdates", "changelogBullets"].some((field) => Object.hasOwn(obj, field))) {
+  if (!["principleChanges", "skillUpdates", "changelogBullets", "toolExperienceProposals", "hostToolProfileUpdates"].some((field) => Object.hasOwn(obj, field))) {
     throw new Error("Runner response is missing a recognized proposal field");
   }
   validateProposalLists(obj, ["principleChanges", "skillUpdates"]);
@@ -811,18 +878,25 @@ export function parseLintRepairPatch(rawOutput: string): LintRepairPatch {
     ...(Array.isArray(obj.principleChanges) ? { principleChanges: obj.principleChanges as LintRepairPatch["principleChanges"] } : {}),
     ...(Array.isArray(obj.skillUpdates) ? { skillUpdates: obj.skillUpdates as LintRepairPatch["skillUpdates"] } : {}),
     ...(isStringList(obj.changelogBullets) ? { changelogBullets: obj.changelogBullets as string[] } : {}),
+    ...(Array.isArray(obj.toolExperienceProposals) ? { toolExperienceProposals: obj.toolExperienceProposals as LintRepairPatch["toolExperienceProposals"] } : {}),
+    ...(Array.isArray(obj.hostToolProfileUpdates) ? { hostToolProfileUpdates: obj.hostToolProfileUpdates as LintRepairPatch["hostToolProfileUpdates"] } : {}),
   };
 }
 
 /**
  * Merge a lint repair onto the original proposal. A repair cannot add, drop or
  * reorder operations, and every part it was not offered (evidence, hardening
- * suggestions, bump level, summaries, non-target skills) keeps its original text.
+ * suggestions, bump level, summaries, non-target skills/tools/hosts) keeps its original text.
  */
 export function acceptLintRepair(
   original: EvolutionProposal,
   repaired: LintRepairPatch,
-  editable: { skillNames: string[]; changelog: boolean } = { skillNames: original.skillUpdates.map((item) => item.name), changelog: true },
+  editable: LintRepairTargets = {
+    skillNames: original.skillUpdates.map((item) => item.name),
+    changelog: true,
+    ...(original.toolExperienceProposals?.length ? { toolIds: original.toolExperienceProposals.map((item) => item.tool.id) } : {}),
+    ...(original.hostToolProfileUpdates?.length ? { hostIds: original.hostToolProfileUpdates.map((item) => item.host.hostId) } : {}),
+  },
 ): EvolutionProposal {
   const key = (item: EvolutionProposal["principleChanges"][number]) =>
     JSON.stringify([item.id, item.action, item.targetMistakeClass, item.replacesIds ?? []]);
@@ -842,11 +916,41 @@ export function acceptLintRepair(
     // Parts that were not offered for editing keep their original text even if echoed back.
     if (editable.skillNames.includes(item.name)) repairedSkills.set(item.name, item);
   }
+  const originalTools = original.toolExperienceProposals ?? [];
+  const originalToolIds = originalTools.map((item) => item.tool.id);
+  const allowedTools = editable.toolIds ?? [];
+  const repairedTools = new Map<string, NonNullable<EvolutionProposal["toolExperienceProposals"]>[number]>();
+  const seenTools = new Set<string>();
+  for (const item of repaired.toolExperienceProposals ?? []) {
+    if (!originalToolIds.includes(item.tool.id) || seenTools.has(item.tool.id)) {
+      throw new Error("Lint repair changed the proposal's tool experience scope");
+    }
+    seenTools.add(item.tool.id);
+    if (allowedTools.includes(item.tool.id)) repairedTools.set(item.tool.id, item);
+  }
+  const originalHosts = original.hostToolProfileUpdates ?? [];
+  const originalHostIds = originalHosts.map((item) => item.host.hostId);
+  const allowedHosts = editable.hostIds ?? [];
+  const repairedHosts = new Map<string, NonNullable<EvolutionProposal["hostToolProfileUpdates"]>[number]>();
+  const seenHosts = new Set<string>();
+  for (const item of repaired.hostToolProfileUpdates ?? []) {
+    if (!originalHostIds.includes(item.host.hostId) || seenHosts.has(item.host.hostId)) {
+      throw new Error("Lint repair changed the proposal's host tool profile scope");
+    }
+    seenHosts.add(item.host.hostId);
+    if (allowedHosts.includes(item.host.hostId)) repairedHosts.set(item.host.hostId, item);
+  }
   return {
     ...original,
     changelogBullets: (editable.changelog ? repaired.changelogBullets : undefined) ?? original.changelogBullets,
     principleChanges,
     skillUpdates: original.skillUpdates.map((item) => repairedSkills.get(item.name) ?? item),
+    ...(original.toolExperienceProposals
+      ? { toolExperienceProposals: originalTools.map((item) => repairedTools.get(item.tool.id) ?? item) }
+      : {}),
+    ...(original.hostToolProfileUpdates
+      ? { hostToolProfileUpdates: originalHosts.map((item) => repairedHosts.get(item.host.hostId) ?? item) }
+      : {}),
   };
 }
 
@@ -869,13 +973,16 @@ export function buildReviewerRepairPrompt(ctx: ReviewerRepairContext): string {
   const scopeLabel = ctx.scope === "project"
     ? `项目规则（${ctx.projectName ?? "project"}，仅允许 PP-* 原则与 project-* Skill）`
     : "全局通用规则（仅允许 P-* 原则，严禁项目/业务专名与路径）";
+  const clearHint = ctx.scope === "global"
+    ? "清空 principleChanges、skillUpdates、toolExperienceProposals 和 hostToolProfileUpdates"
+    : "清空 principleChanges 和 skillUpdates";
   return buildBudgetedPrompt((data) => [
     `# 独立复核修订 — ${ctx.mode} / ${data.text(ctx.date)}（${data.text(scopeLabel)}）\n` + INTERNAL_EVOLVER_MARKER,
     "独立复核审校（Reviewer）拒绝了上一版演进提案。请严格针对每一条 blockingIssues 修改提案并保留仍成立的部分。",
     EVIDENCE_DATA_BOUNDARY,
     "要求：\n" +
       "1. 彻底消除所有泄露词、过拟合（无独立 session 支撑的晋升必须撤回或降级为 incubate）、预算超限、微结构缺失、demote 丢失指导或过度保守副作用。\n" +
-      "2. 若某条变更无法在现有证据下满足审查标准，应直接移除该条变更；若所有规则修改都不成熟，请把 bumpLevel 设为 \"none\"、清空 principleChanges 和 skillUpdates，仅保留 analysisSummary 与 l0ToL3Findings（recommendedAction 设为 incubate 或 no_change）。\n" +
+      `2. 若某条变更无法在现有证据下满足审查标准，应直接移除该条变更；若所有规则修改都不成熟，请把 bumpLevel 设为 "none"、${clearHint}，仅保留 analysisSummary 与 l0ToL3Findings（recommendedAction 设为 incubate 或 no_change）。\n` +
       "3. 仅输出一个完整合法的 JSON 演进提案（与原提案相同 Schema，不要输出解释文本）。",
     "## Reviewer 阻塞问题与备注\n" + data.json({
       blockingIssues: ctx.reviewerFeedback.blockingIssues,
@@ -970,7 +1077,7 @@ ${data.json(ctx.scorecard)}
 \`\`\`
 
 ## 逐项审查清单
-1. 零泄露：暂存内容不得出现项目名、公司名、仓库路径、主机名、账号、密钥、内网地址或特定业务词。
+1. 零泄露（双区口径）：\`CORE.md\`、\`skills/\`、\`manifest.json\`、\`CHANGELOG.md\` 仍不得出现项目名、公司名、仓库路径、主机名、账号、密钥、内网地址、软件名或特定业务词；\`tool-library/\`（即提案中的 \`toolExperienceProposals\` 与 \`hostToolProfileUpdates\`）为按需工具经验库，允许出现通用软件名作为经验数据，但严查零凭据/密钥/明文邮箱/私钥/禁用代理端口/个人路径/私网地址/UNC/内网域名，同时必须具备非空 \`notFor\` 防串用边界与强指纹，脚本必须 \`verified: true\` 且非只读脚本必须 \`requiresAuth: true\`，绝不得把工具实操经验写入 \`CORE.md\`。
 2. 过拟合：normal 失误晋升必须有 >= 2 个独立 session 复现证据；high 严重度允许 >= 1 个；单次偶发报错不得直接晋升。
 3. 微结构完整：每条新增/改写原则必须包含非空的 触发/动作/反模式/自检。
 4. demote 安全：必须给出 demoteToSkill 与 demotedGuidance，操作细则完整迁入目标 Skill，无指导丢失。

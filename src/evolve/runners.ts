@@ -284,7 +284,7 @@ export async function runLintRepair(
 // Messages raised by our own validators; they never embed runner output.
 const SAFE_LINT_REPAIR_ERRORS = [
   /^Invalid proposal [A-Za-z0-9]+$/,
-  /^Lint repair (?:changed the proposal's (?:operation scope or principle order|skill update scope)|editable proposal exceeds the prompt budget)$/,
+  /^Lint repair (?:changed the proposal's (?:operation scope or principle order|skill update scope|tool experience scope|host tool profile scope)|editable proposal exceeds the prompt budget)$/,
   /^Runner response (?:must be a JSON object|is missing a recognized proposal field)$/,
   /^Could not locate JSON object in runner response$/,
 ];

@@ -380,7 +380,25 @@ test("R33 contribute registers evolver.tool-library and gates reads vs writes", 
   const del = await handler!({ action: "delete", hostId: "remote-build" }, ctx) as { ok: boolean };
   assert.equal(del.ok, true);
 
-  // Invalid settings: reads degrade to a structured error, writes refuse outright.
+  // Invalid settings: isolate AGENT_EVOLVER_HOME to a failing sandbox stub so
+  // readValues()'s fallback never escapes into a real host installation.
+  const fallbackHome = path.join(sandbox.root, "fallback-home");
+  const fallbackCli = path.join(fallbackHome, "stub-fail-cli.mjs");
+  fs.mkdirSync(path.join(fallbackHome, "private"), { recursive: true });
+  fs.writeFileSync(
+    fallbackCli,
+    "process.stdout.write(JSON.stringify({ ok: false, error: '核心未初始化' }) + '\\n'); process.exit(1);\n",
+  );
+  fs.writeFileSync(
+    path.join(fallbackHome, "private", "runtime.json"),
+    JSON.stringify({ schemaVersion: 1, cliEntryPath: fallbackCli }),
+  );
+  const previousHome = process.env.AGENT_EVOLVER_HOME;
+  process.env.AGENT_EVOLVER_HOME = fallbackHome;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.AGENT_EVOLVER_HOME;
+    else process.env.AGENT_EVOLVER_HOME = previousHome;
+  });
   settingsState = { status: "invalid", values: null };
   const degraded = await handler!({ action: "list" }, ctx) as { ok: boolean; error?: string };
   assert.equal(degraded.ok, false);
