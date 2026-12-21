@@ -189,11 +189,11 @@ function HostCard({ host, hostId, displayName, theme, onDeleteHost }: {
     {profile.isFetching && <SettingsRow label="读取中…" />}
     {data?.ok === false && <SettingsRow label="无法读取主机画像" error={data.error} />}
     {data?.ok && data.mode === "host-profile" && <View>
-      {(data.hostTools ?? []).map((tool) =>
+      {(data.tools ?? []).map((tool) =>
         <FieldRow key={tool.id} label={tool.name} hint={tool.summary} theme={theme}>
-          <HostStatusPill status={tool.hostStatus} theme={theme} />
+          {tool.hostStatus ? <HostStatusPill status={tool.hostStatus} theme={theme} /> : <Pill label="状态未知" tone="muted" theme={theme} />}
         </FieldRow>)}
-      {!(data.hostTools ?? []).length && <FieldRow label="暂无工具记录" theme={theme} />}
+      {!(data.tools ?? []).length && <FieldRow label="暂无工具记录" theme={theme} />}
     </View>}
   </SettingsCard>;
 }

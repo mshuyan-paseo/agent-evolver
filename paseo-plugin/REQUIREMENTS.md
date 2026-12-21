@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-21`（派单 107-B：R33 独立按需工具经验库与跨主机工具画像）
+- 最后更新：`2026-12-21`（派单 109-A：终审四项清零 AE-108A-01..04）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -213,6 +213,8 @@
   - `tests/ui-browser/verify-ui.mjs` :: `R32 legacy report with details blocks renders zero raw HTML tags`
   - `tests/ui-browser/verify-ui.mjs` :: `R32 methodology principles and candidates show plain Chinese labels without raw enums`
   - `tests/ui-browser/verify-ui.mjs` :: `R32 history tab groups versions into cards with older versions folded`
+  - `../test/r32-label-drift.test.ts` :: `AE-108A-04 CLI and plugin mistake-class maps are identical key-by-key value-by-value`
+  - `../test/r32-label-drift.test.ts` :: `AE-108A-04 both normalization paths agree on case / space / underscore / hyphen inputs`
 
 ### REQ-14：独立按需工具经验库与跨主机工具画像（双区 lint、防串用、原子落盘、通俗管理视图）
 - 状态：`active`
@@ -253,6 +255,12 @@
   - `tests/ui-browser/verify-ui.mjs` :: `R33 host filter narrows the tool list and includes the remote host without the plugin`
   - `tests/ui-browser/verify-ui.mjs` :: `R33 real clicks disable and enable a script, and delete one behind a Confirm dialog`
   - `tests/ui-browser/verify-ui.mjs` :: `R33 host profile tab shows installed and remote-backflow badges with Chinese tool statuses`
+  - `../test/r33-cross-layer-contract.test.ts` :: `AE-108A-01 real store read outputs all satisfy the real plugin RPC output schema`
+  - `../test/r33-cross-layer-contract.test.ts` :: `AE-108A-01 real store write returns satisfy the real plugin RPC output schema`
+  - `../test/r33-tool-library.test.ts` :: `AE-108A-02 staging fs failure keeps a safe Chinese summary + errno, never absolute paths`
+  - `../test/r33-tool-library.test.ts` :: `AE-108A-02 apply (rename) failure keeps a safe Chinese summary + errno, never absolute paths`
+  - `../test/r33-tool-library.test.ts` :: `AE-108A-02 errno extraction traverses cause and AggregateError; unknown errors get a fixed fallback`
+  - `../test/r33-tool-library.test.ts` :: `AE-108A-02 ToolLibraryInputError Chinese validation messages are preserved`
 
 ## 非目标与显式取舍
 
@@ -263,6 +271,7 @@
 
 ## 需求变更记录
 
+- `2026-12-21`（派单 109-A）：终审四项清零（AE-108A-01..04，仅推 dev 不发版）。AE-108A-01（必修）：以根仓 `src/tool-library/store.ts` 为唯一权威契约对齐插件读取路径——`shared/contracts.ts` 的 `evolverToolLibraryRpc.output.error` 改为 `nullable().optional()`（真实读成功不含 error）、删除虚构 `hostTools` 字段统一复用 `tools`（`toolSummarySchema.hostStatus` 可选承接 list 与 host-profile）；`tool-library-modal.tsx` HostCard 改读 `data.tools` 并对缺失 hostStatus 防御性回退；彻底消除失真替身（单测 mock、UI 结构 setup、真实浏览器夹具均严格镜像真实 CLI 输出，读成功去 error/hostTools/list mode）；新增根仓真实跨层契约回归 `test/r33-cross-layer-contract.test.ts`（真实 store 输出直喂真实 RPC schema，覆盖 detail/comparison/host-profile/empty/失败与写返回）。AE-108A-02（建议）：`src/tool-library/store.ts` 提取统一安全错误摘要 `safeWriteFailure`/`extractErrno`，保留 ToolLibraryInputError 中文校验消息，其余错误绝不拼接原始 error.message，仅白名单 errno（支持 cause/AggregateError 有界遍历）+固定中文兜底，覆盖 stagePackWrite/stagedWrite 全部错误出口；新增 4 条先红后绿负向回归（Windows 盘符/POSIX home 路径、cause/AggregateError、无 errno 兜底、InputError 保留）。AE-108A-03（建议）：OVERVIEW 现时态同步概览工具经验库入口、对话 AI 工具五工具与新增「工具经验库」小节。AE-108A-04（可选）：导出插件端 MISTAKE_CLASS_LABELS，新增根仓 `test/r32-label-drift.test.ts` 跨文件 deepStrictEqual 漂移守卫（59 条逐键逐值 + normalizeKey 行为一致）。先红后绿（红基线 artifacts/wave6/fix-109a/red-baseline.txt）；REQ-13/REQ-14 补绑新测试，既有安全/脱敏/功能断言零削弱。对应提交：dispatch 109-A dev（仅推 dev 不发版）。
 - `2026-12-21`（派单 107-B）：R33 独立按需工具经验库与跨主机工具画像。根仓新增 `src/tool-library/`（types/lint/store）：双区 lint（tool-library/ 放行软件名但零泄露更严：明文邮箱/端口 7897/PEM/符号链接含 Git 索引条目；schema 与磁盘一致性硬门禁），store 写操作隔离暂存→完整 lintPack→原子换入 tool-library/→Git chore(tool-library) 提交（v2 记 recordAppliedRuleChange），失败零落盘通俗中文错误；lookup 防串用三态（detail/comparison/host-profile）与脚本授权说明；CLI 新增 tool-library list/lookup/record/toggle/delete（record 无 --file 走 stdin）。同步安全：pack-paths 与 gitExportRefToDir（rejectSymlinksUnder 扩展为多根）拒绝 tool-library 符号链接，targets 增加绝不部署断言，reconcile/forward-revert 核实兼容。进化通道：EvolutionProposal 新增可选 toolExperienceProposals/hostToolProfileUpdates（旧提案 100% 兼容），提示词与解析校验，stageGlobalProposal 支持纯工具提案且 CORE.md 不变，evolver/candidates 无改动判断纳入工具更新。插件新增 server/tool-library.ts 薄桥接（record 走 sensitiveStdin + 新增向后兼容 parseNonZeroStdout 选项取回结构化中文错误、stderr 仍隐藏）、2 个 MCP 工具（evolver_tool_lookup/evolver_tool_record，复用 FREE_TEXT_LIMITS 与能力裁剪）、evolver.tool-library RPC（list/read 读门、toggle/delete 写门）、通俗标签（分类/平台/副作用/主机状态/启停）、tool-library-modal.tsx 管理视图（工具与脚本/主机画像两 Tab，防串用边界、脚本授权徽标、真实启停与 Confirm 删除、远程回流徽标、手册字号缩放）与总览「工具经验库」卡片；设置屏 4 顶 Tab 与方法论弹窗 4 内 Tab 零改动。新增 REQ-14 与 26 条绑定（含 4 条真实浏览器 E2E）、REQ-01 升级为五工具并补绑 3 条；先红后绿（红基线 artifacts/wave5/r33-ae/red-baseline.txt）。因新契约同步更新既有测试断言（evolver-bridge 的 RPC 注册清单、提示行数与工具列表），未削弱任何安全/脱敏/功能断言；REQ-04/REQ-13 全部回归零变化。对应提交：dispatch 107-B dev（仅推 dev 不发版）。
 - `2026-12-21`（派单 107-A）：R32 用户展示内容通俗化、精简、卡片化与折叠细节。生成端新增 `src/evolve/plain-labels.ts` 单一权威通俗标签（失误类别/账号来源/额度措辞，未知类别保留原样）；进化报告重点置顶、依据类别中文化、上一版覆盖/账号轨迹/推送/诊断明细折叠进单一 `<details><summary>展开详细记录</summary>`，去除 `(provider)`/`(live)`/`(cached)`/`quota exhausted` 裸英文；retro/journal 账号渲染同步；全局与项目提示词新增统一 `PLAIN_OUTPUT_STYLE` 通俗文风约束。`ReportMetadata` 结构、脱敏白名单与 `manualIntervention` 过滤不变。展示端新增 `paseo-plugin/shared/plain-labels.ts`（标签 + 新旧报告/新旧 CHANGELOG/CORE 原则四要素解析，`<details>` 剥离零裸标签）；报告弹窗结论卡片化 + 次要细节默认折叠真实点击展开；规则弹窗原则/候选中文徽标与分类、单条原则展开四要素、加固建议中文标签、历史 Tab 版本卡片时间线（最近 5 版，更早版本与原始 CHANGELOG 默认折叠）；进化详情先通俗结论后折叠 JSON；运行记录技术明细/项目评分卡 JSON 折叠、审批动作词中文化。新增 REQ-13 与 12 条测试绑定（含 4 条真实浏览器 E2E）；先红后绿（红基线 `artifacts/wave5/r32-ae/red-baseline.txt`）。因新文案契约同步更新既有旧测试：`test/r3-f1-report-detail.test.ts`（折叠块标题、quota 摘要）、`test/r4-f6-report-detail.test.ts`（quota 摘要）、`test/r6-f1-p11-flow.test.ts`（账号措辞）、`tests/ui-browser/verify-ui.mjs` 与夹具（内 Tab 定位、模态版本号），未削弱任何安全/脱敏/功能断言；REQ-04 全部回归零变化。对应提交：dispatch 107-A dev（仅推 dev 不发版）。
 - `2026-12-21`（派单 102-B）：AE-F1 根治 configGet 并行工作区分页无时间帽的残留缺口（101-F3 终审立项，非上轮引入）——`getEvolverConfig` 入口建立统一 25s 绝对总截止时间（`CONFIG_GET_TOTAL_TIMEOUT_MS`，与两段 CLI 5s+20s 一致），传入 `listWorkspaces` 与空项目合并：每页翻页前检查剩余时间、单页调用经 `beforeDeadline` 受剩余时间有界等待，超时优雅降级保留已收集/空列表并记录非致命告警，宿主慢/挂起时 configGet 仍严格 <30s。新增 3 项最坏时序对抗回归（挂起页、慢页累计超预算、25s 常量契约；先红后绿：旧代码挂起不返回/36s 超帽红 → 修后 25s 内有界降级绿）。AE-F2 将 3 处旧 `>=0.21.5 / 0.21.5 SDK` 现时态源码注释对齐 `>=0.22.0 / 0.22.1`（index.server.ts / agent-tools.ts / types.ts），横扫另对齐 tests/evolver-bridge.test.ts 1 处现时态旧底线注释；带日期的历史核验记录与母版同步门禁脚本示例原文不动。REQ-09 新增验收 3、REQ-12 验收 3 增补并补绑 3 条新测试。对应提交：dispatch 102-B dev 修复（仅推 dev 不发版）。

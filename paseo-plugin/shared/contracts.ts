@@ -728,9 +728,12 @@ export const evolverToolLibraryRpc = defineRpc({
     hostStatuses: z.array(toolHostStatusSchema).optional(),
     candidates: z.array(toolComparisonCandidateSchema).optional(),
     host: hostProfileSchema.optional(),
-    hostTools: z.array(toolSummarySchema.extend({ hostStatus: hostToolStatusSchema })).optional(),
     message: z.string().optional(),
-    error: z.string().nullable(),
+    // Mirrors the real CLI store output: read successes (list/detail/comparison/
+    // host-profile/empty) carry NO error; write results carry error: string|null;
+    // failures carry error: string. host-profile tool list reuses `tools` above
+    // (each item may carry hostStatus) — there is no separate hostTools field.
+    error: z.string().nullable().optional(),
   }),
 });
 export type EvolverToolLibraryInput = z.input<typeof evolverToolLibraryRpc.input>;

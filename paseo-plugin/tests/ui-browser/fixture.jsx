@@ -213,28 +213,28 @@ controls.rpcImpls['evolver.tool-library'] = async (input) => {
     const tools = toolLibraryState.tools
       .filter((tool) => !host || host.tools.some((record) => record.toolId === tool.id))
       .map((tool) => toolSummary(tool, host?.tools.find((record) => record.toolId === tool.id)?.status));
-    return evolverToolLibraryRpc.output.parse({
-      ok: true, mode: 'list', tools,
+    // Mirror the real CLI list output: no mode, no error on success.
+    return {
+      ok: true, tools,
       hosts: toolLibraryState.hosts.map((h) => ({ hostId: h.hostId, displayName: h.displayName, os: h.os, hasEvolver: h.hasEvolver, toolCount: h.tools.length, updatedAt: h.updatedAt })),
-      error: null,
-    });
+    };
   }
   if (parsed.action === 'read') {
     if (parsed.host) {
       const host = toolLibraryState.hosts.find((h) => h.hostId === parsed.host);
-      if (!host) return evolverToolLibraryRpc.output.parse({ ok: false, error: '未找到主机「' + parsed.host + '」' });
-      return evolverToolLibraryRpc.output.parse({
+      if (!host) return { ok: false, error: '未找到主机「' + parsed.host + '」' };
+      // Mirror the real CLI host-profile output: tool list field is `tools`.
+      return {
         ok: true, mode: 'host-profile', host,
-        hostTools: host.tools.flatMap((record) => {
+        tools: host.tools.flatMap((record) => {
           const tool = toolLibraryState.tools.find((t) => t.id === record.toolId);
           return tool ? [{ ...toolSummary(tool), hostStatus: record.status }] : [];
         }),
-        error: null,
-      });
+      };
     }
     const tool = toolLibraryState.tools.find((t) => t.id === parsed.id);
-    if (!tool) return evolverToolLibraryRpc.output.parse({ ok: false, error: '未找到工具「' + parsed.id + '」' });
-    return evolverToolLibraryRpc.output.parse({
+    if (!tool) return { ok: false, error: '未找到工具「' + parsed.id + '」' };
+    return {
       ok: true, mode: 'detail', tool, playbook: tool.playbook,
       scripts: tool.scripts.map((s) => ({
         ...s, authNote: s.sideEffect === 'read-only' ? '只读脚本，可直接复用' : '有副作用脚本，使用前必须确认在当前会话授权范围内',
@@ -243,37 +243,36 @@ controls.rpcImpls['evolver.tool-library'] = async (input) => {
         const record = host.tools.find((r) => r.toolId === tool.id);
         return record ? [{ hostId: host.hostId, displayName: host.displayName, hasEvolver: host.hasEvolver, status: record.status }] : [];
       }),
-      error: null,
-    });
+    };
   }
   if (parsed.action === 'toggle') {
     const tool = toolLibraryState.tools.find((t) => t.id === parsed.toolId);
-    if (!tool) return evolverToolLibraryRpc.output.parse({ ok: false, error: '未找到工具「' + parsed.toolId + '」' });
+    if (!tool) return { ok: false, error: '未找到工具「' + parsed.toolId + '」' };
     if (parsed.scriptId) {
       const script = tool.scripts.find((s) => s.id === parsed.scriptId);
-      if (!script) return evolverToolLibraryRpc.output.parse({ ok: false, error: '未找到脚本「' + parsed.scriptId + '」' });
+      if (!script) return { ok: false, error: '未找到脚本「' + parsed.scriptId + '」' };
       script.status = parsed.status;
     } else {
       tool.status = parsed.status;
     }
-    return evolverToolLibraryRpc.output.parse({ ok: true, message: '已切换状态', error: null });
+    return { ok: true, message: '已切换状态', error: null };
   }
   if (parsed.hostId) {
     const index = toolLibraryState.hosts.findIndex((h) => h.hostId === parsed.hostId);
-    if (index < 0) return evolverToolLibraryRpc.output.parse({ ok: false, error: '未找到主机「' + parsed.hostId + '」' });
+    if (index < 0) return { ok: false, error: '未找到主机「' + parsed.hostId + '」' };
     toolLibraryState.hosts.splice(index, 1);
-    return evolverToolLibraryRpc.output.parse({ ok: true, message: '已删除主机画像', error: null });
+    return { ok: true, message: '已删除主机画像', error: null };
   }
   const tool = toolLibraryState.tools.find((t) => t.id === parsed.toolId);
-  if (!tool) return evolverToolLibraryRpc.output.parse({ ok: false, error: '未找到工具「' + parsed.toolId + '」' });
+  if (!tool) return { ok: false, error: '未找到工具「' + parsed.toolId + '」' };
   if (parsed.scriptId) {
     const index = tool.scripts.findIndex((s) => s.id === parsed.scriptId);
-    if (index < 0) return evolverToolLibraryRpc.output.parse({ ok: false, error: '未找到脚本「' + parsed.scriptId + '」' });
+    if (index < 0) return { ok: false, error: '未找到脚本「' + parsed.scriptId + '」' };
     tool.scripts.splice(index, 1);
-    return evolverToolLibraryRpc.output.parse({ ok: true, message: '已删除脚本', error: null });
+    return { ok: true, message: '已删除脚本', error: null };
   }
   toolLibraryState.tools.splice(toolLibraryState.tools.indexOf(tool), 1);
-  return evolverToolLibraryRpc.output.parse({ ok: true, message: '已删除工具', error: null });
+  return { ok: true, message: '已删除工具', error: null };
 };
 
 let root = null;

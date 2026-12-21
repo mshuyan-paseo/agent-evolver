@@ -56,10 +56,9 @@ const DETAIL_RESULT = {
   playbook: "# 无头浏览器操作手册\n\n先确认地址再运行。\n",
   scripts: [{ ...DETAIL_TOOL.scripts[0], authNote: "只读脚本，可直接复用" }],
   hostStatuses: [{ hostId: "office-pc", displayName: "公司台式机", hasEvolver: true, status: "preferred" }],
-  error: null,
 };
 const LIST_RESULT = {
-  ok: true, mode: "list",
+  ok: true,
   tools: [{
     id: "headless-browser", name: "无头浏览器", category: "browser",
     summary: "用真实浏览器内核跑页面验证与截图", status: "active", platforms: ["windows", "linux"],
@@ -67,7 +66,6 @@ const LIST_RESULT = {
     notFor: ["不是接口压测工具，严禁用于并发请求轰炸"],
   }],
   hosts: [{ hostId: "office-pc", displayName: "公司台式机", os: "windows", hasEvolver: true, toolCount: 1, updatedAt: "2026-12-21T00:00:00Z" }],
-  error: null,
 };
 const COMPARISON_RESULT = {
   ok: true, mode: "comparison",
@@ -75,7 +73,6 @@ const COMPARISON_RESULT = {
     { id: "headless-browser", name: "无头浏览器", category: "browser", summary: "用真实浏览器内核跑页面验证与截图", platforms: ["windows", "linux"], fingerprints: { executables: ["chrome"] }, notFor: ["不是接口压测工具，严禁用于并发请求轰炸"], activeScriptCount: 1, hostStatus: [{ hostId: "office-pc", status: "preferred" }] },
     { id: "container-cli", name: "容器命令行", category: "cli", summary: "管理本地容器与镜像", platforms: ["linux"], fingerprints: { executables: ["docker"] }, notFor: ["不是虚拟机管理器，严禁套用虚拟机操作"], activeScriptCount: 1, hostStatus: [] },
   ],
-  error: null,
 };
 const HOST_PROFILE_RESULT = {
   ok: true, mode: "host-profile",
@@ -84,13 +81,12 @@ const HOST_PROFILE_RESULT = {
     updatedAt: "2026-12-21T00:00:00Z",
     tools: [{ toolId: "headless-browser", status: "available", verifiedAt: "2026-12-21T00:00:00Z" }],
   },
-  hostTools: [{
+  tools: [{
     id: "headless-browser", name: "无头浏览器", category: "browser",
     summary: "用真实浏览器内核跑页面验证与截图", status: "active", platforms: ["windows", "linux"],
     updatedAt: "2026-12-21T00:00:00Z", activeScriptCount: 1,
     notFor: ["不是接口压测工具，严禁用于并发请求轰炸"], hostStatus: "available",
   }],
-  error: null,
 };
 
 function mockCliSource(): string {
@@ -118,7 +114,7 @@ function mockCliSource(): string {
     "  if (flag('--host') === 'remote-build') out(" + JSON.stringify(HOST_PROFILE_RESULT) + ");",
     "  if (flag('--query') === 'multi') out(" + JSON.stringify(COMPARISON_RESULT) + ");",
     "  if (flag('--id') === 'ghost') out({ ok: false, error: '未找到工具「ghost」' }, 1);",
-    "  out({ ok: true, mode: 'empty', candidates: [], error: null });",
+    "  out({ ok: true, mode: 'empty', candidates: [] });",
     "} else if (sub === 'list') {",
     "  out(" + JSON.stringify(LIST_RESULT) + ");",
     "} else if (sub === 'toggle') {",

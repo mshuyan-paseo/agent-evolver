@@ -66,8 +66,10 @@ export function evolveActionLabel(value: string): string {
   return EVOLVE_ACTION_LABELS[value] ?? value;
 }
 
-/** Mirrors MISTAKE_CLASS_LABELS in src/evolve/plain-labels.ts (CLI authority). */
-const MISTAKE_CLASS_LABELS: Record<string, string> = {
+/** Mirrors MISTAKE_CLASS_LABELS in src/evolve/plain-labels.ts (CLI authority).
+ * Exported so the root cross-file drift guard (test/r32-label-drift.test.ts)
+ * can lock the two maps key-by-key; the plugin never imports the CLI source. */
+export const MISTAKE_CLASS_LABELS: Record<string, string> = {
   "unverified-completion": "未验证即宣称完成",
   "tool-or-permission-loop": "工具或权限反复受阻",
   "repeat-command-failure": "命令反复报错",

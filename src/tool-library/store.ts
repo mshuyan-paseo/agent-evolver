@@ -417,8 +417,7 @@ function stagePackWrite(packDir: string, config: EvolverConfig, mutate: (staging
     return { ok: true, root, staging };
   } catch (error) {
     fs.rmSync(root, { recursive: true, force: true });
-    const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, error: error instanceof ToolLibraryInputError ? message : "工具经验库写入失败：" + message };
+    return { ok: false, error: safeWriteFailure("工具经验库写入失败", "请稍后重试", error) };
   }
 }
 
@@ -457,6 +456,42 @@ function writeFailure(message: string, error: string): ToolLibraryWriteResult {
   return { ok: false, message, error };
 }
 
+/** Whitelisted structured errno code only (e.g. EPERM / EBUSY / ENOSPC). */
+const ERRNO_RE = /^E[A-Z0-9]{2,12}$/;
+
+/** Bounded traversal of code / cause / AggregateError.errors for a safe errno. */
+function extractErrno(error: unknown, depth = 0): string | null {
+  if (depth > 4 || !error || typeof error !== "object") return null;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === "string" && ERRNO_RE.test(code)) return code;
+  const cause = (error as { cause?: unknown }).cause;
+  if (cause !== undefined) {
+    const fromCause = extractErrno(cause, depth + 1);
+    if (fromCause) return fromCause;
+  }
+  const errors = (error as { errors?: unknown }).errors;
+  if (Array.isArray(errors)) {
+    for (const item of errors.slice(0, 8)) {
+      const fromItem = extractErrno(item, depth + 1);
+      if (fromItem) return fromItem;
+    }
+  }
+  return null;
+}
+
+/**
+ * AE-108A-02: safe error summary for write failures. ToolLibraryInputError
+ * carries our own plain-Chinese validation message and is kept verbatim. Any
+ * other error (Node fs, file locks, git, unknown) NEVER contributes its raw
+ * message — Node embeds absolute private paths and raw system text there — only
+ * a whitelisted errno code plus a fixed Chinese fallback may surface.
+ */
+function safeWriteFailure(prefix: string, hint: string, error: unknown): string {
+  if (error instanceof ToolLibraryInputError) return error.message;
+  const errno = extractErrno(error);
+  return errno ? `${prefix}（系统错误 ${errno}），${hint}` : `${prefix}，${hint}`;
+}
+
 function stagedWrite(
   config: EvolverConfig,
   paths: EvolverPaths,
@@ -478,7 +513,7 @@ function stagedWrite(
       if (config.schemaVersion === 2) recordAppliedRuleChange(config, paths, "generation");
       return { ok: true, message: successMessage, error: null };
     } catch (error) {
-      return writeFailure(failLabel, "工具经验库落盘失败：" + (error instanceof Error ? error.message : String(error)));
+      return writeFailure(failLabel, safeWriteFailure("工具经验库落盘失败", "请检查目录占用后重试", error));
     } finally {
       fs.rmSync(staged.root, { recursive: true, force: true });
     }

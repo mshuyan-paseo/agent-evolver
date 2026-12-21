@@ -917,3 +917,119 @@ test("R33 CLI tool-library list/lookup/record/toggle/delete emit structured JSON
   const help = spawnSync(process.execPath, [path.resolve("dist/cli.js"), "--help"], { encoding: "utf8", windowsHide: true });
   assert.match(help.stdout, /tool-library/);
 });
+
+// ---------------------------------------------------------------------------
+// AE-108A-02 (dispatch 109-A): generic catch paths must never leak raw system
+// error text or absolute private paths; only a whitelisted errno + fixed
+// Chinese fallback may surface. Red on the untouched baseline (raw
+// error.message concatenated), green after the safe-summary helper.
+// ---------------------------------------------------------------------------
+
+const SANITIZER_TOOL: ToolRecordPayload = {
+  tool: {
+    id: "headless-browser", name: "无头浏览器", category: "browser",
+    summary: "用真实浏览器内核跑页面验证", platforms: ["windows"],
+    fingerprints: { executables: ["chrome"] }, notFor: ["不是接口压测工具，严禁用于并发请求轰炸"],
+    scripts: [{
+      id: "open-page", title: "打开页面", file: "open-page.mjs", runtime: "node",
+      platforms: ["windows"], sideEffect: "read-only", requiresAuth: false, verified: true,
+      status: "active", summary: "打开页面", parameters: [], usage: "node open-page.mjs <url>",
+    }],
+    playbook: "# 手册\n\n先确认地址。\n",
+    scriptContents: { "open-page.mjs": SCRIPT_BODY },
+  },
+};
+
+function assertNoSystemLeak(error: string | null): void {
+  const text = error ?? "";
+  for (const frag of ["C:\\Users", "/home/", "secret-user", "operation not permitted", "copyfile", "rename", "EPERM:", "ENOSPC:", "EBUSY:", "EACCES:"]) {
+    assert.ok(!text.includes(frag), "error must not leak raw system text/path [" + frag + "]: " + text);
+  }
+}
+
+test("AE-108A-02 staging fs failure keeps a safe Chinese summary + errno, never absolute paths", async (t) => {
+  const f = storeFixture(t);
+  const store = await loadStore();
+  // recordToolLibrary is synchronous: install the failure, call, restore in the
+  // same synchronous turn so the mock never leaks across an async boundary into
+  // concurrently running tests.
+  const original = fs.copyFileSync;
+  fs.copyFileSync = (() => {
+    throw Object.assign(
+      new Error("EPERM: operation not permitted, copyfile 'C:\\Users\\secret-user\\pack\\CORE.md' -> '/home/secret-user/staging/CORE.md'"),
+      { code: "EPERM" },
+    );
+  }) as typeof fs.copyFileSync;
+  let result;
+  try { result = store.recordToolLibrary(f.config, f.paths, SANITIZER_TOOL); }
+  finally { fs.copyFileSync = original; }
+  assert.equal(result.ok, false);
+  assertNoSystemLeak(result.error);
+  assert.match(result.error ?? "", /工具经验库写入失败/);
+  assert.match(result.error ?? "", /系统错误 EPERM/);
+});
+
+test("AE-108A-02 apply (rename) failure keeps a safe Chinese summary + errno, never absolute paths", async (t) => {
+  const f = storeFixture(t);
+  const store = await loadStore();
+  // Only the atomic apply rename INTO the live pack fails; staging temp renames
+  // (writeFileAtomic under os.tmpdir) keep working so the failure is the apply path.
+  const original = fs.renameSync;
+  fs.renameSync = ((src: fs.PathLike, dest: fs.PathLike) => {
+    if (String(dest).startsWith(f.packDir)) {
+      throw Object.assign(
+        new Error("ENOSPC: no space left on device, rename 'C:\\Users\\secret-user\\pack\\tool-library' -> '/home/secret-user/tmp'"),
+        { code: "ENOSPC" },
+      );
+    }
+    return original(src, dest);
+  }) as typeof fs.renameSync;
+  let result;
+  try { result = store.recordToolLibrary(f.config, f.paths, SANITIZER_TOOL); }
+  finally { fs.renameSync = original; }
+  assert.equal(result.ok, false);
+  assertNoSystemLeak(result.error);
+  assert.match(result.error ?? "", /工具经验库落盘失败/);
+  assert.match(result.error ?? "", /系统错误 ENOSPC/);
+});
+
+test("AE-108A-02 errno extraction traverses cause and AggregateError; unknown errors get a fixed fallback", async (t) => {
+  const f = storeFixture(t);
+  const store = await loadStore();
+  const original = fs.copyFileSync;
+  const runWith = (thrower: () => never) => {
+    fs.copyFileSync = thrower as typeof fs.copyFileSync;
+    try { return store.recordToolLibrary(f.config, f.paths, SANITIZER_TOOL); }
+    finally { fs.copyFileSync = original; }
+  };
+
+  const viaCause = runWith(() => {
+    throw new Error("wrapper with /home/secret-user/private/path", { cause: Object.assign(new Error("inner"), { code: "EBUSY" }) });
+  });
+  assert.equal(viaCause.ok, false);
+  assertNoSystemLeak(viaCause.error);
+  assert.match(viaCause.error ?? "", /系统错误 EBUSY/);
+
+  const viaAggregate = runWith(() => {
+    throw new AggregateError([Object.assign(new Error("C:\\Users\\secret-user\\x"), { code: "EACCES" })], "aggregate /home/secret-user/y");
+  });
+  assert.equal(viaAggregate.ok, false);
+  assertNoSystemLeak(viaAggregate.error);
+  assert.match(viaAggregate.error ?? "", /系统错误 EACCES/);
+
+  const noErrno = runWith(() => {
+    throw new Error("unknown failure mentioning /home/secret-user/path and C:\\Users\\secret-user");
+  });
+  assert.equal(noErrno.ok, false);
+  assertNoSystemLeak(noErrno.error);
+  assert.match(noErrno.error ?? "", /工具经验库写入失败/);
+  assert.ok(!/系统错误/.test(noErrno.error ?? ""), "no valid errno must yield the plain fixed fallback");
+});
+
+test("AE-108A-02 ToolLibraryInputError Chinese validation messages are preserved", async (t) => {
+  const f = storeFixture(t);
+  const store = await loadStore();
+  const result = store.recordToolLibrary(f.config, f.paths, { tool: { id: "bare-tool" } });
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /缺少必填字段/);
+});

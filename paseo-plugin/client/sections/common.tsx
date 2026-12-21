@@ -96,7 +96,7 @@ export function describeCron(expr: string) {
   return "自定义：" + expr.trim();
 }
 
-type Outcome = { ok: boolean; error: string | null };
+type Outcome = { ok: boolean; error?: string | null };
 
 export function useAction<Input, Output extends Outcome>(
   action: (input: Input) => Promise<Output>,
