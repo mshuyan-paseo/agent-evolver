@@ -1,4 +1,5 @@
 import type { DegradeReason } from "./evolve/account-provider.js";
+import type { HostToolProfileUpdate, ToolExperienceProposal } from "./tool-library/types.js";
 
 /**
  * P11 (§13): account-selection trace types live here (the neutral types module) so the
@@ -600,6 +601,14 @@ export interface EvolutionProposal {
     description: string;
     relatedPrincipleId?: string;
   }>;
+  /**
+   * R33: software/tool hands-on experience goes to the on-demand tool library
+   * (tool-library/), NEVER into CORE.md. Optional for full backward
+   * compatibility with existing proposals.
+   */
+  toolExperienceProposals?: ToolExperienceProposal[];
+  /** R33: cross-host tool profiles, including remote hosts without the plugin. */
+  hostToolProfileUpdates?: HostToolProfileUpdate[];
 }
 
 /** Outcome of the optional independent reviewer (second-model red team). */

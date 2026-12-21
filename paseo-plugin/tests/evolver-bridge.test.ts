@@ -69,7 +69,7 @@ test("registers the scoped credential RPCs alongside core lifecycle, reports, an
   } as unknown as Parameters<typeof contribute>[0]);
   assert.deepEqual(names.sort(), [
     "account-marks", "config-get", "config-save", "core-install", "core-uninstall", "credentials", "doctor", "evolve", "evolve-dry-run", "https-credential-write",
-    "inspect", "logs", "project", "push-check", "record-mistake", "reports", "review-apply", "rollback", "scheduler", "status", "sync",
+    "inspect", "logs", "project", "push-check", "record-mistake", "reports", "review-apply", "rollback", "scheduler", "status", "sync", "tool-library",
   ].map((name) => "evolver." + name));
   cleanup();
   assert.equal(disposed, true);
@@ -1905,38 +1905,42 @@ test("shouldInjectEvolverTools filters background, non-interactive and subagent 
   assert.equal(shouldInjectEvolverTools({ ...top, labels: { "paseo.parent-agent-id": "agent-parent" } }), false);
 });
 
-test("EVOLVER_TOOLS_HINT is exactly three guidance lines without CORE.md content", () => {
+test("EVOLVER_TOOLS_HINT is exactly five guidance lines without CORE.md content", () => {
   const lines = EVOLVER_TOOLS_HINT.split("\n");
-  assert.equal(lines.length, 3);
+  assert.equal(lines.length, 5);
   assert.match(EVOLVER_TOOLS_HINT, /evolver_record_mistake/);
   assert.match(EVOLVER_TOOLS_HINT, /evolver_methodology_lookup/);
   assert.match(EVOLVER_TOOLS_HINT, /evolver_sync_methodology/);
+  assert.match(EVOLVER_TOOLS_HINT, /evolver_tool_lookup/);
+  assert.match(EVOLVER_TOOLS_HINT, /evolver_tool_record/);
   assert.ok(!EVOLVER_TOOLS_HINT.includes("### P-"));
-  assert.ok(EVOLVER_TOOLS_HINT.length < 600);
+  assert.ok(EVOLVER_TOOLS_HINT.length < 1000);
 });
 
 test("selectEvolverTools honours tools: false and disabledTools", () => {
   const tools = createEvolverTools();
   const names = (list: AgentToolDefinition[]) => list.map((tool) => tool.name);
-  const all = ["evolver_record_mistake", "evolver_methodology_lookup", "evolver_sync_methodology"];
+  const all = ["evolver_record_mistake", "evolver_methodology_lookup", "evolver_sync_methodology", "evolver_tool_lookup", "evolver_tool_record"];
   const caps = (patch: Partial<EvolverToolCapabilities>): EvolverToolCapabilities =>
     ({ tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: false, ...patch });
   assert.deepEqual(names(selectEvolverTools(tools, caps({}))), all);
   assert.deepEqual(selectEvolverTools(tools, caps({ tools: false })), []);
   assert.deepEqual(names(selectEvolverTools(tools, caps({ disabledTools: ["evolver_sync_methodology", "evolver_record_mistake"] }))),
-    ["evolver_methodology_lookup"]);
+    ["evolver_methodology_lookup", "evolver_tool_lookup", "evolver_tool_record"]);
   assert.deepEqual(selectEvolverTools(tools, caps({ disabledTools: all })), []);
   // Unknown disabled names never remove an evolver tool.
   assert.deepEqual(names(selectEvolverTools(tools, caps({ disabledTools: ["other_plugin_tool"] }))), all);
 });
 
 test("buildEvolverToolsHint only describes the tools an open keeps", () => {
-  const all = ["evolver_record_mistake", "evolver_methodology_lookup", "evolver_sync_methodology"];
+  const all = ["evolver_record_mistake", "evolver_methodology_lookup", "evolver_sync_methodology", "evolver_tool_lookup", "evolver_tool_record"];
   assert.equal(buildEvolverToolsHint(all), EVOLVER_TOOLS_HINT);
   const forbidden: Record<string, RegExp> = {
-    evolver_record_mistake: /evolver_methodology_lookup|evolver_sync_methodology/,
-    evolver_methodology_lookup: /evolver_record_mistake|evolver_sync_methodology/,
-    evolver_sync_methodology: /evolver_record_mistake|evolver_methodology_lookup/,
+    evolver_record_mistake: /evolver_methodology_lookup|evolver_sync_methodology|evolver_tool_lookup|evolver_tool_record/,
+    evolver_methodology_lookup: /evolver_record_mistake|evolver_sync_methodology|evolver_tool_lookup|evolver_tool_record/,
+    evolver_sync_methodology: /evolver_record_mistake|evolver_methodology_lookup|evolver_tool_lookup|evolver_tool_record/,
+    evolver_tool_lookup: /evolver_record_mistake|evolver_methodology_lookup|evolver_sync_methodology|evolver_tool_record/,
+    evolver_tool_record: /evolver_record_mistake|evolver_methodology_lookup|evolver_sync_methodology|evolver_tool_lookup/,
   };
   for (const [name, others] of Object.entries(forbidden)) {
     const hint = buildEvolverToolsHint([name]);
@@ -1966,7 +1970,7 @@ test("agent.open.before injects only capability-allowed tools and matching guida
   const full: EvolverToolCapabilities = { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: false };
   const base = { background: false, purpose: "interactive", tools: [] as AgentToolDefinition[], appendSystemPrompt: ["existing"] };
   const names = (result: OpenResult | undefined) => result?.tools.map((tool) => tool.name);
-  const all = ["evolver_record_mistake", "evolver_methodology_lookup", "evolver_sync_methodology"];
+  const all = ["evolver_record_mistake", "evolver_methodology_lookup", "evolver_sync_methodology", "evolver_tool_lookup", "evolver_tool_record"];
 
   const open = await hook({ request: { ...base, capabilities: full } });
   assert.deepEqual(names(open), all);
@@ -1979,8 +1983,8 @@ test("agent.open.before injects only capability-allowed tools and matching guida
 
   // A partially blocked open keeps only the allowed tools and their guidance lines.
   const partial = await hook({ request: { ...base, capabilities: { ...full, disabledTools: ["evolver_sync_methodology"] } } });
-  assert.deepEqual(names(partial), ["evolver_record_mistake", "evolver_methodology_lookup"]);
-  assert.deepEqual(partial?.appendSystemPrompt, ["existing", buildEvolverToolsHint(["evolver_record_mistake", "evolver_methodology_lookup"])]);
+  assert.deepEqual(names(partial), ["evolver_record_mistake", "evolver_methodology_lookup", "evolver_tool_lookup", "evolver_tool_record"]);
+  assert.deepEqual(partial?.appendSystemPrompt, ["existing", buildEvolverToolsHint(["evolver_record_mistake", "evolver_methodology_lookup", "evolver_tool_lookup", "evolver_tool_record"])]);
   assert.doesNotMatch(partial!.appendSystemPrompt!.at(-1)!, /evolver_sync_methodology/);
 
   // appendSystemPrompt: false keeps the tools but never adds guidance.
@@ -2013,7 +2017,7 @@ test("agent.open.before defaults to full injection when the host sends no capabi
     handle: () => {},
   } as unknown as Parameters<typeof contribute>[0]);
   t.after(stop);
-  const all = ["evolver_record_mistake", "evolver_methodology_lookup", "evolver_sync_methodology"];
+  const all = ["evolver_record_mistake", "evolver_methodology_lookup", "evolver_sync_methodology", "evolver_tool_lookup", "evolver_tool_record"];
   const request: OpenRequest = { background: false, purpose: "interactive", tools: [], appendSystemPrompt: ["existing"] };
 
   const open = await hook({ request });
@@ -2157,6 +2161,8 @@ test("createEvolverTools executes callbacks and returns structured errors", asyn
       "evolver_record_mistake",
       "evolver_methodology_lookup",
       "evolver_sync_methodology",
+      "evolver_tool_lookup",
+      "evolver_tool_record",
     ]);
     const [recordTool, lookupTool, syncTool] = tools;
     const context = makeToolContext(paseo);
@@ -2877,7 +2883,7 @@ test("all exported RPC schemas inspect empty input and output without lazy parse
       assert.doesNotThrow(() => rpc.output.safeParse({}), rpc.name + " output schema");
     }
   }
-  assert.equal(count, 21);
+  assert.equal(count, 22);
 });
 
 test("Task B polls without historical alerts, filters and groups outcomes, and preserves the cursor on rate limit", async () => {

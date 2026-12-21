@@ -3,7 +3,7 @@ import { Modal, SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } fro
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import {
-  evolverCoreInstallRpc, evolverEvolveRpc, evolverInspectRpc, evolverReviewApplyRpc, evolverSyncRpc,
+  evolverCoreInstallRpc, evolverEvolveRpc, evolverInspectRpc, evolverReviewApplyRpc, evolverSyncRpc, evolverToolLibraryRpc,
   type EvolverStatusResult, type PendingGlobalReview,
 } from "../../shared/contracts.ts";
 import { CoreInstallPrompt, useCoreInstallMutation, useCoreLifecycleBusy } from "./core-lifecycle.tsx";
@@ -14,6 +14,7 @@ import {
 import { evolveActionLabel, principleActionLabel } from "../../shared/plain-labels.ts";
 import { toolLabels } from "./core-settings.tsx";
 import { MethodologyModal } from "./methodology-modal.tsx";
+import { ToolLibraryModal } from "./tool-library-modal.tsx";
 import { LatestReport } from "./reports.tsx";
 import type { SyncModel } from "../../shared/sync-model.ts";
 import { syncFeedback } from "../sync-navigation.ts";
@@ -41,6 +42,7 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
   const [showRaw, setShowRaw] = useState(false);
   const [rawJsonOpen, setRawJsonOpen] = useState(false);
   const [showMethodology, setShowMethodology] = useState(false);
+  const [showToolLibrary, setShowToolLibrary] = useState(false);
   const [selectedReview, selectReview] = useState<PendingGlobalReview | null>(null);
 
   // AE-1: manual sync is a long CLI — trigger background:true and poll to completion.
@@ -55,6 +57,12 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
   const inspect = useQuery({
     queryKey: [...queryRoot(host), "inspect"],
     queryFn: () => inspectRpc({}),
+    enabled: cliReady && active,
+  });
+  const toolLibraryRpc = useRpc(evolverToolLibraryRpc);
+  const toolLibrary = useQuery({
+    queryKey: [...queryRoot(host), "tool-library", "overview"],
+    queryFn: () => toolLibraryRpc({ action: "list" }),
     enabled: cliReady && active,
   });
   const approve = useAction(useRpc(evolverReviewApplyRpc), {
@@ -185,6 +193,19 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
       </SettingsCard>
     </SettingsSection>
 
+    <SettingsSection title="工具经验库">
+      <SettingsCard>
+        <SettingsRow label="按需工具经验与主机画像"
+          hint={toolLibrary.data?.ok
+            ? (toolLibrary.data.tools?.length ?? 0) + " 个工具 · " + (toolLibrary.data.hosts?.length ?? 0) + " 台主机"
+            : toolLibrary.isFetching ? "读取中…" : "暂不可用"}
+          error={toolLibrary.data?.ok === false ? toolLibrary.data.error : undefined} />
+        <ButtonRow fill={false}>
+          <ActionButton label="查看工具库" onPress={() => setShowToolLibrary(true)} theme={theme} />
+        </ButtonRow>
+      </SettingsCard>
+    </SettingsSection>
+
 
     {evolveOpen && <Confirm
       title="运行进化"
@@ -242,5 +263,6 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
     {showMethodology && <MethodologyModal data={inspect.data} loading={inspect.isFetching}
       error={inspect.error ? message(inspect.error) : undefined} theme={theme}
       onClose={() => setShowMethodology(false)} refresh={() => { void inspect.refetch(); }} />}
+    {showToolLibrary && <ToolLibraryModal host={host} theme={theme} onClose={() => setShowToolLibrary(false)} />}
   </>;
 }

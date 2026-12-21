@@ -152,6 +152,17 @@ export function skillSymlinkEscapes(packDir: string, resolvedSkillPath: string):
 export const KEBAB_CASE_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const VALID_PRINCIPLE_STATUSES = new Set(["active", "probation", "deprecated"]);
 
+/** Valid ISO date string: date-only (YYYY-MM-DD) or full ISO-8601 timestamp. */
+export function isValidIsoDateString(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  if (
+    !/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/.test(value)
+  ) {
+    return false;
+  }
+  return !Number.isNaN(Date.parse(value));
+}
+
 export function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

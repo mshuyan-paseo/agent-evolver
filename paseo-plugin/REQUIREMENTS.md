@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-21`（派单 107-A：R32 用户展示内容通俗化、精简、卡片化与折叠细节）
+- 最后更新：`2026-12-21`（派单 107-B：R33 独立按需工具经验库与跨主机工具画像）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -9,14 +9,17 @@
 ### REQ-01：在交互式根会话注入进化工具并尊重宿主能力
 - 状态：`active`
 - 来源：历史提交与文档还原（待用户核对）—— `paseo-plugin/OVERVIEW.md`「内置工具/对话 AI 工具」、`server/agent-tools.ts` 注入判定；能力裁剪见 v0.12.1 CHANGELOG。
-- 原始需求：用户希望在普通对话会话里直接让 AI 登记失误、检索方法论、同步规则；后台会话、非交互用途与子会话不打扰，宿主关闭工具投递或禁用某工具时不注入也不引导。
+- 原始需求：用户希望在普通对话会话里直接让 AI 登记失误、检索方法论、同步规则、按需检索工具经验与登记实测工具经验/主机画像（R33 起共 5 个交互式根会话工具）；后台会话、非交互用途与子会话不打扰，宿主关闭工具投递或禁用某工具时不注入也不引导。
 - 验收场景与真实宿主契约：
   1. 真实 `agent.open.before` 请求带 `capabilities.tools=false` 时不附加任何工具；`disabledTools` 命中的工具不注入且提示词不出现该工具名。
-  2. 背景/历史/含 `paseo.parent-agent-id` 标签的子会话不注入；交互根会话注入三工具与精简提示词，保留既有工具与提示词。
+  2. 背景/历史/含 `paseo.parent-agent-id` 标签的子会话不注入；交互根会话注入五工具（evolver_record_mistake / evolver_methodology_lookup / evolver_sync_methodology / evolver_tool_lookup / evolver_tool_record）与按能力动态构建的精简提示词，保留既有工具与提示词。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/evolver-bridge.test.ts` :: `shouldInjectEvolverTools filters background`
   - `tests/evolver-bridge.test.ts` :: `agent.open.before injects only capability-allowed tools`
+  - `tests/r33-tool-library.test.ts` :: `R33 createEvolverTools injects evolver_tool_lookup and evolver_tool_record alongside the three existing tools`
+  - `tests/r33-tool-library.test.ts` :: `R33 capability trimming removes the new tools and their guidance`
+  - `tests/r33-tool-library.test.ts` :: `R33 agent.open.before injects five tools with matching guidance for interactive roots`
 
 ### REQ-02：运行进化并可在中止/超时时终止整棵进程树
 - 状态：`active`
@@ -211,6 +214,46 @@
   - `tests/ui-browser/verify-ui.mjs` :: `R32 methodology principles and candidates show plain Chinese labels without raw enums`
   - `tests/ui-browser/verify-ui.mjs` :: `R32 history tab groups versions into cards with older versions folded`
 
+### REQ-14：独立按需工具经验库与跨主机工具画像（双区 lint、防串用、原子落盘、通俗管理视图）
+- 状态：`active`
+- 来源：用户原始指令（2026-12-21 派单 107-B R33）。
+- 原始需求：把软件/工具实操经验与主机工具画像沉淀到规则仓库根下独立的 `tool-library/`（与 CORE.md、skills/ 同级），按需查询而非注入常驻规则；工具经验允许记录 chrome/docker/paseo 等软件名（双区 lint），但密钥/邮箱/私钥/禁用代理端口/个人路径/私网 IP/符号链接零泄露；每个工具必须有防串用边界（notFor）与强指纹，脚本必须实测跑通（verified: true）且非只读脚本必须 requiresAuth；查询多候选返回对照表防串用、不倾倒多份手册全文；登记/合并/启停/删除先隔离暂存过完整 lint 再原子落盘，失败零落盘并给通俗中文错误；支持未装插件远程主机（hasEvolver: false）画像回流；自动进化只把工具经验写入 tool-library/ 绝不污染 CORE.md；插件提供 2 个 MCP 工具、1 个管理 RPC 与通俗中文管理视图（工具与脚本/主机画像两 Tab），不改动设置屏 4 顶 Tab 与方法论弹窗 4 内 Tab。
+- 验收场景与真实宿主契约：
+  1. 双区 lint：chrome/docker/paseo 在 tool-library/ 放行，在 CORE.md 仍被 LEAK_FORBIDDEN_TERM 拦截；tool-library/ 内密钥/明文邮箱/PEM 私钥/端口 7897/个人路径/私网 IP/UNC/内网域名/系统路径/符号链接（含 Git 索引条目）全部 error 级拒绝；占位符（%LOCALAPPDATA%、$HOME）与 127.0.0.1 放行。
+  2. schema 与磁盘一致性：缺 notFor/缺指纹/verified:false/非只读缺 requiresAuth/孤立脚本/缺失脚本文件/不安全文件名/PLAYBOOK 缺失、空或超 16000 字节/目录名与 id 不符/主机文件名与 hostId 不符均被拒；hosts 支持 hasEvolver:false。
+  3. store：record 同工具合并 fingerprints/notFor/platforms/scripts（按 script.id 覆写保留其余）与 PLAYBOOK（未传保留原正文），同主机按 toolId 合并；lookup 精确 id 返回 detail（含脚本授权说明与各主机画像），多候选返回 comparison（不含手册全文），仅 host 返回 host-profile；默认隐藏已停用工具/脚本；toggle/delete 原子生效，不存在目标返回通俗中文错误且零落盘零提交；Git 包自动 chore(tool-library) 提交。
+  4. 同步安全：syncTargets 绝不把 tool-library/ 部署进任何目标目录；reconcile 三方合并保留本地 tool-library/；forward-revert 正确反转工具文件；pack-paths 与 gitExportRefToDir 拒绝 tool-library 符号链接。
+  5. 进化通道：parseEvolutionProposal 兼容旧提案并校验 toolExperienceProposals/hostToolProfileUpdates；stageGlobalProposal 支持纯工具提案（bumpLevel patch）只写 staging/tool-library/ 且 CORE.md 字节不变；端到端 runEvolve 发布纯工具提案。
+  6. 插件：evolver_tool_lookup/evolver_tool_record 受 capabilities.tools/disabledTools/shouldInjectEvolverTools 约束，提示词按能力动态构建；薄桥接参数正确、record 载荷走私有 stdin、失败脱敏（stderr/原始载荷不回显）且结构化中文错误经 parseNonZeroStdout 取回；evolver.tool-library RPC list/read 走 readValues、toggle/delete 走 requireCoreWrites；管理视图真实点击展开手册、按主机筛选（含未装插件远程主机）、停用/启用脚本、Confirm 删除、主机画像徽标，零裸英文枚举、零 pageerror/console error；手册字号跟随 theme.fontSize。
+- 验证级别：`auto`
+- 自动化验证：
+  - `../test/r33-tool-library.test.ts` :: `R33 dual-zone lint allows software names in tool-library but keeps forbidding them in CORE.md`
+  - `../test/r33-tool-library.test.ts` :: `R33 tool-library zero-leak gate rejects secrets, emails, PEM, forbidden proxy port, personal paths and network leaks`
+  - `../test/r33-tool-library.test.ts` :: `R33 tool-library refuses symbolic links (filesystem and Git index)`
+  - `../test/r33-tool-library.test.ts` :: `R33 tool-library schema gate rejects missing notFor, fingerprints, verified:false and missing requiresAuth`
+  - `../test/r33-tool-library.test.ts` :: `R33 record writes a verified tool atomically and merges fingerprints, notFor, platforms and scripts`
+  - `../test/r33-tool-library.test.ts` :: `R33 record merges host profiles by toolId and supports hasEvolver:false remote hosts`
+  - `../test/r33-tool-library.test.ts` :: `R33 record fails closed with zero disk writes on lint or schema violations`
+  - `../test/r33-tool-library.test.ts` :: `R33 lookup returns detail with auth notes, comparison without playbook dumps, and host-profile mode`
+  - `../test/r33-tool-library.test.ts` :: `R33 toggle and delete apply atomically; missing targets fail with Chinese errors and zero writes`
+  - `../test/r33-tool-library.test.ts` :: `R33 syncTargets never deploys tool-library into any target directory`
+  - `../test/r33-tool-library.test.ts` :: `R33 reconcile preserves local tool-library while merging remote rule changes`
+  - `../test/r33-tool-library.test.ts` :: `R33 end-to-end evolve publishes tool-only proposals and keeps CORE.md byte-identical`
+  - `../test/r33-tool-library.test.ts` :: `R33 CLI tool-library list/lookup/record/toggle/delete emit structured JSON and non-zero failures`
+  - `tests/r33-tool-library.test.ts` :: `R33 tool guidance covers the two new tools and stays capability-dynamic`
+  - `tests/r33-tool-library.test.ts` :: `R33 lookup bridge marshals id/query/fingerprint/host/platform and parses detail/comparison/host-profile`
+  - `tests/r33-tool-library.test.ts` :: `R33 record bridge passes the payload via stdin and surfaces sanitized structured errors`
+  - `tests/r33-tool-library.test.ts` :: `R33 cli-process parseNonZeroStdout reads structured stdout while sensitiveStdin still hides stderr`
+  - `tests/r33-tool-library.test.ts` :: `R33 evolver.tool-library RPC contract validates list/read/toggle/delete inputs and outputs`
+  - `tests/r33-tool-library.test.ts` :: `R33 contribute registers evolver.tool-library and gates reads vs writes`
+  - `tests/ui-structure/r33-tool-library-ui.test.ts` :: `R33 tool library modal renders plain-Chinese tool cards with anti-misuse boundaries`
+  - `tests/ui-structure/r33-tool-library-ui.test.ts` :: `R33 expanding a tool reveals playbook, script auth badges and real toggle/delete presses`
+  - `tests/ui-structure/r33-tool-library-ui.test.ts` :: `R33 playbook full text scales with theme.fontSize.base`
+  - `tests/ui-browser/verify-ui.mjs` :: `R33 tool library modal shows plain-Chinese tool cards, anti-misuse boundaries and script auth badges`
+  - `tests/ui-browser/verify-ui.mjs` :: `R33 host filter narrows the tool list and includes the remote host without the plugin`
+  - `tests/ui-browser/verify-ui.mjs` :: `R33 real clicks disable and enable a script, and delete one behind a Confirm dialog`
+  - `tests/ui-browser/verify-ui.mjs` :: `R33 host profile tab shows installed and remote-backflow badges with Chinese tool statuses`
+
 ## 非目标与显式取舍
 
 - 本插件只操作本机守护进程；其他设备通过规则仓库获取更新，不向其他主机派发同步（OVERVIEW 明示）。
@@ -220,6 +263,7 @@
 
 ## 需求变更记录
 
+- `2026-12-21`（派单 107-B）：R33 独立按需工具经验库与跨主机工具画像。根仓新增 `src/tool-library/`（types/lint/store）：双区 lint（tool-library/ 放行软件名但零泄露更严：明文邮箱/端口 7897/PEM/符号链接含 Git 索引条目；schema 与磁盘一致性硬门禁），store 写操作隔离暂存→完整 lintPack→原子换入 tool-library/→Git chore(tool-library) 提交（v2 记 recordAppliedRuleChange），失败零落盘通俗中文错误；lookup 防串用三态（detail/comparison/host-profile）与脚本授权说明；CLI 新增 tool-library list/lookup/record/toggle/delete（record 无 --file 走 stdin）。同步安全：pack-paths 与 gitExportRefToDir（rejectSymlinksUnder 扩展为多根）拒绝 tool-library 符号链接，targets 增加绝不部署断言，reconcile/forward-revert 核实兼容。进化通道：EvolutionProposal 新增可选 toolExperienceProposals/hostToolProfileUpdates（旧提案 100% 兼容），提示词与解析校验，stageGlobalProposal 支持纯工具提案且 CORE.md 不变，evolver/candidates 无改动判断纳入工具更新。插件新增 server/tool-library.ts 薄桥接（record 走 sensitiveStdin + 新增向后兼容 parseNonZeroStdout 选项取回结构化中文错误、stderr 仍隐藏）、2 个 MCP 工具（evolver_tool_lookup/evolver_tool_record，复用 FREE_TEXT_LIMITS 与能力裁剪）、evolver.tool-library RPC（list/read 读门、toggle/delete 写门）、通俗标签（分类/平台/副作用/主机状态/启停）、tool-library-modal.tsx 管理视图（工具与脚本/主机画像两 Tab，防串用边界、脚本授权徽标、真实启停与 Confirm 删除、远程回流徽标、手册字号缩放）与总览「工具经验库」卡片；设置屏 4 顶 Tab 与方法论弹窗 4 内 Tab 零改动。新增 REQ-14 与 26 条绑定（含 4 条真实浏览器 E2E）、REQ-01 升级为五工具并补绑 3 条；先红后绿（红基线 artifacts/wave5/r33-ae/red-baseline.txt）。因新契约同步更新既有测试断言（evolver-bridge 的 RPC 注册清单、提示行数与工具列表），未削弱任何安全/脱敏/功能断言；REQ-04/REQ-13 全部回归零变化。对应提交：dispatch 107-B dev（仅推 dev 不发版）。
 - `2026-12-21`（派单 107-A）：R32 用户展示内容通俗化、精简、卡片化与折叠细节。生成端新增 `src/evolve/plain-labels.ts` 单一权威通俗标签（失误类别/账号来源/额度措辞，未知类别保留原样）；进化报告重点置顶、依据类别中文化、上一版覆盖/账号轨迹/推送/诊断明细折叠进单一 `<details><summary>展开详细记录</summary>`，去除 `(provider)`/`(live)`/`(cached)`/`quota exhausted` 裸英文；retro/journal 账号渲染同步；全局与项目提示词新增统一 `PLAIN_OUTPUT_STYLE` 通俗文风约束。`ReportMetadata` 结构、脱敏白名单与 `manualIntervention` 过滤不变。展示端新增 `paseo-plugin/shared/plain-labels.ts`（标签 + 新旧报告/新旧 CHANGELOG/CORE 原则四要素解析，`<details>` 剥离零裸标签）；报告弹窗结论卡片化 + 次要细节默认折叠真实点击展开；规则弹窗原则/候选中文徽标与分类、单条原则展开四要素、加固建议中文标签、历史 Tab 版本卡片时间线（最近 5 版，更早版本与原始 CHANGELOG 默认折叠）；进化详情先通俗结论后折叠 JSON；运行记录技术明细/项目评分卡 JSON 折叠、审批动作词中文化。新增 REQ-13 与 12 条测试绑定（含 4 条真实浏览器 E2E）；先红后绿（红基线 `artifacts/wave5/r32-ae/red-baseline.txt`）。因新文案契约同步更新既有旧测试：`test/r3-f1-report-detail.test.ts`（折叠块标题、quota 摘要）、`test/r4-f6-report-detail.test.ts`（quota 摘要）、`test/r6-f1-p11-flow.test.ts`（账号措辞）、`tests/ui-browser/verify-ui.mjs` 与夹具（内 Tab 定位、模态版本号），未削弱任何安全/脱敏/功能断言；REQ-04 全部回归零变化。对应提交：dispatch 107-A dev（仅推 dev 不发版）。
 - `2026-12-21`（派单 102-B）：AE-F1 根治 configGet 并行工作区分页无时间帽的残留缺口（101-F3 终审立项，非上轮引入）——`getEvolverConfig` 入口建立统一 25s 绝对总截止时间（`CONFIG_GET_TOTAL_TIMEOUT_MS`，与两段 CLI 5s+20s 一致），传入 `listWorkspaces` 与空项目合并：每页翻页前检查剩余时间、单页调用经 `beforeDeadline` 受剩余时间有界等待，超时优雅降级保留已收集/空列表并记录非致命告警，宿主慢/挂起时 configGet 仍严格 <30s。新增 3 项最坏时序对抗回归（挂起页、慢页累计超预算、25s 常量契约；先红后绿：旧代码挂起不返回/36s 超帽红 → 修后 25s 内有界降级绿）。AE-F2 将 3 处旧 `>=0.21.5 / 0.21.5 SDK` 现时态源码注释对齐 `>=0.22.0 / 0.22.1`（index.server.ts / agent-tools.ts / types.ts），横扫另对齐 tests/evolver-bridge.test.ts 1 处现时态旧底线注释；带日期的历史核验记录与母版同步门禁脚本示例原文不动。REQ-09 新增验收 3、REQ-12 验收 3 增补并补绑 3 条新测试。对应提交：dispatch 102-B dev 修复（仅推 dev 不发版）。
 - `2026-12-20`（派单 100-D）：AE-1 将全部长耗时 RPC（手动同步/核心安装升级与重试/规则来源切换/整体恢复）统一推广 evolution-session 的 background:true + operation:"status" 轮询范式（新增通用 server/background-session.ts），绑定 lifecycleAbort.signal 使 dispose 即中止并整树杀子进程；configGet 最坏总预算收紧 ≤25s（能力探测 ≤5s + 配置读取 ≤20s）；common.tsx 裸 Plugin RPC timed out 兜底中文提示；横扫 index.server.ts 全部 server.handle 确认无其他长耗时 CLI 裸 awaited。AE-2 纠偏 control-plane projectless 注释为 0.22.0 opt-in 与插件 SDK 连接上游边界。G1-11 根发版脚本强接 check-host-compile.mjs --managed-install。底线 >=0.21.5→>=0.22.0；同步母版 G1-12。新增 REQ-12 与 REQ-05 验收 3 及 fix100d 最坏时序对抗绑定（先红后绿：红基线 8 项→全绿）。对应提交：dispatch 100-D dev 修复。

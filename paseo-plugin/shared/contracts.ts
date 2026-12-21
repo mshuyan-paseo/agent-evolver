@@ -584,3 +584,157 @@ export type EvolverRecordMistakeResult = z.infer<typeof evolverRecordMistakeRpc.
 export type EvolverDryRunResult = z.infer<typeof evolverEvolveDryRunRpc.output>;
 export type EvolverLookupMatch = z.infer<typeof evolverLookupMatchSchema>;
 export type EvolverLookupResult = z.infer<typeof evolverLookupResultSchema>;
+
+// ---------------------------------------------------------------------------
+// R33 (dispatch 107-B): on-demand tool experience library and host profiles.
+// The schemas mirror src/tool-library/types.ts (the CLI authority); the RPC
+// flattens the lookup union into optional fields so list/read/toggle/delete
+// share one backward-compatible output contract.
+// ---------------------------------------------------------------------------
+
+export const toolPlatformSchema = z.enum(["windows", "linux", "macos"]);
+export const toolCategorySchema = z.enum(["gui", "cli", "mcp", "desktop-app", "browser", "system", "other"]);
+export const toolStatusSchema = z.enum(["active", "disabled"]);
+export const toolSideEffectSchema = z.enum(["read-only", "write", "destructive"]);
+export const hostToolStatusSchema = z.enum(["available", "unavailable", "degraded", "preferred"]);
+
+export const toolScriptParameterSchema = z.object({
+  name: z.string(), description: z.string(),
+  required: z.boolean().optional(), default: z.string().optional(),
+});
+export const toolScriptSchema = z.object({
+  id: z.string(), title: z.string(), file: z.string(), runtime: z.string(),
+  platforms: z.array(toolPlatformSchema).nonempty(),
+  sideEffect: toolSideEffectSchema, requiresAuth: z.boolean(), verified: z.literal(true),
+  status: toolStatusSchema, summary: z.string(),
+  parameters: z.array(toolScriptParameterSchema), usage: z.string(),
+});
+export const toolFingerprintsSchema = z.object({
+  executables: z.array(z.string()).optional(),
+  mcpServers: z.array(z.string()).optional(),
+  windowTitles: z.array(z.string()).optional(),
+  packages: z.array(z.string()).optional(),
+  detectCommands: z.array(z.string()).optional(),
+});
+export const toolEntrySchema = z.object({
+  schemaVersion: z.literal(1), id: z.string(), name: z.string(),
+  category: toolCategorySchema, summary: z.string(), status: toolStatusSchema,
+  platforms: z.array(toolPlatformSchema).nonempty(),
+  versionRange: z.string().optional(),
+  fingerprints: toolFingerprintsSchema,
+  notFor: z.array(z.string()).nonempty(),
+  scripts: z.array(toolScriptSchema), updatedAt: z.string(),
+});
+export const hostToolRecordSchema = z.object({
+  toolId: z.string(), status: hostToolStatusSchema,
+  version: z.string().optional(), entrypoint: z.string().optional(), notes: z.string().optional(),
+  verifiedAt: z.string(), recordedByHost: z.string().optional(),
+});
+export const hostProfileSchema = z.object({
+  schemaVersion: z.literal(1), hostId: z.string(), displayName: z.string(),
+  serverId: z.string().optional(), os: toolPlatformSchema,
+  hasEvolver: z.boolean(), updatedAt: z.string(),
+  tools: z.array(hostToolRecordSchema),
+});
+export const toolSummarySchema = z.object({
+  id: z.string(), name: z.string(), category: toolCategorySchema, summary: z.string(),
+  status: toolStatusSchema, platforms: z.array(toolPlatformSchema),
+  updatedAt: z.string(), activeScriptCount: z.number(), notFor: z.array(z.string()),
+  hostStatus: hostToolStatusSchema.optional(),
+});
+export const hostOverviewSchema = z.object({
+  hostId: z.string(), displayName: z.string(), os: toolPlatformSchema,
+  hasEvolver: z.boolean(), toolCount: z.number(), updatedAt: z.string(),
+});
+export const toolScriptWithAuthSchema = toolScriptSchema.extend({ authNote: z.string() });
+export const toolHostStatusSchema = z.object({
+  hostId: z.string(), displayName: z.string(), hasEvolver: z.boolean(),
+  status: hostToolStatusSchema, version: z.string().optional(),
+});
+export const toolComparisonCandidateSchema = z.object({
+  id: z.string(), name: z.string(), category: toolCategorySchema, summary: z.string(),
+  platforms: z.array(toolPlatformSchema), fingerprints: toolFingerprintsSchema,
+  notFor: z.array(z.string()), activeScriptCount: z.number(),
+  hostStatus: z.array(z.object({ hostId: z.string(), status: hostToolStatusSchema })),
+});
+
+/** Record payloads reuse FREE_TEXT_LIMITS; the whole payload is additionally size-capped. */
+export const TOOL_RECORD_MAX_CHARS = 64_000;
+export const toolRecordToolInputSchema = z.object({
+  id: text.max(FREE_TEXT_LIMITS.identifier),
+  name: z.string().max(FREE_TEXT_LIMITS.label).optional(),
+  category: toolCategorySchema.optional(),
+  summary: z.string().max(FREE_TEXT_LIMITS.summary).optional(),
+  status: toolStatusSchema.optional(),
+  platforms: z.array(toolPlatformSchema).optional(),
+  versionRange: z.string().max(FREE_TEXT_LIMITS.label).optional(),
+  fingerprints: toolFingerprintsSchema.optional(),
+  notFor: z.array(z.string().max(FREE_TEXT_LIMITS.summary)).optional(),
+  scripts: z.array(toolScriptSchema).optional(),
+  updatedAt: z.string().max(FREE_TEXT_LIMITS.label).optional(),
+  playbook: z.string().max(FREE_TEXT_LIMITS.context).optional(),
+  scriptContents: z.record(z.string(), z.string().max(FREE_TEXT_LIMITS.context)).optional(),
+});
+export const hostRecordInputSchema = z.object({
+  hostId: text.max(FREE_TEXT_LIMITS.identifier),
+  displayName: z.string().max(FREE_TEXT_LIMITS.label).optional(),
+  serverId: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
+  os: toolPlatformSchema.optional(),
+  hasEvolver: z.boolean().optional(),
+  updatedAt: z.string().max(FREE_TEXT_LIMITS.label).optional(),
+  tools: z.array(hostToolRecordSchema).optional(),
+});
+export const toolRecordPayloadSchema = z.object({
+  tool: toolRecordToolInputSchema.optional(),
+  host: hostRecordInputSchema.optional(),
+}).refine((value) => Boolean(value.tool || value.host), { message: "登记内容必须包含 tool 或 host 之一" })
+  .refine((value) => JSON.stringify(value).length <= TOOL_RECORD_MAX_CHARS, { message: "登记载荷超过大小上限" });
+
+export const evolverToolLibraryRpc = defineRpc({
+  name: "evolver.tool-library",
+  input: z.union([
+    z.strictObject({
+      action: z.literal("list"),
+      host: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
+      query: z.string().max(FREE_TEXT_LIMITS.query).optional(),
+      includeDisabled: z.boolean().optional(),
+    }),
+    z.strictObject({
+      action: z.literal("read"),
+      id: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
+      host: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
+    }),
+    z.strictObject({
+      action: z.literal("toggle"),
+      toolId: text.max(FREE_TEXT_LIMITS.identifier),
+      scriptId: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
+      status: toolStatusSchema,
+    }),
+    z.strictObject({
+      action: z.literal("delete"),
+      toolId: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
+      scriptId: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
+      hostId: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
+    }),
+  ]),
+  output: z.object({
+    ok: z.boolean(),
+    mode: z.enum(["list", "detail", "comparison", "host-profile", "empty"]).optional(),
+    tools: z.array(toolSummarySchema).optional(),
+    hosts: z.array(hostOverviewSchema).optional(),
+    tool: toolEntrySchema.optional(),
+    playbook: z.string().optional(),
+    scripts: z.array(toolScriptWithAuthSchema).optional(),
+    hostStatuses: z.array(toolHostStatusSchema).optional(),
+    candidates: z.array(toolComparisonCandidateSchema).optional(),
+    host: hostProfileSchema.optional(),
+    hostTools: z.array(toolSummarySchema.extend({ hostStatus: hostToolStatusSchema })).optional(),
+    message: z.string().optional(),
+    error: z.string().nullable(),
+  }),
+});
+export type EvolverToolLibraryInput = z.input<typeof evolverToolLibraryRpc.input>;
+export type EvolverToolLibraryResult = z.output<typeof evolverToolLibraryRpc.output>;
+export type ToolEntryView = z.infer<typeof toolEntrySchema>;
+export type HostProfileView = z.infer<typeof hostProfileSchema>;
+export type ToolSummaryView = z.infer<typeof toolSummarySchema>;

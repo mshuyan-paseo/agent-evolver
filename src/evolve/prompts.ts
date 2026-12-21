@@ -557,6 +557,40 @@ ${PLAIN_OUTPUT_STYLE}
       "description": "机制如何自动强制执行该检查",
       "relatedPrincipleId": "P-DOMAIN-01"
     }
+  ],
+  "toolExperienceProposals": [
+    {
+      "tool": {
+        "id": "kebab-case-tool-id",
+        "name": "工具通俗中文名",
+        "category": "gui | cli | mcp | desktop-app | browser | system | other",
+        "summary": "一句话用途",
+        "platforms": ["windows | linux | macos"],
+        "fingerprints": { "executables": ["命令名"], "mcpServers": [], "windowTitles": [], "packages": [], "detectCommands": [] },
+        "notFor": ["必填：不是什么工具/何时严禁套用，至少 1 条"],
+        "scripts": [
+          {
+            "id": "kebab-case-script-id", "title": "脚本标题", "file": "单层安全文件名.mjs",
+            "runtime": "node | python | pwsh | bash | other", "platforms": ["windows"],
+            "sideEffect": "read-only | write | destructive", "requiresAuth": false,
+            "verified": true, "status": "active", "summary": "脚本用途",
+            "parameters": [ { "name": "参数名", "description": "说明", "required": true } ],
+            "usage": "调用示例"
+          }
+        ],
+        "playbook": "通俗中文操作手册正文（<=16000 字节）",
+        "scriptContents": { "单层安全文件名.mjs": "参数化脚本完整正文，严禁硬编码私有路径或凭据" }
+      }
+    }
+  ],
+  "hostToolProfileUpdates": [
+    {
+      "host": {
+        "hostId": "kebab-case-host-id", "displayName": "主机通俗名",
+        "os": "windows | linux | macos", "hasEvolver": false,
+        "tools": [ { "toolId": "kebab-case-tool-id", "status": "available | unavailable | degraded | preferred", "verifiedAt": "ISO 时间" } ]
+      }
+    }
   ]
 }
 
@@ -565,6 +599,7 @@ ${PLAIN_OUTPUT_STYLE}
 - "demote"：必须同时给出 demoteToSkill 与 demotedGuidance，操作细则完整迁入 Skill 后才从 CORE 移除。
 - "merge"：合并同类原则，用 replacesIds 列出被吸收的原则 ID。
 - "hardenSuggestions"：针对评分卡中 harden 裁决或反复失效（>=3 次且 >=2 个独立 session）的失误类，提出钩子/lint/脚本/CI 确定性机制，而不是继续追加文字规则。
+- "toolExperienceProposals" / "hostToolProfileUpdates"：软件/工具实操经验与主机工具画像只能写入这两个字段（落盘到按需工具经验库 tool-library/），严禁写入 CORE.md 或原则正文；脚本必须实测跑通（verified: true）且完全脱敏，未经实测或未脱敏的脚本严禁入库；非只读脚本必须 requiresAuth: true；notFor 防串用边界至少 1 条；未装插件的远程主机画像传 hasEvolver: false。仅工具/画像更新时 bumpLevel 用 "patch"。
 `);
 }
 
@@ -629,6 +664,19 @@ function validateProposalLists(obj: Record<string, unknown>, keys: readonly Prop
     (item.mechanism === "hook" || item.mechanism === "lint" || item.mechanism === "script" || item.mechanism === "ci") &&
     (item.relatedPrincipleId === undefined || nonEmpty(item.relatedPrincipleId)));
   if (obj.changelogBullets !== undefined && !isStringList(obj.changelogBullets)) throw new Error("Invalid proposal changelogBullets");
+  // R33: tool experience / host profile updates are optional; when present
+  // they must carry a well-formed tool/host object (full schema is enforced
+  // by the tool-library lint hard gate before any disk write).
+  if (obj.toolExperienceProposals !== undefined &&
+      (!Array.isArray(obj.toolExperienceProposals) ||
+       obj.toolExperienceProposals.some((item) => !isJsonObject(item) || !isJsonObject(item.tool) || typeof item.tool.id !== "string" || !item.tool.id.trim()))) {
+    throw new Error("Invalid proposal toolExperienceProposals");
+  }
+  if (obj.hostToolProfileUpdates !== undefined &&
+      (!Array.isArray(obj.hostToolProfileUpdates) ||
+       obj.hostToolProfileUpdates.some((item) => !isJsonObject(item) || !isJsonObject(item.host) || typeof item.host.hostId !== "string" || !item.host.hostId.trim()))) {
+    throw new Error("Invalid proposal hostToolProfileUpdates");
+  }
 }
 
 export function parseEvolutionProposal(rawOutput: string): EvolutionProposal {
@@ -659,6 +707,12 @@ export function parseEvolutionProposal(rawOutput: string): EvolutionProposal {
     skillUpdates: Array.isArray(parsed.skillUpdates) ? parsed.skillUpdates : [],
     ...(Array.isArray(parsed.hardenSuggestions)
       ? { hardenSuggestions: parsed.hardenSuggestions }
+      : {}),
+    ...(Array.isArray(parsed.toolExperienceProposals)
+      ? { toolExperienceProposals: parsed.toolExperienceProposals }
+      : {}),
+    ...(Array.isArray(parsed.hostToolProfileUpdates)
+      ? { hostToolProfileUpdates: parsed.hostToolProfileUpdates }
       : {}),
   };
 }

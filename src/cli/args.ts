@@ -68,6 +68,15 @@ Commands:
   record-mistake --summary <text>     Record a manual incident into today's evolution pool
                  [--severity high|normal] [--principle <ID>] [--source <name>]
                  [--scope global|project] [--project <dir>]
+  tool-library list [--host <hostId>] [--query <q>] [--include-disabled]
+                                      List on-demand tool experience and host profiles
+  tool-library lookup [--id <toolId>] [--query <q>] [--fingerprint <fp>]
+                    [--host <hostId>] [--platform windows|linux|macos] [--include-disabled]
+                                      Look up tools/scripts/host profiles (multi-hit returns a comparison)
+  tool-library record [--file <path>] Register or merge verified tool experience / host profiles
+                                      (reads JSON from stdin without --file; lint-gated, atomic)
+  tool-library toggle --tool <toolId> [--script <scriptId>] --status <active|disabled>
+  tool-library delete --tool <toolId> [--script <scriptId>] | --host <hostId>
 
 Project commands accept --project <dir> in place of [dir].
 Logged commands accept --trigger cli|scheduler|paseo|hook. For logs it is a filter.

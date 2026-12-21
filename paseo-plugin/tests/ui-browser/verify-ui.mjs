@@ -374,3 +374,123 @@ test('R32 history tab groups versions into cards with older versions folded', as
   assert.deepEqual(pageErrors, []);
   assert.deepEqual(consoleErrors, []);
 });
+
+// ---------------------------------------------------------------------------
+// R33 (dispatch 107-B): tool experience library modal — plain-Chinese tool and
+// script cards with anti-misuse boundaries, host filtering (including a remote
+// host WITHOUT the plugin), real toggle/delete clicks with Confirm, and the
+// host profile tab with installed / remote-backflow badges. Zero bare English
+// enums, zero pageerror / console error.
+// ---------------------------------------------------------------------------
+
+const openToolLibrary = async () => {
+  await page.getByRole('button', { name: '查看工具库', exact: true }).click();
+  await page.locator('[role="dialog"][aria-label="工具经验库"]').waitFor({ state: 'visible' });
+  return page.locator('[role="dialog"][aria-label="工具经验库"]');
+};
+const assertNoRawToolEnums = (text) => {
+  const rawEnums = ['read-only', 'destructive', 'active', 'disabled', 'available', 'unavailable', 'degraded', 'preferred', 'gui', 'cli', 'mcp', 'browser', 'desktop-app', 'system', 'windows', 'linux', 'macos'];
+  for (const raw of rawEnums) {
+    assert.ok(!new RegExp('\\b' + raw.replace(/-/g, '\\-') + '\\b').test(text), 'raw English enum leaked: ' + raw);
+  }
+};
+
+test('R33 tool library modal shows plain-Chinese tool cards, anti-misuse boundaries and script auth badges', async () => {
+  await resetAndMount();
+  const dialog = await openToolLibrary();
+  await dialog.getByText('无头浏览器', { exact: true }).first().waitFor({ state: 'visible' });
+  let text = await dialogText(dialog);
+  assert.ok(text.includes('容器命令行'), 'second tool card must render');
+  assert.ok(text.includes('用真实浏览器内核跑页面验证与截图'), 'tool summary must render');
+  assert.ok(text.includes('不适用于'), 'anti-misuse section must be labelled');
+  assert.ok(text.includes('不是接口压测工具，严禁用于并发请求轰炸'), 'notFor boundary must be visible');
+  assert.ok(text.includes('不是虚拟机管理器，严禁套用虚拟机操作'), 'second notFor boundary must be visible');
+  assert.ok(text.includes('已启用'), 'tool status badge must be Chinese');
+  assertNoRawToolEnums(text);
+  // Expand the first tool: playbook + script side-effect badges + auth notes.
+  await dialog.getByRole('button', { name: '展开详情', exact: true }).first().click();
+  await dialog.getByText('【工具手册末尾标记】', { exact: false }).first().waitFor({ state: 'visible' });
+  text = await dialogText(dialog);
+  assert.ok(text.includes('只读') && text.includes('写入'), 'side-effect badges must be Chinese');
+  assert.ok(text.includes('只读脚本，可直接复用'), 'read-only auth note must render');
+  assert.ok(text.includes('有副作用脚本，使用前必须确认在当前会话授权范围内'), 'write auth note must render');
+  assert.ok(text.includes('打开指定地址并输出页面标题'), 'script summary must render');
+  assertNoRawToolEnums(text);
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
+  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(consoleErrors, []);
+});
+
+test('R33 host filter narrows the tool list and includes the remote host without the plugin', async () => {
+  await resetAndMount();
+  const dialog = await openToolLibrary();
+  await dialog.getByText('无头浏览器', { exact: true }).first().waitFor({ state: 'visible' });
+  // Open the host SelectRow and pick the remote host (hasEvolver:false).
+  await dialog.getByRole('button', { name: '主机: 全部主机', exact: true }).click();
+  await dialog.getByRole('radio', { name: '远程构建机', exact: true }).click();
+  await dialog.getByText('容器命令行', { exact: true }).first().waitFor({ state: 'visible' });
+  await page.waitForFunction(() => {
+    const dialogEl = document.querySelector('[role="dialog"][aria-label="工具经验库"]');
+    return dialogEl && !dialogEl.innerText.includes('无头浏览器');
+  });
+  const text = await dialogText(dialog);
+  assert.ok(text.includes('管理本地容器与镜像'), 'the remote host tool must render');
+  assertNoRawToolEnums(text);
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
+  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(consoleErrors, []);
+});
+
+test('R33 real clicks disable and enable a script, and delete one behind a Confirm dialog', async () => {
+  await resetAndMount();
+  const dialog = await openToolLibrary();
+  await dialog.getByRole('button', { name: '展开详情', exact: true }).first().click();
+  await dialog.getByText('打开指定地址并输出页面标题', { exact: false }).first().waitFor({ state: 'visible' });
+  // Disable the first script: the disabled badge appears.
+  await dialog.getByRole('button', { name: '停用脚本', exact: true }).first().click();
+  await dialog.getByText('已停用', { exact: true }).first().waitFor({ state: 'visible' });
+  // Enable it again: the disabled badge disappears.
+  await dialog.getByRole('button', { name: '启用脚本', exact: true }).first().click();
+  await page.waitForFunction(() => {
+    const dialogEl = document.querySelector('[role="dialog"][aria-label="工具经验库"]');
+    return dialogEl && !dialogEl.innerText.includes('已停用');
+  });
+  // Delete the first script behind a Confirm dialog.
+  await dialog.getByRole('button', { name: '删除脚本', exact: true }).first().click();
+  const confirm = page.locator('[role="dialog"][aria-label="删除脚本"]');
+  await confirm.waitFor({ state: 'visible' });
+  await confirm.getByRole('button', { name: '确认删除', exact: true }).click();
+  await confirm.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => {
+    const dialogEl = document.querySelector('[role="dialog"][aria-label="工具经验库"]');
+    return dialogEl && !dialogEl.innerText.includes('打开指定地址并输出页面标题');
+  });
+  const text = await dialogText(dialog);
+  assert.ok(text.includes('截取当前页面'), 'the other script must stay');
+  assertNoRawToolEnums(text);
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
+  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(consoleErrors, []);
+});
+
+test('R33 host profile tab shows installed and remote-backflow badges with Chinese tool statuses', async () => {
+  await resetAndMount();
+  const dialog = await openToolLibrary();
+  await dialog.getByRole('tab', { name: '主机画像', exact: true }).click();
+  await dialog.getByText('公司台式机', { exact: true }).first().waitFor({ state: 'visible' });
+  await dialog.getByText('远程构建机', { exact: true }).first().waitFor({ state: 'visible' });
+  const text = await dialogText(dialog);
+  assert.ok(text.includes('已装插件'), 'installed host badge must render');
+  assert.ok(text.includes('远程回流') && text.includes('未装插件'), 'remote backflow badge must render');
+  assert.ok(text.includes('优先'), 'preferred status must be Chinese');
+  assert.ok(text.includes('可用'), 'available status must be Chinese');
+  assert.ok(text.includes('不可用'), 'unavailable status must be Chinese');
+  assertNoRawToolEnums(text);
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
+  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(consoleErrors, []);
+});

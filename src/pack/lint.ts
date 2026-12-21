@@ -9,6 +9,7 @@ import {
   countChineseChars,
   effectiveLimit,
   escapesDir,
+  isValidIsoDateString,
   KEBAB_CASE_RE,
   scanPackLeakage,
   skillSymlinkEscapes,
@@ -18,6 +19,8 @@ import {
   validateSkillFrontmatter,
   VALID_PRINCIPLE_STATUSES,
 } from "./lint-shared.js";
+import { lintToolLibrary } from "../tool-library/lint.js";
+import { TOOL_LIBRARY_DIR } from "../tool-library/types.js";
 
 export { countChineseChars } from "./lint-shared.js";
 
@@ -37,17 +40,6 @@ export const HARD_MAX_PRINCIPLE_CHINESE_CHARS = 140;
 export interface LintOptions {
   gitEnv?: NodeJS.ProcessEnv;
   extraDenylist?: string[];
-}
-
-/** Valid ISO date string: date-only (YYYY-MM-DD) or full ISO-8601 timestamp. */
-function isValidIsoDateString(value: unknown): value is string {
-  if (typeof value !== "string") return false;
-  if (
-    !/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/.test(value)
-  ) {
-    return false;
-  }
-  return !Number.isNaN(Date.parse(value));
 }
 
 function readLintManifest(manifestPath: string, issues: LintIssue[]): PackManifest | null {
@@ -571,12 +563,24 @@ export function lintPack(packDir: string, opts?: LintOptions): LintResult {
   validateManifest(manifest, issues);
   const coreStats = validateCore(corePath, manifest, issues);
   const skillCount = validateSkills(packDir, manifest, issues, opts);
-  scanPackLeakage(packLeakageSources(packDir, issues), issues, {
+  // R33 dual-zone lint: tool-library/ records software names as experience
+  // data, so it leaves the global forbidden-term scan and enters its own
+  // stricter zero-leak + schema gate. Every other file keeps the original
+  // global scan byte-for-byte unchanged.
+  const toolLibraryPrefix = TOOL_LIBRARY_DIR + "/";
+  const globalSources: Array<{ file: string; text: string }> = [];
+  for (const source of packLeakageSources(packDir, issues)) {
+    const normalized = source.file.split(path.sep).join("/");
+    if (normalized === TOOL_LIBRARY_DIR || normalized.startsWith(toolLibraryPrefix)) continue;
+    globalSources.push(source);
+  }
+  scanPackLeakage(globalSources, issues, {
     scope: "global",
     extraDenylist: opts?.extraDenylist,
     checkForbiddenTerms: true,
     checkNetworkLeaks: true,
   });
+  lintToolLibrary(packDir, issues, { extraDenylist: opts?.extraDenylist, gitEnv: opts?.gitEnv });
 
   return {
     ok: issues.every((i) => i.severity !== "error"),

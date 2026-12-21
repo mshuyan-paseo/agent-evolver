@@ -146,7 +146,9 @@ export function gateNewPrinciples(
   return {
     proposal: {
       ...proposal, principleChanges,
-      bumpLevel: principleChanges.length || proposal.skillUpdates.length ? proposal.bumpLevel : "none",
+      bumpLevel: principleChanges.length || proposal.skillUpdates.length ||
+        proposal.toolExperienceProposals?.length || proposal.hostToolProfileUpdates?.length
+        ? proposal.bumpLevel : "none",
       selfCritiquePass: { ...proposal.selfCritiquePass, notes: [proposal.selfCritiquePass.notes, "Principle changes blocked by the evidence or scorecard gate:", notes].filter(Boolean).join("\n") },
     },
     candidates: [...pool.values()].sort((a, b) => a.mistakeClass.localeCompare(b.mistakeClass)),

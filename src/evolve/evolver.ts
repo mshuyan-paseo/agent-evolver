@@ -97,6 +97,20 @@ const EMPTY_COLLECT_SUMMARY: CollectSummary = {
   sessions: [], arcs: [], incidents: [], failedSources: [],
 };
 
+/**
+ * R33: a proposal carries pack changes when it edits principles/skills OR
+ * contributes tool experience / host tool profiles (which land in the
+ * on-demand tool-library/, never in CORE.md).
+ */
+function proposalHasPackChanges(proposal: EvolutionProposal): boolean {
+  return Boolean(
+    proposal.principleChanges.length ||
+    proposal.skillUpdates.length ||
+    proposal.toolExperienceProposals?.length ||
+    proposal.hostToolProfileUpdates?.length,
+  );
+}
+
 /** Canonical action union extended with the independent-reviewer rejection. */
 export type EvolveAction = CanonicalEvolveResult["action"] | "reviewer_rejected";
 
@@ -320,7 +334,7 @@ async function runEvolveInner(
     } else {
       const proposed = await proposeGlobalChanges(context, work);
       const { proposal } = proposed;
-      if (proposal.bumpLevel === "none" || !(proposal.principleChanges.length || proposal.skillUpdates.length)) {
+      if (proposal.bumpLevel === "none" || !proposalHasPackChanges(proposal)) {
         result = { ...finishWithoutGlobalEdits(context, proposed), ...reportEvidence };
       } else {
         result = { ...await stageAndFinishGlobalEvolution(context, work, proposed), ...reportEvidence };
@@ -825,7 +839,7 @@ async function stageAndFinishGlobalEvolution(context: GlobalRun, work: GlobalWor
         ...(evidenceNote ? { failedSources } : {}),
       };
 
-      if (proposal.bumpLevel === "none" || (!proposal.principleChanges.length && !proposal.skillUpdates.length)) {
+      if (proposal.bumpLevel === "none" || !proposalHasPackChanges(proposal)) {
         return finishWithoutGlobalEdits(context, {
           ...proposed,
           proposal,

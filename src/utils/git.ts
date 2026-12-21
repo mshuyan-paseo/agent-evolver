@@ -345,7 +345,7 @@ const GIT_EXPORT_MAX_BUFFER = 64 * 1024 * 1024;
  * byte-exact (binary-safe).
  */
 export function gitExportRefToDir(
-  repoDir: string, ref: string, destDir: string, opts?: { rejectSymlinksUnder?: string },
+  repoDir: string, ref: string, destDir: string, opts?: { rejectSymlinksUnder?: string | readonly string[] },
 ): void {
   const gitOpts = { cwd: repoDir, maxBuffer: GIT_EXPORT_MAX_BUFFER };
   const listing = invokeGit(["ls-tree", "-r", "-z", ref], "utf8", gitOpts);
@@ -370,8 +370,9 @@ export function gitExportRefToDir(
     }
     const content = gitReadBlob(oid, gitOpts);
     const file = path.join(destDir, rel);
-    if (mode === "120000" && opts?.rejectSymlinksUnder &&
-        (rel === opts.rejectSymlinksUnder || rel.startsWith(opts.rejectSymlinksUnder + "/"))) {
+    const rejectRoots = opts?.rejectSymlinksUnder === undefined ? []
+      : typeof opts.rejectSymlinksUnder === "string" ? [opts.rejectSymlinksUnder] : opts.rejectSymlinksUnder;
+    if (mode === "120000" && rejectRoots.some((root) => rel === root || rel.startsWith(root + "/"))) {
       throw new Error("Symbolic links are not allowed in the restored pack at " + rel);
     }
     if (mode === "120000" && !windowsLinksDisabled) {

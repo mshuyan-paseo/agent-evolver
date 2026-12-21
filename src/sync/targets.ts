@@ -148,6 +148,28 @@ function removeManagedFileBlock(filePath: string): boolean {
   return true;
 }
 
+/**
+ * R33: the on-demand tool experience library must NEVER reach an always-on
+ * deployment target. Only CORE.md and methodology-* skills deploy; this
+ * assertion fails loudly if any target directory ever grows a tool-library
+ * entry (defense in depth behind the methodology- prefix filter).
+ */
+function assertToolLibraryNeverDeployed(paths: EvolverPaths): void {
+  const destinations = [
+    paths.claudeSkillsDir,
+    paths.codexSkillsDir,
+    paths.sharedAgentsSkillsDir,
+    paths.antigravityPluginDir,
+    path.join(paths.antigravityPluginDir, "skills"),
+  ];
+  for (const dest of destinations) {
+    if (!fs.existsSync(dest)) continue;
+    if (fs.readdirSync(dest).includes("tool-library")) {
+      throw new Error("tool-library/ must never be deployed into a target directory: " + dest);
+    }
+  }
+}
+
 export function syncTargets(
   packDir: string,
   config: EvolverConfig,
@@ -286,6 +308,8 @@ export function syncTargets(
     upsertManagedFile(path.join(opts.projectDir, "AGENTS.md"), version, coreBody);
     projectUpdated = true;
   }
+
+  assertToolLibraryNeverDeployed(paths);
 
   return {
     version,

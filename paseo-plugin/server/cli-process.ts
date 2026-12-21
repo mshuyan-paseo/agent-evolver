@@ -477,7 +477,8 @@ async function runCli<T>(args: string[], opts: EvolverBridgeOptions, decode: (st
         : exitSignal ? { code: null, signal: exitSignal, killed: false }
         : exitCode !== 0 ? { code: exitCode, signal: null, killed: false }
         : null;
-      const mayParse = !failure || (opts.sensitiveStdin === undefined && opts.allowNonZeroJson && typeof failure.code === "number" && !failure.killed && !failure.signal);
+      const mayParse = !failure || (opts.allowNonZeroJson && typeof failure.code === "number" && !failure.killed && !failure.signal &&
+        (opts.sensitiveStdin === undefined || opts.parseNonZeroStdout === true));
       if (mayParse) {
         try {
           resolve(decode(stdout));

@@ -287,7 +287,7 @@ async function resolveConflicts(conflicts: Conflict[], config: EvolverConfig, op
 
 function materialize(repo: GitRunOptions, ref: string, dir: string): void {
   fs.rmSync(dir, { recursive: true, force: true });
-  gitExportRefToDir(repo.cwd!, ref, dir, { rejectSymlinksUnder: "skills" });
+  gitExportRefToDir(repo.cwd!, ref, dir, { rejectSymlinksUnder: ["skills", "tool-library"] });
 }
 
 function packLint(dir: string, config: EvolverConfig): string | undefined {

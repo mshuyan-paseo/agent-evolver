@@ -16,7 +16,7 @@ import {
   evolverStatusRpc, evolverConfigGetRpc, evolverConfigSchema, evolverInspectRpc,
   evolverLogsRpc, evolverProjectRpc, evolverSchedulerRpc, evolverEvolveRpc,
   evolverCredentialsRpc, evolverDoctorRpc, evolverConfigSaveRpc, evolverSyncRpc,
-  evolverAccountMarksRpc,
+  evolverAccountMarksRpc, evolverToolLibraryRpc,
 } from '../../shared/contracts.ts';
 import { evolverReportsRpc } from '../../shared/reports.ts';
 
@@ -143,11 +143,147 @@ controls.rpcImpls['evolver.config-save'] = async () => evolverConfigSaveRpc.outp
 controls.rpcImpls['evolver.sync'] = async () => evolverSyncRpc.output.parse({ ok: true, skipped: false, reason: null, version: '1.0.0', syncedTargets: ['claude'], warnings: [], error: null });
 controls.coreMarkdownTail = '【全文末尾标记】';
 
+// ---------------------------------------------------------------------------
+// R33 (dispatch 107-B): tool library fixture — multiple tools (read-only and
+// write scripts), an installed local host and a remote host WITHOUT the plugin
+// (hasEvolver:false backflow). Built with the REAL zod contract; toggle/delete
+// mutate the in-memory state so real clicks reach a changed UI.
+// ---------------------------------------------------------------------------
+const makeToolLibraryState = () => ({
+  tools: [
+    {
+      schemaVersion: 1, id: 'headless-browser', name: '无头浏览器', category: 'browser',
+      summary: '用真实浏览器内核跑页面验证与截图', status: 'active', platforms: ['windows', 'linux'],
+      fingerprints: { executables: ['chrome', 'msedge'] },
+      notFor: ['不是接口压测工具，严禁用于并发请求轰炸'],
+      scripts: [
+        {
+          id: 'open-page', title: '打开页面', file: 'open-page.mjs', runtime: 'node',
+          platforms: ['windows', 'linux'], sideEffect: 'read-only', requiresAuth: false, verified: true,
+          status: 'active', summary: '打开指定地址并输出页面标题',
+          parameters: [{ name: 'url', description: '页面地址', required: true }],
+          usage: 'node open-page.mjs <url>',
+        },
+        {
+          id: 'capture-screen', title: '截图', file: 'capture-screen.mjs', runtime: 'node',
+          platforms: ['windows'], sideEffect: 'write', requiresAuth: true, verified: true,
+          status: 'active', summary: '截取当前页面', parameters: [], usage: 'node capture-screen.mjs <url> <out>',
+        },
+      ],
+      updatedAt: '2026-12-21T00:00:00Z',
+      playbook: '# 无头浏览器操作手册\n\n先确认地址再运行只读脚本。【工具手册末尾标记】\n',
+    },
+    {
+      schemaVersion: 1, id: 'container-cli', name: '容器命令行', category: 'cli',
+      summary: '管理本地容器与镜像', status: 'active', platforms: ['linux'],
+      fingerprints: { executables: ['docker'] },
+      notFor: ['不是虚拟机管理器，严禁套用虚拟机操作'],
+      scripts: [], updatedAt: '2026-12-21T00:00:00Z',
+      playbook: '# 容器命令行手册\n\n只读列出容器。\n',
+    },
+  ],
+  hosts: [
+    {
+      schemaVersion: 1, hostId: 'office-pc', displayName: '公司台式机', os: 'windows', hasEvolver: true,
+      updatedAt: '2026-12-21T00:00:00Z',
+      tools: [
+        { toolId: 'headless-browser', status: 'preferred', verifiedAt: '2026-12-21T00:00:00Z' },
+        { toolId: 'container-cli', status: 'unavailable', verifiedAt: '2026-12-21T00:00:00Z' },
+      ],
+    },
+    {
+      schemaVersion: 1, hostId: 'remote-build', displayName: '远程构建机', os: 'linux', hasEvolver: false,
+      updatedAt: '2026-12-21T00:00:00Z',
+      tools: [{ toolId: 'container-cli', status: 'available', verifiedAt: '2026-12-21T00:00:00Z' }],
+    },
+  ],
+});
+let toolLibraryState = makeToolLibraryState();
+const toolSummary = (tool, hostStatus) => ({
+  id: tool.id, name: tool.name, category: tool.category, summary: tool.summary, status: tool.status,
+  platforms: tool.platforms, updatedAt: tool.updatedAt,
+  activeScriptCount: tool.scripts.filter((s) => s.status === 'active').length,
+  notFor: tool.notFor,
+  ...(hostStatus ? { hostStatus } : {}),
+});
+controls.rpcImpls['evolver.tool-library'] = async (input) => {
+  const parsed = evolverToolLibraryRpc.input.parse(input ?? {});
+  if (parsed.action === 'list') {
+    const host = parsed.host ? toolLibraryState.hosts.find((h) => h.hostId === parsed.host) : undefined;
+    const tools = toolLibraryState.tools
+      .filter((tool) => !host || host.tools.some((record) => record.toolId === tool.id))
+      .map((tool) => toolSummary(tool, host?.tools.find((record) => record.toolId === tool.id)?.status));
+    return evolverToolLibraryRpc.output.parse({
+      ok: true, mode: 'list', tools,
+      hosts: toolLibraryState.hosts.map((h) => ({ hostId: h.hostId, displayName: h.displayName, os: h.os, hasEvolver: h.hasEvolver, toolCount: h.tools.length, updatedAt: h.updatedAt })),
+      error: null,
+    });
+  }
+  if (parsed.action === 'read') {
+    if (parsed.host) {
+      const host = toolLibraryState.hosts.find((h) => h.hostId === parsed.host);
+      if (!host) return evolverToolLibraryRpc.output.parse({ ok: false, error: '未找到主机「' + parsed.host + '」' });
+      return evolverToolLibraryRpc.output.parse({
+        ok: true, mode: 'host-profile', host,
+        hostTools: host.tools.flatMap((record) => {
+          const tool = toolLibraryState.tools.find((t) => t.id === record.toolId);
+          return tool ? [{ ...toolSummary(tool), hostStatus: record.status }] : [];
+        }),
+        error: null,
+      });
+    }
+    const tool = toolLibraryState.tools.find((t) => t.id === parsed.id);
+    if (!tool) return evolverToolLibraryRpc.output.parse({ ok: false, error: '未找到工具「' + parsed.id + '」' });
+    return evolverToolLibraryRpc.output.parse({
+      ok: true, mode: 'detail', tool, playbook: tool.playbook,
+      scripts: tool.scripts.map((s) => ({
+        ...s, authNote: s.sideEffect === 'read-only' ? '只读脚本，可直接复用' : '有副作用脚本，使用前必须确认在当前会话授权范围内',
+      })),
+      hostStatuses: toolLibraryState.hosts.flatMap((host) => {
+        const record = host.tools.find((r) => r.toolId === tool.id);
+        return record ? [{ hostId: host.hostId, displayName: host.displayName, hasEvolver: host.hasEvolver, status: record.status }] : [];
+      }),
+      error: null,
+    });
+  }
+  if (parsed.action === 'toggle') {
+    const tool = toolLibraryState.tools.find((t) => t.id === parsed.toolId);
+    if (!tool) return evolverToolLibraryRpc.output.parse({ ok: false, error: '未找到工具「' + parsed.toolId + '」' });
+    if (parsed.scriptId) {
+      const script = tool.scripts.find((s) => s.id === parsed.scriptId);
+      if (!script) return evolverToolLibraryRpc.output.parse({ ok: false, error: '未找到脚本「' + parsed.scriptId + '」' });
+      script.status = parsed.status;
+    } else {
+      tool.status = parsed.status;
+    }
+    return evolverToolLibraryRpc.output.parse({ ok: true, message: '已切换状态', error: null });
+  }
+  if (parsed.hostId) {
+    const index = toolLibraryState.hosts.findIndex((h) => h.hostId === parsed.hostId);
+    if (index < 0) return evolverToolLibraryRpc.output.parse({ ok: false, error: '未找到主机「' + parsed.hostId + '」' });
+    toolLibraryState.hosts.splice(index, 1);
+    return evolverToolLibraryRpc.output.parse({ ok: true, message: '已删除主机画像', error: null });
+  }
+  const tool = toolLibraryState.tools.find((t) => t.id === parsed.toolId);
+  if (!tool) return evolverToolLibraryRpc.output.parse({ ok: false, error: '未找到工具「' + parsed.toolId + '」' });
+  if (parsed.scriptId) {
+    const index = tool.scripts.findIndex((s) => s.id === parsed.scriptId);
+    if (index < 0) return evolverToolLibraryRpc.output.parse({ ok: false, error: '未找到脚本「' + parsed.scriptId + '」' });
+    tool.scripts.splice(index, 1);
+    return evolverToolLibraryRpc.output.parse({ ok: true, message: '已删除脚本', error: null });
+  }
+  toolLibraryState.tools.splice(toolLibraryState.tools.indexOf(tool), 1);
+  return evolverToolLibraryRpc.output.parse({ ok: true, message: '已删除工具', error: null });
+};
+
 let root = null;
 controls.mount = async ({ compact = false, theme = lightTheme } = {}) => {
   // Unmount the previous root FIRST: modals portal to document.body and would
   // otherwise survive a root swap and intercept the next test's clicks.
   controls.unmount();
+  // R33: every mount starts from a pristine tool library so toggle/delete
+  // presses in one test never leak into the next.
+  toolLibraryState = makeToolLibraryState();
   // Pre-warm status + config so the screen renders its full content
   // deterministically (same technique as the ui-structure full-data render).
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } } });

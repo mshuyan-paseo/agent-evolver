@@ -46,9 +46,16 @@ import {
   evolverCoreInstallRpc,
   evolverCoreUninstallRpc,
   evolverAccountMarksRpc,
+  evolverToolLibraryRpc,
   type CoreAutoUpgrade,
   type EvolverCoreInstallInput,
 } from "./shared/contracts.ts";
+import {
+  deleteToolLibrary,
+  listToolLibrary,
+  lookupToolLibrary,
+  toggleToolLibrary,
+} from "./server/tool-library.ts";
 import { createBackgroundSession } from "./server/background-session.ts";
 import { manageAccountMarks } from "./server/account-marks.ts";
 import { manageEvolverCredentials, runEvolverReleaseRollback, saveEvolverPluginConfig, writeEvolverHttpsCredential } from "./server/rule-settings.ts";
@@ -353,6 +360,25 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(evolverInspectRpc, async () => inspectEvolverMethodology(await readValues()));
   server.handle(evolverReviewApplyRpc, async (input) => applyEvolverGlobalReview(input, await requireCoreWrites()));
+
+  // R33: tool library management. list/read are reads (degrade gracefully with
+  // invalid settings); toggle/delete are core writes and require the write gate.
+  server.handle(evolverToolLibraryRpc, async (input) => {
+    if (input.action === "list" || input.action === "read") {
+      const values = await readValues();
+      const opts = { cliPath: values.cliPath, evolverHome: values.evolverHome };
+      if (input.action === "list") {
+        return listToolLibrary({ host: input.host, query: input.query, includeDisabled: input.includeDisabled }, opts);
+      }
+      return lookupToolLibrary({ id: input.id, targetHost: input.host, includeDisabled: true }, opts);
+    }
+    const values = await requireCoreWrites();
+    const opts = { cliPath: values.cliPath, evolverHome: values.evolverHome };
+    if (input.action === "toggle") {
+      return toggleToolLibrary({ toolId: input.toolId, scriptId: input.scriptId, status: input.status }, opts);
+    }
+    return deleteToolLibrary({ toolId: input.toolId, scriptId: input.scriptId, hostId: input.hostId }, opts);
+  });
 
   server.handle(evolverCoreInstallRpc, async (input) => {
     if (input.operation === "status") return coreInstallSession.status();

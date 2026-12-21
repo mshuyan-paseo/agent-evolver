@@ -1,13 +1,14 @@
 import path from "node:path";
 import { defineAgentTool, type AgentToolContext, type AgentToolDefinition, type AgentToolResult, type PluginSessionOpenCapabilities } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { FREE_TEXT_LIMITS, type EvolverLookupResult } from "../shared/contracts.ts";
+import { FREE_TEXT_LIMITS, toolRecordPayloadSchema, type EvolverLookupResult } from "../shared/contracts.ts";
 import {
   lookupMethodology,
   recordMistake,
   syncMethodology,
   type EvolverBridgeOptions,
 } from "./evolver-bridge.ts";
+import { lookupToolLibrary, recordToolLibrary } from "./tool-library.ts";
 
 /**
  * Per-tool guidance lines keyed by tool name, in injection order.
@@ -19,9 +20,11 @@ const EVOLVER_TOOL_HINTS: readonly (readonly [toolName: string, guidance: string
   ["evolver_record_mistake", "发现自身失误、返工或用户纠偏时，调用 evolver_record_mistake（summary 必填，严重失误传 severity: \"high\"，项目失误可传 scope: \"project\"）。"],
   ["evolver_methodology_lookup", "需要核对方法论时，调用 evolver_methodology_lookup 按 ID、技能名或关键词检索全局 P-*/methodology-* 与项目 PP-*/project-*。"],
   ["evolver_sync_methodology", "用户明确要求同步方法论时，调用 evolver_sync_methodology 从规则仓库检查更新并部署到本机（force: true 强制重新部署）。"],
+  ["evolver_tool_lookup", "需要复用软件工具实操经验时，调用 evolver_tool_lookup 按 ID、关键词、指纹或 targetHost 查询工具经验、参数化脚本或主机画像（多候选自动返回对照表防串用）。"],
+  ["evolver_tool_record", "工具脚本实测跑通并脱敏后，调用 evolver_tool_record 登记或合并工具经验/参数化脚本，或回流登记 targetHost 主机画像（含未装插件的远程主机）；落盘前必过硬门禁。"],
 ];
 
-/** Three-line tool guidance appended to top-level interactive sessions when every tool is available. */
+/** Five-line tool guidance appended to top-level interactive sessions when every tool is available. */
 export const EVOLVER_TOOLS_HINT = buildEvolverToolsHint(EVOLVER_TOOL_HINTS.map(([toolName]) => toolName));
 
 /**
@@ -181,5 +184,45 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
     },
   });
 
-  return [recordTool, lookupTool, syncTool];
+  const toolLookupTool = defineAgentTool({
+    name: "evolver_tool_lookup",
+    title: "检索工具经验库",
+    description:
+      "按工具 ID、关键词、指纹或 targetHost 检索按需工具经验、参数化脚本与跨主机工具画像；多候选自动返回对照表（含防串用边界），不会倾倒多份手册全文。",
+    input: z.object({
+      id: z.string().max(FREE_TEXT_LIMITS.identifier).optional().describe("精确工具 ID（kebab-case）"),
+      query: z.string().max(FREE_TEXT_LIMITS.query).optional().describe("关键词（工具名/用途/防串用边界）"),
+      fingerprint: z.string().max(FREE_TEXT_LIMITS.label).optional().describe("指纹片段，如命令名、MCP 名或包名"),
+      targetHost: z.string().max(FREE_TEXT_LIMITS.identifier).optional().describe("主机 ID；仅传它时返回该主机工具画像"),
+      platform: z.enum(["windows", "linux", "macos"]).optional().describe("按平台过滤"),
+    }),
+    async execute(input, context) {
+      try {
+        const bridgeOpts = await invocation(context.signal);
+        const result = await lookupToolLibrary(input, bridgeOpts);
+        return toResult(result);
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  });
+
+  const toolRecordTool = defineAgentTool({
+    name: "evolver_tool_record",
+    title: "登记工具经验",
+    description:
+      "登记或合并实测跑通并脱敏的工具经验/参数化脚本，或回流登记 targetHost 主机画像（含未装插件的远程主机，hasEvolver: false）。落盘前必过脱敏与 schema 硬门禁；未经实测的脚本严禁入库。",
+    input: toolRecordPayloadSchema,
+    async execute(input, context) {
+      try {
+        const bridgeOpts = await invocation(context.signal);
+        const result = await recordToolLibrary(input, bridgeOpts);
+        return toResult(result);
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  });
+
+  return [recordTool, lookupTool, syncTool, toolLookupTool, toolRecordTool];
 }

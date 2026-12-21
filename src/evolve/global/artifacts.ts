@@ -10,6 +10,7 @@ import {
   writeManifest,
 } from "../../pack/manifest.js";
 import type { SyncNowResult } from "../../sync/syncer.js";
+import { mergeHostRecord, mergeToolRecord } from "../../tool-library/store.js";
 import type { AccountRunTrace, EvolverConfig, EvolutionProposal, HardenSuggestion, LintResult, ReviewerFeedback, VersionScorecard } from "../../types.js";
 import { copyTreePreservingLinks, writeFileAtomic } from "../../utils/fs.js";
 import { copyTrackedWorkTree, gitHasChanges, gitResolveRepoRoot, isGitRepo } from "../../utils/git.js";
@@ -46,7 +47,10 @@ export function assertSeparateGlobalPack(config: EvolverConfig, packDir: string)
 }
 
 export function stageGlobalProposal(packDir: string, stagingPack: string, date: string, proposal: EvolutionProposal): string {
-  if (proposal.bumpLevel === "none" || (!proposal.principleChanges.length && !proposal.skillUpdates.length)) {
+  const toolUpdates = proposal.toolExperienceProposals ?? [];
+  const hostUpdates = proposal.hostToolProfileUpdates ?? [];
+  if (proposal.bumpLevel === "none" ||
+      (!proposal.principleChanges.length && !proposal.skillUpdates.length && !toolUpdates.length && !hostUpdates.length)) {
     throw new Error("Cannot stage a proposal without pack changes");
   }
   const manifest = readManifest(packDir);
@@ -71,6 +75,12 @@ export function stageGlobalProposal(packDir: string, stagingPack: string, date: 
     const skFile = path.join(stagingPack, "skills", sk.name, "SKILL.md");
     if (fs.existsSync(skFile)) applySkillUpdate(skFile, sk);
   }
+
+  // R33: tool experience and host profiles land in the on-demand tool library
+  // only. CORE.md and the principle cards are never touched by these updates;
+  // the caller's lintPack() hard gate validates tool-library/ before publish.
+  for (const item of toolUpdates) mergeToolRecord(stagingPack, item.tool);
+  for (const item of hostUpdates) mergeHostRecord(stagingPack, item.host);
 
   const bullets =
     proposal.changelogBullets.length > 0

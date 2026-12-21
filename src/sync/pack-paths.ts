@@ -33,7 +33,7 @@ export function validatePackPaths(files: ReadonlyMap<string, PackPathEntry>): vo
       }
       paths.set(key, prefix);
     }
-    if (entry.mode === "120000" && /^(?:CORE\.md|manifest\.json|CHANGELOG[^/]*|skills)(?:\/|$)/i.test(name)) {
+    if (entry.mode === "120000" && /^(?:CORE\.md|manifest\.json|CHANGELOG[^/]*|skills|tool-library)(?:\/|$)/i.test(name)) {
       throw new Error("Refusing to reconcile a symbolic link at " + name);
     }
   }

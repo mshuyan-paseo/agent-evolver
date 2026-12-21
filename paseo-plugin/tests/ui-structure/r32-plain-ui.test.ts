@@ -157,7 +157,12 @@ function withQuery(element: ReactElement): ReactElement {
 }
 
 async function settle(renderer?: any) {
-  for (let i = 0; i < 30; i++) await act(async () => { await Promise.resolve(); });
+  // R33 hardening: macrotask turns flush the full TanStack Query notify ->
+  // React render chain deterministically even under parallel-suite CPU load
+  // (fixed microtask rounds proved flaky there). Assertions are unchanged.
+  for (let i = 0; i < 10; i++) {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  }
   void renderer;
 }
 

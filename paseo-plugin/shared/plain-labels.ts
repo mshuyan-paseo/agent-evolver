@@ -150,6 +150,47 @@ export const runStatusLabels: Record<string, string> = {
 };
 
 // ---------------------------------------------------------------------------
+// R33 (dispatch 107-B): tool experience library labels. Unknown values stay
+// verbatim, never crash; user-facing views must not show bare English enums.
+// ---------------------------------------------------------------------------
+
+const TOOL_CATEGORY_LABELS: Record<string, string> = {
+  gui: "图形界面", cli: "命令行", mcp: "MCP 服务", "desktop-app": "桌面应用",
+  browser: "浏览器", system: "系统工具", other: "其他",
+};
+export function toolCategoryLabel(value: string): string {
+  return TOOL_CATEGORY_LABELS[value] ?? value;
+}
+
+const TOOL_PLATFORM_LABELS: Record<string, string> = {
+  windows: "Windows", linux: "Linux", macos: "macOS",
+};
+export function toolPlatformLabel(value: string): string {
+  return TOOL_PLATFORM_LABELS[value] ?? value;
+}
+
+const TOOL_SIDE_EFFECT_LABELS: Record<string, string> = {
+  "read-only": "只读", write: "写入", destructive: "高危",
+};
+export function toolSideEffectLabel(value: string): string {
+  return TOOL_SIDE_EFFECT_LABELS[value] ?? value;
+}
+
+const HOST_TOOL_STATUS_LABELS: Record<string, string> = {
+  available: "可用", preferred: "优先", degraded: "受限", unavailable: "不可用",
+};
+export function hostToolStatusLabel(value: string): string {
+  return HOST_TOOL_STATUS_LABELS[value] ?? value;
+}
+
+const TOOL_STATUS_LABELS: Record<string, string> = {
+  active: "已启用", disabled: "已停用",
+};
+export function toolStatusLabel(value: string): string {
+  return TOOL_STATUS_LABELS[value] ?? value;
+}
+
+// ---------------------------------------------------------------------------
 // Details-tag stripping (React Native Markdown must never show raw HTML)
 // ---------------------------------------------------------------------------
 

@@ -85,7 +85,7 @@ function prepareVersion(config: EvolverConfig, repo: string, version: string): s
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), "evolver-publish-stage-"));
   try {
     const pack = path.join(stage, "pack");
-    gitExportRefToDir(repo, "HEAD", pack, { rejectSymlinksUnder: "skills" });
+    gitExportRefToDir(repo, "HEAD", pack, { rejectSymlinksUnder: ["skills", "tool-library"] });
     const core = path.join(pack, "CORE.md");
     const note = "Confirm published rules as v" + version;
     const at = new Date().toISOString();

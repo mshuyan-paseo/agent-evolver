@@ -3,6 +3,7 @@ import { createCliContext, type CliContext } from "./context.js";
 import * as setup from "./handlers/setup.js";
 import * as evolution from "./handlers/evolve.js";
 import * as tools from "./handlers/tools.js";
+import { toolLibrary } from "./handlers/tool-library.js";
 import { recovery } from "./handlers/recovery.js";
 import { credentials } from "./handlers/credentials.js";
 import { accountMarks } from "./handlers/account-marks.js";
@@ -32,6 +33,7 @@ const handlers: Record<string, (context: CliContext) => void | Promise<void>> = 
   doctor: tools.doctor,
   project: tools.project,
   "record-mistake": tools.recordMistakeCommand,
+  "tool-library": toolLibrary,
 };
 
 export async function dispatchCli(parsed: ParsedFlags, cliEntryPath: string,

@@ -415,7 +415,7 @@ export function rollbackPack(
   const stagingRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agent-evolver-rollback-"));
   const stagingDir = path.join(stagingRoot, "pack");
   try {
-    const exportPack = (ref: string, dir: string) => gitExportRefToDir(packDir, ref, dir, { rejectSymlinksUnder: "skills" });
+    const exportPack = (ref: string, dir: string) => gitExportRefToDir(packDir, ref, dir, { rejectSymlinksUnder: ["skills", "tool-library"] });
     let revertedReleases: string[];
     if (selected) {
       const before = path.join(stagingRoot, "before");

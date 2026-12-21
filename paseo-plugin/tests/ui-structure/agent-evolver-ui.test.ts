@@ -151,10 +151,11 @@ async function renderFullScreen(compact = false) {
   return renderStructure(h(QueryClientProvider, { client }, h(EvolverSettingsScreen, { theme, host, layout: layout(compact) })));
 }
 
-/** Flush act a fixed number of microtask rounds so chained queries settle deterministically. */
+/** Flush act until chained queries settle deterministically (macrotask turns
+ * stay reliable under parallel-suite CPU load; R33 hardening, assertions unchanged). */
 async function settle(renderer?: any) {
-  for (let i = 0; i < 30; i++) {
-    await act(async () => { await Promise.resolve(); });
+  for (let i = 0; i < 10; i++) {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   }
   void renderer;
 }
@@ -459,7 +460,7 @@ function setupFull() {
 /** Flush act until a feature-content predicate holds (deterministic convergence). */
 async function settleUntil(renderer: any, predicate: (text: Set<string>) => boolean, maxRounds = 100) {
   for (let i = 0; i < maxRounds; i++) {
-    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     const text = new Set<string>(); collectText(renderer.toJSON(), text);
     if (predicate(text)) return;
   }

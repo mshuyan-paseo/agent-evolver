@@ -15,6 +15,12 @@ export interface EvolverBridgeOptions {
   trigger?: "scheduler";
   /** Private child stdin. No child output or raw execution errors are reported on failure. */
   sensitiveStdin?: string;
+  /**
+   * R33: opt-in to parse the CLI's own structured stdout JSON on a non-zero
+   * exit even when sensitiveStdin is set. stderr and raw stdin stay hidden;
+   * unparseable stdout still fails closed with the generic sanitized error.
+   */
+  parseNonZeroStdout?: boolean;
 }
 
 export interface SyncMethodologyOptions extends EvolverBridgeOptions {
