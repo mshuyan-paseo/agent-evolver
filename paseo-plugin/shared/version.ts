@@ -1,4 +1,4 @@
-export const pluginVersion = "0.13.11";
+export const pluginVersion = "0.14.0";
 export const REPORTS_MIN_CORE = "0.10.0";
 
 export function supportsReports(version: string | null | undefined): boolean {

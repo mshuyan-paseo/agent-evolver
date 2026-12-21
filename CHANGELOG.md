@@ -1,6 +1,6 @@
 # 更新日志
 
-## Unreleased
+## v0.14.0（2026-12-21）
 
 - 派单 109-A（终审四项清零 AE-108A-01..04，仅推 dev 不发版）：AE-108A-01（必修）以根仓 `src/tool-library/store.ts` 为唯一权威对齐插件读取路径契约——`paseo-plugin/shared/contracts.ts` 的 `evolverToolLibraryRpc.output.error` 改为 `nullable().optional()`（真实 list/detail/comparison/host-profile/empty 读成功不含 error），删除虚构 `hostTools` 字段统一复用 `tools`（`toolSummarySchema.hostStatus` 可选承接 list 与 host-profile 两种真实输出）；`tool-library-modal.tsx` HostCard 改读 `data.tools` 并对缺失 hostStatus 防御性回退；彻底消除失真替身（单测 mock、UI 结构 setup、真实浏览器夹具全部严格镜像真实 CLI 输出形状）；新增根仓真实跨层契约回归 `test/r33-cross-layer-contract.test.ts`（真实 store 输出直喂真实 RPC output schema，覆盖四种读形态/失败态与写返回，并锁定 host-profile 工具列表字段为 tools）。AE-108A-02（建议）`src/tool-library/store.ts` 提取统一安全错误摘要 `safeWriteFailure`/`extractErrno`：保留 ToolLibraryInputError 中文校验消息，其余 fs/文件锁/git/未知错误绝不拼接原始 error.message，仅提取白名单 errno（`/^E[A-Z0-9]{2,12}$/`，支持 cause 与 AggregateError.errors 有界遍历）拼入固定中文兜底，覆盖 stagePackWrite/stagedWrite 全部错误出口；新增 4 条先红后绿负向回归（Windows 盘符与 POSIX home 路径泄露、cause/AggregateError errno、无 errno 固定兜底、InputError 消息保留）。AE-108A-03（建议）`paseo-plugin/OVERVIEW.md` 现时态同步概览「工具经验库」入口、对话 AI 工具五工具与新增「工具经验库」小节。AE-108A-04（可选）导出插件端 `MISTAKE_CLASS_LABELS`，新增根仓 `test/r32-label-drift.test.ts` 跨文件 deepStrictEqual 漂移守卫（59 条逐键逐值一致 + 两端 normalizeKey 行为一致）。先红后绿（红基线 `artifacts/wave6/fix-109a/red-baseline.txt`）；REQ-13/REQ-14 补绑新测试，既有安全/脱敏/功能断言零削弱，插件独立编译不受影响（跨层测试置于根仓 test/，插件生产源码不 import 根仓 src/）。
 
