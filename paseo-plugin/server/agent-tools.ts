@@ -10,6 +10,7 @@ import {
 } from "./evolver-bridge.ts";
 import { lookupToolLibrary, recordToolLibrary } from "./tool-library.ts";
 import { cleanBridgeDetail } from "./core-lifecycle.ts";
+import { sanitizeForRpc } from "./result-sanitize.ts";
 
 /**
  * Per-tool guidance lines keyed by tool name, in injection order.
@@ -74,9 +75,12 @@ export interface EvolverToolsOptions extends EvolverBridgeOptions {
   readSettings?: () => Promise<Pick<EvolverToolsOptions, "cliPath" | "evolverHome"> & { injectTools: boolean }>;
 }
 
-function toResult(payload: { ok: boolean }): AgentToolResult {
-  const result: AgentToolResult = { text: JSON.stringify(payload), structuredContent: payload };
-  if (!payload.ok) result.isError = true;
+function toResult(payload: { ok: boolean }, rpcName: string, opts?: EvolverBridgeOptions): AgentToolResult {
+  // R2: tool results flow into session transcripts — the same field-purpose redaction
+  // as the RPC boundary applies, with the live bridge opts resolved for this invocation.
+  const safe = sanitizeForRpc(rpcName, payload, opts);
+  const result: AgentToolResult = { text: JSON.stringify(safe), structuredContent: safe };
+  if (!safe.ok) result.isError = true;
   return result;
 }
 
@@ -139,7 +143,7 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
           },
           bridgeOpts,
         );
-        return toResult(result);
+        return toResult(result, "evolver.record-mistake", bridgeOpts);
       } catch (error) {
         return errorResult(error, bridgeOpts);
       }
@@ -165,7 +169,7 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
           scope: input.scope,
           projectDir: projectDir(context, input.projectDir),
         });
-        return toResult(result);
+        return toResult(result, "tool:lookup", bridgeOpts);
       } catch (error) {
         return errorResult(error, bridgeOpts);
       }
@@ -185,7 +189,7 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
       try {
         bridgeOpts = await invocation(context.signal);
         const result = await syncMethodology({ ...bridgeOpts, force: input.force });
-        return toResult(result);
+        return toResult(result, "evolver.sync", bridgeOpts);
       } catch (error) {
         return errorResult(error, bridgeOpts);
       }
@@ -209,7 +213,7 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
       try {
         bridgeOpts = await invocation(context.signal);
         const result = await lookupToolLibrary(input, bridgeOpts);
-        return toResult(result);
+        return toResult(result, "evolver.tool-library", bridgeOpts);
       } catch (error) {
         return errorResult(error, bridgeOpts);
       }
@@ -227,7 +231,7 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
       try {
         bridgeOpts = await invocation(context.signal);
         const result = await recordToolLibrary(input, bridgeOpts);
-        return toResult(result);
+        return toResult(result, "evolver.tool-library", bridgeOpts);
       } catch (error) {
         return errorResult(error, bridgeOpts);
       }

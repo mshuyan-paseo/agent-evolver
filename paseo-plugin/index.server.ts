@@ -69,6 +69,7 @@ import { startReportWatching } from "./server/report-notifications.ts";
 import { autoUpgradeManagedCore, cleanBridgeDetail } from "./server/core-lifecycle.ts";
 import { detectCoreVersion, resolveDataHome, runCliQuiet } from "./server/cli-process.ts";
 import { createFallbackScheduler } from "./server/fallback-scheduler.ts";
+import { sanitizeForRpc } from "./server/result-sanitize.ts";
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(evolverSettings);
@@ -312,29 +313,32 @@ export default function contribute(server: PluginServerContext) {
   server.handle(evolverStatusRpc, async (input) => {
     const values = await readValues();
     const status = await getEvolverStatus({ cliPath: values.cliPath, evolverHome: values.evolverHome, includeScheduler: input.includeScheduler });
-    return { ...status, hostname: os.hostname(), fallbackScheduler: fallback.status(),
-      coreAutoUpgrade: autoHome === undefined || autoHome === status.evolverHome ? autoUpgrade : undefined };
+    return sanitizeForRpc("evolver.status", { ...status, hostname: os.hostname(), fallbackScheduler: fallback.status(),
+      coreAutoUpgrade: autoHome === undefined || autoHome === status.evolverHome ? autoUpgrade : undefined }, values);
   });
 
   server.handle(evolverSyncRpc, async (input) => {
-    if (input.operation === "status") return syncSession.status();
+    if (input.operation === "status") return sanitizeForRpc("evolver.sync", syncSession.status(), await readValues());
     const values = await requireValues();
-    return syncSession.invoke(input, { cliPath: values.cliPath, evolverHome: values.evolverHome, signal: lifecycleAbort.signal }, input.background);
+    return sanitizeForRpc("evolver.sync", await syncSession.invoke(input, { cliPath: values.cliPath, evolverHome: values.evolverHome, signal: lifecycleAbort.signal }, input.background), values);
   });
 
   server.handle(evolverRecordMistakeRpc, async (input) => {
     const values = await requireCoreWrites();
-    return recordMistake(input, { cliPath: values.cliPath, evolverHome: values.evolverHome });
+    return sanitizeForRpc("evolver.record-mistake", await recordMistake(input, { cliPath: values.cliPath, evolverHome: values.evolverHome }), values);
   });
 
   server.handle(evolverEvolveDryRunRpc, async () => {
     const values = await requireCoreWrites();
-    return previewCollectDryRun({ cliPath: values.cliPath, evolverHome: values.evolverHome });
+    return sanitizeForRpc("evolver.evolve-dry-run", await previewCollectDryRun({ cliPath: values.cliPath, evolverHome: values.evolverHome }), values);
   });
 
-  server.handle(evolverConfigGetRpc, async (_input, { paseo }) => getEvolverConfig(await readValues(), paseo));
+  server.handle(evolverConfigGetRpc, async (_input, { paseo }) => {
+    const values = await readValues();
+    return sanitizeForRpc("evolver.config-get", await getEvolverConfig(values, paseo), values);
+  });
   server.handle(evolverConfigSaveRpc, async (input) => {
-    if ("operation" in input) return configSaveSession.status();
+    if ("operation" in input) return sanitizeForRpc("evolver.config-save", configSaveSession.status(), await readValues());
     const values = await requireValues();
     // Rule-source switch can be a long rebase: background-capable. Patch saves stay
     // synchronous (fast config writes / previews) so existing callers are unchanged.
@@ -342,60 +346,77 @@ export default function contribute(server: PluginServerContext) {
       ? await configSaveSession.invoke(input, { ...values, signal: lifecycleAbort.signal }, input.background)
       : await saveEvolverPluginConfig(input, values);
     if (result.ok && !result.preview && values.fallbackScheduler) await fallback.refresh();
-    return result;
+    return sanitizeForRpc("evolver.config-save", result, values);
   });
-  server.handle(evolverCredentialsRpc, async (input) => manageEvolverCredentials(input,
-    await (input.action.endsWith("-status") || input.action === "test" || input.action === "ssh-inspect-host" ? readValues() : requireValues())));
+  server.handle(evolverCredentialsRpc, async (input) => {
+    const values = await (input.action.endsWith("-status") || input.action === "test" || input.action === "ssh-inspect-host" ? readValues() : requireValues());
+    return sanitizeForRpc("evolver.credentials", await manageEvolverCredentials(input, values), values);
+  });
   server.handle(evolverHttpsCredentialWriteRpc, async (input) => {
-    try { return await writeEvolverHttpsCredential(input, await requireValues()); }
-    catch { return { ok: false, error: "核心当前不可写，未保存 HTTPS 凭据。" }; }
+    try { return sanitizeForRpc("evolver.https-credential-write", await writeEvolverHttpsCredential(input, await requireValues()), await readValues()); }
+    catch { return sanitizeForRpc("evolver.https-credential-write", { ok: false, error: "核心当前不可写，未保存 HTTPS 凭据。" }, await readValues()); }
   });
-  server.handle(evolverEvolveRpc, async (input) => evolution.invoke(input,
-    await ("operation" in input ? requireValues() : requireCoreWrites())));
+  server.handle(evolverEvolveRpc, async (input) => {
+    const values = await ("operation" in input ? requireValues() : requireCoreWrites());
+    return sanitizeForRpc("evolver.evolve", await evolution.invoke(input, values), values);
+  });
   server.handle(evolverRollbackRpc, async (input) => {
-    if (input.operation === "status") return rollbackSession.status();
+    if (input.operation === "status") return sanitizeForRpc("evolver.rollback", rollbackSession.status(), await readValues());
     // Preview is a fast read; revert/restore are long rebases and background-capable.
-    if (input.operation === "preview") return runEvolverReleaseRollback(input, await readValues());
+    if (input.operation === "preview") {
+      const values = await readValues();
+      return sanitizeForRpc("evolver.rollback", await runEvolverReleaseRollback(input, values), values);
+    }
     const values = await requireValues();
-    return rollbackSession.invoke(input, { ...values, signal: lifecycleAbort.signal }, input.background);
+    return sanitizeForRpc("evolver.rollback", await rollbackSession.invoke(input, { ...values, signal: lifecycleAbort.signal }, input.background), values);
   });
   server.handle(evolverDoctorRpc, async (input) => {
-    if (input.operation === "status") return doctorSession.status();
+    if (input.operation === "status") return sanitizeForRpc("evolver.doctor", doctorSession.status(), await readValues());
     const values = await readValues();
-    return doctorSession.invoke(input, { cliPath: values.cliPath, evolverHome: values.evolverHome, signal: lifecycleAbort.signal }, input.background);
+    return sanitizeForRpc("evolver.doctor", await doctorSession.invoke(input, { cliPath: values.cliPath, evolverHome: values.evolverHome, signal: lifecycleAbort.signal }, input.background), values);
   });
-  server.handle(evolverPushCheckRpc, async () => checkEvolverPush(await readValues()));
+  server.handle(evolverPushCheckRpc, async () => {
+    const values = await readValues();
+    return sanitizeForRpc("evolver.push-check", await checkEvolverPush(values), values);
+  });
   server.handle(evolverSchedulerRpc, async (input) => {
     const values = await (input.action === "status" ? readValues() : requireCoreWrites());
-    if (input.schedule) return { ok: false, schedulerOk: false, backend: "none" as const, details: [], schedule: null, warnings: [],
-      error: "请先在设置页保存定时时间，再启用已配置的定时任务。" };
+    if (input.schedule) return sanitizeForRpc("evolver.scheduler", { ok: false, schedulerOk: false, backend: "none" as const, details: [], schedule: null, warnings: [],
+      error: "请先在设置页保存定时时间，再启用已配置的定时任务。" }, values);
     const result = await manageEvolverScheduler(input, values);
     if (input.action !== "status" && values.fallbackScheduler) await fallback.refresh();
-    return { ...result, fallbackScheduler: fallback.status() };
+    return sanitizeForRpc("evolver.scheduler", { ...result, fallbackScheduler: fallback.status() }, values);
   });
-  server.handle(evolverLogsRpc, async (input) => getEvolverLogs(input, await readValues()));
+  server.handle(evolverLogsRpc, async (input) => {
+    const values = await readValues();
+    return sanitizeForRpc("evolver.logs", await getEvolverLogs(input, values), values);
+  });
   // P11: agy account marks (list is read-only; clearing requires valid plugin settings).
   server.handle(evolverAccountMarksRpc, async (input) => {
     const values = await (input.action === "list" ? readValues() : requireValues());
-    return manageAccountMarks(input, { evolverHome: values.evolverHome, cliPath: values.cliPath });
+    return sanitizeForRpc("evolver.account-marks", await manageAccountMarks(input, { evolverHome: values.evolverHome, cliPath: values.cliPath }), values);
   });
   server.handle(evolverReportsRpc, async (input) => {
-    const result = await manageEvolverReports(input, await (input.action === "list" ? readValues() : requireValues()));
+    const values = await (input.action === "list" ? readValues() : requireValues());
+    const result = await manageEvolverReports(input, values);
     if (input.action === "list") reports?.check();
-    return result;
+    return sanitizeForRpc("evolver.reports", result, values);
   });
   server.handle(evolverProjectRpc, async (input) => {
-    if ("operation" in input) return projectSession.status();
+    if ("operation" in input) return sanitizeForRpc("evolver.project", projectSession.status(), await readValues());
     const values = await (input.action === "list" || input.action === "status" ? readValues() : requireCoreWrites());
-    if (input.action === "rollback") return { ok: false, data: null, message: "未执行项目回滚", error: "请使用新版撤销入口，整体恢复需要先确认预览。" };
-    if (input.action === "list" || input.action === "status") return manageEvolverProject(input, values);
-    return projectSession.invoke(input, { cliPath: values.cliPath, evolverHome: values.evolverHome, signal: lifecycleAbort.signal }, input.background);
+    if (input.action === "rollback") return sanitizeForRpc("evolver.project", { ok: false, data: null, message: "未执行项目回滚", error: "请使用新版撤销入口，整体恢复需要先确认预览。" }, values);
+    if (input.action === "list" || input.action === "status") return sanitizeForRpc("evolver.project", await manageEvolverProject(input, values), values);
+    return sanitizeForRpc("evolver.project", await projectSession.invoke(input, { cliPath: values.cliPath, evolverHome: values.evolverHome, signal: lifecycleAbort.signal }, input.background), values);
   });
-  server.handle(evolverInspectRpc, async () => inspectEvolverMethodology(await readValues()));
+  server.handle(evolverInspectRpc, async () => {
+    const values = await readValues();
+    return sanitizeForRpc("evolver.inspect", await inspectEvolverMethodology(values), values);
+  });
   server.handle(evolverReviewApplyRpc, async (input) => {
-    if (input.operation === "status") return reviewApplySession.status();
+    if (input.operation === "status") return sanitizeForRpc("evolver.review-apply", reviewApplySession.status(), await readValues());
     const values = await requireCoreWrites();
-    return reviewApplySession.invoke(input, { cliPath: values.cliPath, evolverHome: values.evolverHome, signal: lifecycleAbort.signal }, input.background);
+    return sanitizeForRpc("evolver.review-apply", await reviewApplySession.invoke(input, { cliPath: values.cliPath, evolverHome: values.evolverHome, signal: lifecycleAbort.signal }, input.background), values);
   });
 
   // R33: tool library management. list/read are reads (degrade gracefully with
@@ -405,27 +426,27 @@ export default function contribute(server: PluginServerContext) {
       const values = await readValues();
       const opts = { cliPath: values.cliPath, evolverHome: values.evolverHome };
       if (input.action === "list") {
-        return listToolLibrary({ host: input.host, query: input.query, includeDisabled: input.includeDisabled }, opts);
+        return sanitizeForRpc("evolver.tool-library", await listToolLibrary({ host: input.host, query: input.query, includeDisabled: input.includeDisabled }, opts), values);
       }
-      return lookupToolLibrary({ id: input.id, targetHost: input.host, includeDisabled: true }, opts);
+      return sanitizeForRpc("evolver.tool-library", await lookupToolLibrary({ id: input.id, targetHost: input.host, includeDisabled: true }, opts), values);
     }
     const values = await requireCoreWrites();
     const opts = { cliPath: values.cliPath, evolverHome: values.evolverHome };
     if (input.action === "toggle") {
-      return toggleToolLibrary({ toolId: input.toolId, scriptId: input.scriptId, status: input.status }, opts);
+      return sanitizeForRpc("evolver.tool-library", await toggleToolLibrary({ toolId: input.toolId, scriptId: input.scriptId, status: input.status }, opts), values);
     }
-    return deleteToolLibrary({ toolId: input.toolId, scriptId: input.scriptId, hostId: input.hostId }, opts);
+    return sanitizeForRpc("evolver.tool-library", await deleteToolLibrary({ toolId: input.toolId, scriptId: input.scriptId, hostId: input.hostId }, opts), values);
   });
 
   server.handle(evolverCoreInstallRpc, async (input) => {
-    if (input.operation === "status") return coreInstallSession.status();
+    if (input.operation === "status") return sanitizeForRpc("evolver.core-install", coreInstallSession.status(), await readValues());
     const values = await requireValues();
-    return coreInstallSession.invoke(input, { ...values, signal: lifecycleAbort.signal }, input.background);
+    return sanitizeForRpc("evolver.core-install", await coreInstallSession.invoke(input, { ...values, signal: lifecycleAbort.signal }, input.background), values);
   });
   server.handle(evolverCoreUninstallRpc, async (input) => {
-    if (input.operation === "status") return coreUninstallSession.status();
+    if (input.operation === "status") return sanitizeForRpc("evolver.core-uninstall", coreUninstallSession.status(), await readValues());
     const { cliPath, evolverHome } = await requireValues();
-    return coreUninstallSession.invoke(input, { cliPath, evolverHome, signal: lifecycleAbort.signal }, input.background);
+    return sanitizeForRpc("evolver.core-uninstall", await coreUninstallSession.invoke(input, { cliPath, evolverHome, signal: lifecycleAbort.signal }, input.background), { cliPath, evolverHome });
   });
 
   return () => {

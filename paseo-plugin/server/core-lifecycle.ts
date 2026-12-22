@@ -421,6 +421,17 @@ export function cleanBridgeDetail(value: string, opts?: Pick<EvolverBridgeOption
   return cleanDetail(value, [resolveDataHome(opts?.evolverHome), opts?.cliPath]);
 }
 
+/**
+ * R2 (dispatch 137-C rework): long display content (rule markdown, playbooks, charters,
+ * report bodies) gets the SAME private-source resolution as cleanBridgeDetail but WITHOUT
+ * the 800-char error cap and the spawn-line filter — those are error-detail semantics and
+ * would destroy legitimate long-form content (REQ-04 long-text scroll, REQ-14 playbooks).
+ * Per-field redaction only; never truncates.
+ */
+export function cleanBridgeContent(value: string, opts?: Pick<EvolverBridgeOptions, "cliPath" | "evolverHome"> | null): string {
+  return redactPrivatePaths(value, [resolveDataHome(opts?.evolverHome), opts?.cliPath]);
+}
+
 function runSourceGit(args: string[], opts: EvolverCoreLifecycleOptions): Promise<void> {
   if (opts.signal?.aborted) return Promise.reject(new Error("已取消获取核心源码"));
   return opts.runSourceGit ? opts.runSourceGit(args) : childOutput("git", args, opts, "获取核心安装源", false).then(() => {});
