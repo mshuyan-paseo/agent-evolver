@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- 派单 137-C 验收返工 R3（路径遮罩扫描器统一修，先红后绿，仅推 dev 不发版；RPC 边界/抛错包装/字段分类结构锁定不改）：
+  - 主控统一样例 20 条实测 6 败（win-quoted-space-cjk、win-home-quoted-cjk、win-cjk-guidance、unc-unquoted、unc-quoted-space、posix-quoted-space-cjk），根因：引号内路径未整段遮、无 UNC/\\?\ 起始规则、全角标点未作硬边界。`server/cli-process.ts` 扫描器统一修（无按样例特判）：引号内以绝对路径开头的整段遮到同一引号结束（先于具体前缀替换，避免引号内后缀残留）；新增 UNC（\\server\share）与 \\?\、\\?\UNC\ 起始；全角标点（，。；：！？、）硬边界（"…a.txt，请检查权限后重试"指引保留）；贪心段内盘符冒号识别为第二路径续接；保守空格前瞻改"末个路径样 token"判定（CJK 文件名段续接、纯中文指引词停止）；边界不明宁可多遮。
+  - `server/core-lifecycle.ts` cleanDetail URL 出口：无凭据 URL 原样保留（不做 href 规范化）、"…"截断标记终止 URL 词——保证跨 800 帽截断后二次脱敏幂等。
+  - cleanBridgeContent（长内容）：私有目录（sources）与主目录中的引号含空格路径遮罩；非家目录示例路径保留策略不变。
+  - 测试：主控 20 条样例按字节复制为仓内夹具 `tests/fixtures/path-redaction-vectors.json`（SHA256 与源一致，运行时不引用仓外文件）；新增 `tests/fix137c-r3-path-vectors.test.ts` 5 条——逐条 mustNotContain/mustContain/幂等，长前缀使路径跨越 800 字截断边界（截断后无残留+幂等；mustContain 在未截断脱敏文本断言，整项落帽内者同时在截断结果断言），content 引号家目录/私有目录遮罩与示例保留策略，URL/MIME/命令防过遮。红基线 6 败与主控一致 → 20/20 全过；插件单测 287/287 全绿（lifecycle pipe-drain 项负载偶发超时单独复跑通过，非回归）。
+  - 文档：REQUIREMENTS REQ-11 新增验收 8 与 5 条绑定；报告新增 R3 节。红/绿日志见 `artifacts/self-check-133/fix-137c/`（不入 Git）。
 - 派单 137-C 验收返工 R2 补充（RPC 抛错边界统一脱敏 + 路径遮罩增强，先红后绿，仅推 dev 不发版）：
   - RPC 抛错边界：新增 `guardRpcThrows`（server/result-sanitize.ts）包裹 `index.server.ts` 全部 22 个 RPC 注册——客户端 `sections/common.tsx` message() 直接显示 reject message，只覆盖返回值 error 字段不够；抛错经 cleanBridgeDetail 脱敏后再抛，固定中文指引原样通过；wiring 锁以计数校验防新注册绕过。`evolution-session.ts:51` 拒绝路径源头补脱敏（RPC 边界亦覆盖）。宿主 SDK 输入校验错误在 handler 之前发生、携带字段名/上限而非私有值，属守卫边界外（报告披露）。
   - 路径遮罩增强（server/cli-process.ts）：通用家目录升级为空间容忍扫描器——`C:\Users\bob smith\My Docs\a.txt` 完整遮掉，不得残留 `smith\My Docs\a.txt`（greedy 消费至 CJK 指引词停止）；错误文本新增**数据目录之外绝对路径**遮罩（`E:\私有目录\文件` / `/opt/…`，Windows 盘符与 POSIX；保守 token 启发式保留尾随句词与中文可操作指引）；cleanDetail（text 字段）启用，cleanBridgeContent（长展示内容）不启用——示例路径保留；功能数据（含空格的项目目录）零改动。

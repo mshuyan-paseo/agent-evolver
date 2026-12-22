@@ -394,12 +394,15 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   // boundary-aware <HOME> masking even in variants the literal source pass misses.
   return capText(redactPrivatePaths(value.split(/\r?\n/).map((line) => {
     if (/command failed:|\bspawn(?:sync)?(?:\s+|\s*\()/i.test(line)) return "子进程执行失败";
-    const safe = line.replace(/\b(?:https?|ssh|git|file):\/\/(?:(?!(?:https?|ssh|git|file):\/\/)[^\s"<>])+/gi, (address: string, offset: number) => {
+    // R3: the cap marker "…" terminates a URL token; credential-less addresses are kept
+    // verbatim (no href normalization) so re-redacting a capped fragment is idempotent.
+    const safe = line.replace(/\b(?:https?|ssh|git|file):\/\/(?:(?!(?:https?|ssh|git|file):\/\/)[^\s"<>\u2026])+/gi, (address: string, offset: number) => {
       const closingQuote = line[offset - 1] === "'" ? address.lastIndexOf("'") : -1;
       const suffix = closingQuote >= 0 && /^[,;:.)\]]*$/.test(address.slice(closingQuote + 1))
         ? address.slice(closingQuote) : /[,;:.)\]]+$/.exec(address)?.[0] ?? "";
       try {
         const url = new URL(address.slice(0, address.length - suffix.length));
+        if (!url.username && !url.password && !url.search && !url.hash) return address;
         url.username = url.password = url.search = url.hash = "";
         return url.href + suffix;
       } catch { return "[来源地址]" + suffix; }
