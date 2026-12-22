@@ -3,8 +3,8 @@ import { evolverConfigSaveRpc, evolverCredentialsRpc, evolverHttpsCredentialWrit
 import { privateRuleUrl, rollbackPreviewSchema, rolePreviewSchema, sourcePreviewSchema } from "../shared/sync-model.ts";
 import { isRecord, readLooseConfig } from "./bridge-fs.ts";
 import { cliFlag, resolveDataHome, runCliJson } from "./cli-process.ts";
-import { getCoreCapabilities, parsePluginConfig, saveEvolverConfig } from "./control-plane.ts";
-import { cleanDetail } from "./core-lifecycle.ts";
+import { getCoreCapabilities, PACK_LOCK_OPERATION_TIMEOUT_MS, parsePluginConfig, saveEvolverConfig } from "./control-plane.ts";
+import { cleanBridgeDetail } from "./core-lifecycle.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
 type ConfigInput = z.input<typeof evolverConfigSaveRpc.input>;
@@ -19,7 +19,8 @@ type CredentialsResult = z.output<typeof evolverCredentialsRpc.output>;
 type HttpsInput = z.input<typeof evolverHttpsCredentialWriteRpc.input>;
 
 const upgrade = "当前核心不支持规则仓库同步配置，请先升级核心。";
-const detail = (error: unknown) => cleanDetail(error instanceof Error ? error.message : String(error));
+const detail = (error: unknown, opts: EvolverBridgeOptions) =>
+  cleanBridgeDetail(error instanceof Error ? error.message : String(error), opts);
 const object = (value: unknown): Record<string, unknown> => {
   if (!isRecord(value)) throw new Error("核心未返回预期结果");
   return value;
@@ -29,7 +30,9 @@ const loadV2 = async (opts: EvolverBridgeOptions) => {
   if (config.schemaVersion !== 2 || !config.syncModel) throw new Error("核心未返回新版同步设置");
   return config;
 };
-const rebaseTimeout = (opts: EvolverBridgeOptions) => ({ ...opts, timeoutMs: opts.timeoutMs ?? 15 * 60_000 });
+// R1-1 (dispatch 137-C rework): subscribe --confirm / config --patch / rollback execute
+// wait on the same pack lock as review-apply; reference the single canonical budget.
+const rebaseTimeout = (opts: EvolverBridgeOptions) => ({ ...opts, timeoutMs: opts.timeoutMs ?? PACK_LOCK_OPERATION_TIMEOUT_MS });
 const credentialMode = z.strictObject({ mode: z.enum(["system", "managed"]) });
 const credentialPatch = z.strictObject({ https: credentialMode.optional(), ssh: credentialMode.optional() });
 const bindSource = (source: string) => {
@@ -121,7 +124,7 @@ export async function saveEvolverPluginConfig(input: ConfigWriteInput, opts: Evo
     if (input.reloadScheduler) args.push("--reload-scheduler");
     return { ok: true, config: parsePluginConfig(await runCliJson(args, rebaseTimeout(opts))), error: null };
   } catch (error) {
-    return { ok: false, config: null, error: detail(error) };
+    return { ok: false, config: null, error: detail(error, opts) };
   }
 }
 
@@ -149,16 +152,16 @@ export async function runEvolverReleaseRollback(input: RollbackWriteInput, opts:
     const synced = input.projectId ? {} : object(raw.synced);
     const rolledBackTo = input.projectId ? rollback.restoredFromVersion : rollback.restoredFromTag;
     if (typeof rolledBackTo !== "string") throw new Error("核心未返回撤销的发布");
-    const warnings = Array.isArray(synced.warnings) ? synced.warnings.filter((item): item is string => typeof item === "string").map(item => cleanDetail(item)) : [];
+    const warnings = Array.isArray(synced.warnings) ? synced.warnings.filter((item): item is string => typeof item === "string").map(item => cleanBridgeDetail(item, opts)) : [];
     const publication = isRecord(raw.push) ? raw.push : null;
-    if (Array.isArray(publication?.warnings)) warnings.push(...publication.warnings.filter((item): item is string => typeof item === "string").map(item => cleanDetail(item)));
+    if (Array.isArray(publication?.warnings)) warnings.push(...publication.warnings.filter((item): item is string => typeof item === "string").map(item => cleanBridgeDetail(item, opts)));
     const incomplete = Array.isArray(synced.incompleteTargets) ? synced.incompleteTargets.length : 0;
     const ok = incomplete === 0 && !(publication && raw.pushed !== true && warnings.length);
     const summary = (input.operation === "revert" ? "已在本机撤销 " : "已在本机恢复到 ") + rolledBackTo +
       (raw.pushed === true ? " · 已推送" : "") + (typeof rollback.newVersion === "string" ? " · 新版本 " + rollback.newVersion : "");
     return { ok, rolledBackTo, summary, warnings, error: incomplete ? "已产生撤销提交，但部分部署未完成。" : ok ? null : "本机已应用，但推送尚未确认。" };
   } catch (error) {
-    return { ok: false, summary: "撤销未确认完成", error: detail(error) };
+    return { ok: false, summary: "撤销未确认完成", error: detail(error, opts) };
   }
 }
 
@@ -198,6 +201,6 @@ export async function manageEvolverCredentials(input: CredentialsInput, opts: Ev
     }
     return evolverCredentialsRpc.output.parse(result);
   } catch (error) {
-    return { ok: false, error: detail(error) };
+    return { ok: false, error: detail(error, opts) };
   }
 }

@@ -66,7 +66,7 @@ import { evolverReportsRpc } from "./shared/reports.ts";
 import { pluginVersion, supportsReports } from "./shared/version.ts";
 import { advanceReportState, listEvolverReports, manageEvolverReports, readReportState, reportDirectory } from "./server/reports.ts";
 import { startReportWatching } from "./server/report-notifications.ts";
-import { autoUpgradeManagedCore, cleanDetail } from "./server/core-lifecycle.ts";
+import { autoUpgradeManagedCore, cleanBridgeDetail } from "./server/core-lifecycle.ts";
 import { detectCoreVersion, resolveDataHome, runCliQuiet } from "./server/cli-process.ts";
 import { createFallbackScheduler } from "./server/fallback-scheduler.ts";
 
@@ -124,6 +124,7 @@ export default function contribute(server: PluginServerContext) {
     const opts = { cliPath, evolverHome, signal };
     return {
       directory: reportDirectory(opts),
+      bridge: { cliPath, evolverHome },
       notifications: !supportsReports(detectCoreVersion(opts)) ? undefined : {
         policy: reportNotify,
         list: () => listEvolverReports({ ...opts, timeoutMs: 15_000 }),
@@ -216,7 +217,7 @@ export default function contribute(server: PluginServerContext) {
     watchSchedule(home);
     let config: Awaited<ReturnType<typeof requireCompatibleCore>>;
     try { config = await requireCompatibleCore(opts); }
-    catch (error) { return { enabled: true, reason: cleanDetail(error instanceof Error ? error.message : String(error)) }; }
+    catch (error) { return { enabled: true, reason: cleanBridgeDetail(error instanceof Error ? error.message : String(error), opts) }; }
     const syncModel = config?.schemaVersion === 2 ? syncModelSchema.safeParse(config.syncModel).data : undefined;
     if (config?.schemaVersion === 2 && !syncModel) return { enabled: true, reason: "本机同步角色不可读，兜底未启用" };
     const allowed = syncModel ? [...(syncModel.pull.enabled ? ["sync" as const] : []),
@@ -242,12 +243,12 @@ export default function contribute(server: PluginServerContext) {
             await runCliQuiet(["sync", "--quiet", "--trigger", "scheduler"], { ...opts, timeoutMs: 900_000, signal: runSignal });
             return { ok: true, message: "定时同步已完成" };
           } catch (error) {
-            return { ok: false, message: cleanDetail(error instanceof Error ? error.message : String(error)) };
+            return { ok: false, message: cleanBridgeDetail(error instanceof Error ? error.message : String(error), opts) };
           }
         }
         // The timer already runs off-RPC. Wait here for the result and reuse the session's completion hook.
         const result = await evolution.invoke({ mode: task }, { ...opts, signal: runSignal });
-        return { ok: result.ok, message: cleanDetail(result.error ?? result.summary) };
+        return { ok: result.ok, message: cleanBridgeDetail(result.error ?? result.summary, opts) };
       },
     };
   });
@@ -273,7 +274,8 @@ export default function contribute(server: PluginServerContext) {
   }
   const upgradeTimer = setTimeout(() => {
     void requireValues().then(runUpgrade).catch((error: unknown) => {
-      setUpgrade({ state: "skipped", reason: cleanDetail(error instanceof Error ? error.message : String(error)),
+      // Settings read failed: no bridge opts exist; the helper still resolves env/default home.
+      setUpgrade({ state: "skipped", reason: cleanBridgeDetail(error instanceof Error ? error.message : String(error)),
         from: null, to: pluginVersion, at: new Date().toISOString() });
     }).finally(finishStartup);
   }, 15_000);

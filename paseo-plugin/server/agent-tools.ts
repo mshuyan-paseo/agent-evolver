@@ -9,7 +9,7 @@ import {
   type EvolverBridgeOptions,
 } from "./evolver-bridge.ts";
 import { lookupToolLibrary, recordToolLibrary } from "./tool-library.ts";
-import { cleanDetail } from "./core-lifecycle.ts";
+import { cleanBridgeDetail } from "./core-lifecycle.ts";
 
 /**
  * Per-tool guidance lines keyed by tool name, in injection order.
@@ -80,10 +80,12 @@ function toResult(payload: { ok: boolean }): AgentToolResult {
   return result;
 }
 
-function errorResult(error: unknown): AgentToolResult {
-  // G3-133-AE-02: tool results flow into session transcripts (synced across devices);
-  // never echo private paths / OS usernames from a thrown fs/resolve error.
-  const message = cleanDetail(error instanceof Error ? error.message : String(error));
+function errorResult(error: unknown, opts?: EvolverBridgeOptions): AgentToolResult {
+  // G3-133-AE-02 / R1-2: tool results flow into session transcripts (synced across
+  // devices); never echo private paths / OS usernames from a thrown fs/resolve error.
+  // The resolved live bridge opts are used when available; otherwise the helper still
+  // resolves AGENT_EVOLVER_HOME / the default data home.
+  const message = cleanBridgeDetail(error instanceof Error ? error.message : String(error), opts);
   const payload = { ok: false, error: message };
   return { text: JSON.stringify(payload), structuredContent: payload, isError: true };
 }
@@ -120,8 +122,9 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
       projectDir: z.string().max(FREE_TEXT_LIMITS.path).optional().describe("项目路径，项目域下缺省为当前 Agent 工作目录"),
     }),
     async execute(input, context) {
+      let bridgeOpts: EvolverBridgeOptions | undefined;
       try {
-        const bridgeOpts = await invocation(context.signal);
+        bridgeOpts = await invocation(context.signal);
         const result = await recordMistake(
           {
             summary: input.summary,
@@ -138,7 +141,7 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
         );
         return toResult(result);
       } catch (error) {
-        return errorResult(error);
+        return errorResult(error, bridgeOpts);
       }
     },
   });
@@ -154,8 +157,9 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
       projectDir: z.string().max(FREE_TEXT_LIMITS.path).optional().describe("项目路径，缺省为当前 Agent 工作目录"),
     }),
     async execute(input, context) {
+      let bridgeOpts: EvolverBridgeOptions | undefined;
       try {
-        const bridgeOpts = await invocation(context.signal);
+        bridgeOpts = await invocation(context.signal);
         const result: EvolverLookupResult = await lookupMethodology(input.query, {
           ...bridgeOpts,
           scope: input.scope,
@@ -163,7 +167,7 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
         });
         return toResult(result);
       } catch (error) {
-        return errorResult(error);
+        return errorResult(error, bridgeOpts);
       }
     },
   });
@@ -177,12 +181,13 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
       force: z.boolean().optional().describe("true 时即使没有变化也重新部署"),
     }),
     async execute(input, context) {
+      let bridgeOpts: EvolverBridgeOptions | undefined;
       try {
-        const bridgeOpts = await invocation(context.signal);
+        bridgeOpts = await invocation(context.signal);
         const result = await syncMethodology({ ...bridgeOpts, force: input.force });
         return toResult(result);
       } catch (error) {
-        return errorResult(error);
+        return errorResult(error, bridgeOpts);
       }
     },
   });
@@ -200,12 +205,13 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
       platform: z.enum(["windows", "linux", "macos"]).optional().describe("按平台过滤"),
     }),
     async execute(input, context) {
+      let bridgeOpts: EvolverBridgeOptions | undefined;
       try {
-        const bridgeOpts = await invocation(context.signal);
+        bridgeOpts = await invocation(context.signal);
         const result = await lookupToolLibrary(input, bridgeOpts);
         return toResult(result);
       } catch (error) {
-        return errorResult(error);
+        return errorResult(error, bridgeOpts);
       }
     },
   });
@@ -217,12 +223,13 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
       "登记或合并实测跑通并脱敏的工具经验/参数化脚本，或回流登记 targetHost 主机画像（含未装插件的远程主机，hasEvolver: false）。落盘前必过脱敏与 schema 硬门禁；未经实测的脚本严禁入库。",
     input: toolRecordPayloadSchema,
     async execute(input, context) {
+      let bridgeOpts: EvolverBridgeOptions | undefined;
       try {
-        const bridgeOpts = await invocation(context.signal);
+        bridgeOpts = await invocation(context.signal);
         const result = await recordToolLibrary(input, bridgeOpts);
         return toResult(result);
       } catch (error) {
-        return errorResult(error);
+        return errorResult(error, bridgeOpts);
       }
     },
   });

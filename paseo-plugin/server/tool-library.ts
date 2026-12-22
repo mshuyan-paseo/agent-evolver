@@ -12,7 +12,7 @@ import {
 } from "../shared/contracts.ts";
 import { errorMessage } from "./bridge-fs.ts";
 import { cliFlag, runCliJson } from "./cli-process.ts";
-import { cleanDetail } from "./core-lifecycle.ts";
+import { cleanBridgeDetail } from "./core-lifecycle.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
 export interface ToolLookupBridgeInput {
@@ -50,8 +50,8 @@ function parseResult(raw: unknown): EvolverToolLibraryResult {
   return parsed.data;
 }
 
-function failure(error: unknown): EvolverToolLibraryResult {
-  return { ok: false, error: cleanDetail(errorMessage(error)) };
+function failure(error: unknown, opts: EvolverBridgeOptions): EvolverToolLibraryResult {
+  return { ok: false, error: cleanBridgeDetail(errorMessage(error), opts) };
 }
 
 export async function lookupToolLibrary(input: ToolLookupBridgeInput, opts: EvolverBridgeOptions = {}): Promise<EvolverToolLibraryResult> {
@@ -65,7 +65,7 @@ export async function lookupToolLibrary(input: ToolLookupBridgeInput, opts: Evol
     if (input.includeDisabled) args.push("--include-disabled");
     return parseResult(await runCliJson(args, { ...opts, allowNonZeroJson: true }));
   } catch (error) {
-    return failure(error);
+    return failure(error, opts);
   }
 }
 
@@ -77,7 +77,7 @@ export async function listToolLibrary(input: ToolListBridgeInput, opts: EvolverB
     if (input.includeDisabled) args.push("--include-disabled");
     return parseResult(await runCliJson(args, { ...opts, allowNonZeroJson: true }));
   } catch (error) {
-    return failure(error);
+    return failure(error, opts);
   }
 }
 
@@ -95,7 +95,7 @@ export async function recordToolLibrary(input: ToolRecordBridgeInput, opts: Evol
     });
     return parseResult(result);
   } catch (error) {
-    return failure(error);
+    return failure(error, opts);
   }
 }
 
@@ -106,7 +106,7 @@ export async function toggleToolLibrary(input: ToolToggleBridgeInput, opts: Evol
     args.push(cliFlag("--status", input.status));
     return parseResult(await runCliJson(args, { ...opts, allowNonZeroJson: true }));
   } catch (error) {
-    return failure(error);
+    return failure(error, opts);
   }
 }
 
@@ -118,6 +118,6 @@ export async function deleteToolLibrary(input: ToolDeleteBridgeInput, opts: Evol
     if (input.hostId) args.push(cliFlag("--host", input.hostId));
     return parseResult(await runCliJson(args, { ...opts, allowNonZeroJson: true }));
   } catch (error) {
-    return failure(error);
+    return failure(error, opts);
   }
 }

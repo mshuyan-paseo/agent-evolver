@@ -11,7 +11,7 @@ import {
   type CoreAutoUpgrade,
 } from "../shared/contracts.ts";
 import { cliFlag, resolveDataHome, runCliJson } from "./cli-process.ts";
-import { cleanDetail } from "./core-lifecycle.ts";
+import { cleanBridgeDetail } from "./core-lifecycle.ts";
 import type { EvolverBridgeOptions, PaseoApi } from "./types.ts";
 import { parseRetroName } from "./retro-names.ts";
 import { privateRuleUrl } from "../shared/sync-model.ts";
@@ -85,17 +85,20 @@ export const CONFIG_GET_READ_TIMEOUT_MS = 20_000;
 export const CONFIG_GET_TOTAL_TIMEOUT_MS = 25_000;
 
 /**
- * G3-133-AE-01 (dispatch 134-B): review-apply / project mutations / doctor hold the
- * pack write or reconcile lock (src/sync/reconcile.ts PACK_LOCK_WAIT_MS = 15 minutes)
- * and may then publish + git-push (30s) or run serial probes (tool 5s + runner 15s +
- * push 12s + scheduler refresh). The default 30s CLI timeout killed those CLIs mid
- * lock-wait. These operations now run background:true (no host 30s cap), so the internal
- * CLI budget covers the full 15-minute lock wait plus a publish/probe/push margin, while
- * dispose() still aborts the tree via the merged lifecycle signal.
+ * G3-133-AE-01 (dispatch 134-B) / R1-1 (dispatch 137-C rework): single authoritative
+ * budget for EVERY long CLI operation that may wait on the core pack write/reconcile
+ * lock (src/sync/reconcile.ts PACK_LOCK_WAIT_MS = 15 minutes) and then publish +
+ * git-push (30s) or run serial probes (tool 5s + runner 15s + push 12s + scheduler
+ * refresh). 16 minutes keeps a full margin above the lock wait so the plugin never
+ * tree-kills a CLI that is still legitimately waiting. The default 30s CLI timeout
+ * killed those CLIs mid lock-wait; these operations run background:true (no host 30s
+ * cap) and dispose() still aborts the tree via the merged lifecycle signal.
+ * remote-sync UPDATE_CHECK and rule-settings rebaseTimeout reference this same constant.
  */
-export const REVIEW_APPLY_TIMEOUT_MS = 16 * 60_000;
-export const PROJECT_WRITE_TIMEOUT_MS = 16 * 60_000;
-export const DOCTOR_TIMEOUT_MS = 16 * 60_000;
+export const PACK_LOCK_OPERATION_TIMEOUT_MS = 16 * 60_000;
+export const REVIEW_APPLY_TIMEOUT_MS = PACK_LOCK_OPERATION_TIMEOUT_MS;
+export const PROJECT_WRITE_TIMEOUT_MS = PACK_LOCK_OPERATION_TIMEOUT_MS;
+export const DOCTOR_TIMEOUT_MS = PACK_LOCK_OPERATION_TIMEOUT_MS;
 
 const workspacePageLimit = 200;
 /** Bound the walk so a misbehaving host cannot stall config loading forever. */
@@ -396,7 +399,7 @@ export async function getEvolverConfig(
     if (!record(config.value)) throw new Error("核心未返回配置对象");
     return { ok: true, config: parsePluginConfig(config.value), ...extras, error: null };
   } catch (error) {
-    return { ok: false, config: null, ...extras, error: cleanDetail(msg(error)) };
+    return { ok: false, config: null, ...extras, error: cleanBridgeDetail(msg(error), opts) };
   }
 }
 
@@ -418,7 +421,7 @@ export async function saveEvolverConfig(input: z.infer<typeof configPatchInputSc
     const config = parsePluginConfig(await cliRecord(args, opts));
     return { ok: true, config, error: null };
   } catch (error) {
-    return { ok: false, config: null, error: cleanDetail(msg(error)) };
+    return { ok: false, config: null, error: cleanBridgeDetail(msg(error), opts) };
   }
 }
 
@@ -434,7 +437,7 @@ export async function checkEvolverPush(opts: EvolverBridgeOptions = {}): Promise
     const result = parsed.data;
     return { ok: result.ok, result, error: result.ok ? null : result.detail };
   } catch (error) {
-    return { ok: false, result: null, error: cleanDetail(msg(error)) };
+    return { ok: false, result: null, error: cleanBridgeDetail(msg(error), opts) };
   }
 }
 
@@ -452,7 +455,7 @@ export async function inspectEvolverMethodology(opts: EvolverBridgeOptions = {})
     return {
       ok: false, version: null, remoteUrl: null, branch: null, packDir: null,
       coreMarkdown: null, manifest: null, skills: [], changelogMarkdown: null,
-      pendingReviews: [], hardenSuggestions: [], candidates: [], recentRetros: [], rollbackTags: [], error: cleanDetail(msg(error)),
+      pendingReviews: [], hardenSuggestions: [], candidates: [], recentRetros: [], rollbackTags: [], error: cleanBridgeDetail(msg(error), opts),
     };
   }
 }
@@ -486,7 +489,7 @@ export async function applyEvolverGlobalReview(
       await runCliJson(args, { timeoutMs: REVIEW_APPLY_TIMEOUT_MS, ...opts }));
     return { ok: true, appliedVersion, reviewArtifactPath, summary: "已批准并同步全局版本 " + appliedVersion, error: null };
   } catch (error) {
-    return { ok: false, summary: "未确认全局版本已发布并同步，请先刷新状态", error: cleanDetail(msg(error)) };
+    return { ok: false, summary: "未确认全局版本已发布并同步，请先刷新状态", error: cleanBridgeDetail(msg(error), opts) };
   }
 }
 
@@ -514,7 +517,7 @@ export async function runEvolverEvolve(input: Omit<EvolutionCommand, "scope"> & 
     const summary = [scopeSummary, action, ...(!action ? projectActions : []), version].filter(Boolean).join(" · ") || "进化已完成";
     return { ok, action, version, summary, raw, error: ok ? null : str(result.error) ?? "进化未完成，请查看结果详情" };
   } catch (error) {
-    return { ok: false, summary: "进化命令执行失败", raw: null, error: cleanDetail(msg(error)) };
+    return { ok: false, summary: "进化命令执行失败", raw: null, error: cleanBridgeDetail(msg(error), opts) };
   }
 }
 
@@ -537,7 +540,7 @@ export async function runEvolverRollback(input: { toTag?: string; reason: string
       (incomplete.length ? "，部分目标未完全同步：" + incomplete.join(", ") : "");
     return { ok: true, rolledBackTo, summary, error: null };
   } catch (error) {
-    return { ok: false, summary: "回滚命令未确认成功", error: cleanDetail(msg(error)) };
+    return { ok: false, summary: "回滚命令未确认成功", error: cleanBridgeDetail(msg(error), opts) };
   }
 }
 
@@ -547,7 +550,7 @@ export async function runEvolverDoctor(opts: EvolverBridgeOptions = {}): Promise
     if (typeof raw.ok !== "boolean" || !Array.isArray(raw.checks)) throw new Error("核心未返回体检报告");
     return { ok: true, reportOk: raw.ok, checks: raw.checks.map((item: unknown) => doctorCheckSchema.parse(item)), error: null };
   } catch (error) {
-    return { ok: false, reportOk: false, checks: [], error: cleanDetail(msg(error)) };
+    return { ok: false, reportOk: false, checks: [], error: cleanBridgeDetail(msg(error), opts) };
   }
 }
 
@@ -578,7 +581,7 @@ export async function manageEvolverScheduler(input: z.infer<typeof evolverSchedu
     };
   } catch (error) {
     return { ok: false, schedulerOk: false, backend: "none", details: [], schedule: savedSchedule, warnings: [],
-      error: (savedSchedule ? "配置已保存，但定时任务未重载：" : "") + cleanDetail(msg(error)) };
+      error: (savedSchedule ? "配置已保存，但定时任务未重载：" : "") + cleanBridgeDetail(msg(error), opts) };
   }
 }
 
@@ -639,7 +642,7 @@ export async function getEvolverLogs(input: z.infer<typeof evolverLogsRpc.input>
     }
     return await fetchLogsBatch(input, opts);
   } catch (error) {
-    return { ok: false, logFile: null, total: 0, entries: [], error: cleanDetail(msg(error)) };
+    return { ok: false, logFile: null, total: 0, entries: [], error: cleanBridgeDetail(msg(error), opts) };
   }
 }
 
@@ -734,8 +737,8 @@ export async function manageEvolverProject(input: z.infer<typeof evolverProjectR
     const object = record(raw);
     const data = input.action === "status" && object ? addProjectDetails(object, opts) : raw;
     const result = evolverProjectRpc.output.parse({ ok: object?.ok !== false, data, message: projectMessages[input.action], error: null });
-    return result.ok ? result : { ...result, message: "项目操作未完成", error: cleanDetail(str(object?.error) ?? "核心返回了失败结果") };
+    return result.ok ? result : { ...result, message: "项目操作未完成", error: cleanBridgeDetail(str(object?.error) ?? "核心返回了失败结果", opts) };
   } catch (error) {
-    return { ok: false, data: null, message: "项目操作未完成", error: cleanDetail(msg(error)) };
+    return { ok: false, data: null, message: "项目操作未完成", error: cleanBridgeDetail(msg(error), opts) };
   }
 }

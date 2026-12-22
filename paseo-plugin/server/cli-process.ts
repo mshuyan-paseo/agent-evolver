@@ -533,7 +533,9 @@ async function runCli<T>(args: string[], opts: EvolverBridgeOptions, decode: (st
         (failure?.killed ? "执行超时" : "退出码 " + String(failure?.code ?? "未知"));
       // G3-133-AE-02: raw CLI stderr can embed private home paths / OS usernames; route
       // every non-sensitive failure detail through the unified private-path sanitizer.
-      const detail = redactPrivatePaths(rawDetail, [opts.cliPath, opts.evolverHome ? resolveDataHome(opts.evolverHome) : undefined]);
+      // R1-2 (dispatch 137-C rework): resolve unconditionally so an AGENT_EVOLVER_HOME-only
+      // data home (opts.evolverHome empty) is redacted too, not passed as undefined.
+      const detail = redactPrivatePaths(rawDetail, [opts.cliPath, resolveDataHome(opts.evolverHome)]);
       reject(new Error("agent-evolver " + (args[0] ?? "") + " 执行失败：" + detail));
     };
 

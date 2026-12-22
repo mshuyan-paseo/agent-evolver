@@ -1,17 +1,15 @@
 import { type EvolverSyncResult } from "../shared/contracts.ts";
 import { errorMessage, asString, asStringArray, isRecord, readLooseConfig } from "./bridge-fs.ts";
 import { resolveDataHome, runCliJson } from "./cli-process.ts";
-import { requireCompatibleCore } from "./control-plane.ts";
-import { cleanDetail } from "./core-lifecycle.ts";
+import { PACK_LOCK_OPERATION_TIMEOUT_MS, requireCompatibleCore } from "./control-plane.ts";
+import { cleanBridgeDetail } from "./core-lifecycle.ts";
 import { syncModelSchema } from "../shared/sync-model.ts";
 import type { EvolverBridgeOptions, SyncMethodologyOptions } from "./types.ts";
 
-// AE-F4 (dispatch 137-C): sync walks the same reconcile+push path as review-apply and
-// can wait on the 15-minute pack lock (src/sync/reconcile.ts PACK_LOCK_WAIT_MS). A 15-minute
-// CLI cap left zero margin, so a long lock hold could tree-kill sync as a generic timeout
-// instead of surfacing the structured lock failure. Align with the control-plane 16-minute
-// long-op budgets (control-plane.ts REVIEW_APPLY/PROJECT_WRITE/DOCTOR_TIMEOUT_MS).
-const UPDATE_CHECK_TIMEOUT_MS = 16 * 60_000;
+// AE-F4 / R1-1 (dispatch 137-C): sync walks the same reconcile+push path as review-apply
+// and can wait on the 15-minute pack lock; reference the single canonical pack-lock
+// operation budget instead of keeping a private copy of the number.
+const UPDATE_CHECK_TIMEOUT_MS = PACK_LOCK_OPERATION_TIMEOUT_MS;
 
 /**
  * Run `agent-evolver sync` on this host. Other devices fetch updates from the
@@ -38,7 +36,7 @@ export async function syncMethodology(opts: SyncMethodologyOptions = {}): Promis
       reason,
       version: asString(res?.version),
       syncedTargets: asStringArray(res?.syncedTargets),
-      warnings: asStringArray(res?.warnings).map(item => cleanDetail(item)),
+      warnings: asStringArray(res?.warnings).map(item => cleanBridgeDetail(item, opts)),
       ...(typeof res.pulled === "boolean" ? { pulled: res.pulled } : {}),
       ...(release ? { publication: release } : {}),
       error: failure,
@@ -51,7 +49,7 @@ export async function syncMethodology(opts: SyncMethodologyOptions = {}): Promis
       version: null,
       syncedTargets: [],
       warnings: [],
-      error: cleanDetail(errorMessage(error)),
+      error: cleanBridgeDetail(errorMessage(error), opts),
     };
   }
 }

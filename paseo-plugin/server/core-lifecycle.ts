@@ -409,6 +409,18 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   }).join("\n"), sources), 800);
 }
 
+/**
+ * R1-2 (dispatch 137-C rework): the unified redaction exit for every bridge error /
+ * warning surface. Resolves the EFFECTIVE data home (opts.evolverHome →
+ * AGENT_EVOLVER_HOME → ~/.agent-evolver, ~ expanded) plus the configured cliPath as
+ * private sources, then delegates to cleanDetail — credential/URL masking, the
+ * redact-before-cap order and the 800-char cap are all preserved. Exits that cannot
+ * see bridge opts pass undefined and still get the env/default home resolution.
+ */
+export function cleanBridgeDetail(value: string, opts?: Pick<EvolverBridgeOptions, "cliPath" | "evolverHome"> | null): string {
+  return cleanDetail(value, [resolveDataHome(opts?.evolverHome), opts?.cliPath]);
+}
+
 function runSourceGit(args: string[], opts: EvolverCoreLifecycleOptions): Promise<void> {
   if (opts.signal?.aborted) return Promise.reject(new Error("已取消获取核心源码"));
   return opts.runSourceGit ? opts.runSourceGit(args) : childOutput("git", args, opts, "获取核心安装源", false).then(() => {});
@@ -499,7 +511,7 @@ export function autoUpgradeManagedCore(opts: EvolverCoreLifecycleOptions, onStat
         source: plan.source === "sibling" ? source : undefined,
       }, opts, { installId: owner!.installId!, source: plan.source });
       const ok = result.ok && result.installedVersion === pluginVersion;
-      const error = ok ? undefined : cleanDetail(result.error ?? "安装结果与插件版本不一致");
+      const error = ok ? undefined : cleanBridgeDetail(result.error ?? "安装结果与插件版本不一致", opts);
       if (!opts.signal?.aborted) onState(upgradeState(ok ? "succeeded" : "failed", installed, { error }));
       return ok ? result : { ...result, ok, error: error ?? null };
     } catch (error) {

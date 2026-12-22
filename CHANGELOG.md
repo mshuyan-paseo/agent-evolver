@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 派单 137-C 验收返工 R1（AE-F3/AE-F4 同类横扫补齐，先红后绿，仅推 dev 不发版）：
+  - `R1-1`（超时同类收敛）：`paseo-plugin/server/control-plane.ts` 新增单一导出常量 `PACK_LOCK_OPERATION_TIMEOUT_MS`（16 分钟，覆盖核心 15 分钟 pack 锁等待 + 推送/探针余量），`REVIEW_APPLY/PROJECT_WRITE/DOCTOR_TIMEOUT_MS` 保留导出名改为引用；`remote-sync.ts` `UPDATE_CHECK_TIMEOUT_MS` 与 `rule-settings.ts` `rebaseTimeout`（subscribe --confirm / config --patch / rollback 执行三个调用点）同源引用，无循环 import。新增测试以录制全局 setTimeout 延迟 + 真实 fake CLI 沙箱观测三个调用点实际注册给 CLI 的超时预算（旧 900000 红 → 新 960000 绿），并断言大于核心 PACK_LOCK_WAIT_MS。
+  - `R1-2`（自定义数据目录脱敏同类横扫）：`paseo-plugin/server/core-lifecycle.ts` 新增统一出口 `cleanBridgeDetail(value, opts)`——以 `resolveDataHome(opts.evolverHome)`（含 `AGENT_EVOLVER_HOME` 回退与 ~ 展开）+ cliPath 为 sources 委托 cleanDetail，凭据/URL 脱敏、800 字上限、先脱敏后截断顺序不变。control-plane 12 处、remote-sync 2 处、rule-settings 3 处、status/reports/lookup/tool-library/evolver-bridge/agent-tools/report-notifications/index.server 全部错误/告警出口改走统一 helper；agent-tools 五工具 catch 使用已解析的 live bridgeOpts，report-notifications 经 WatchContext.bridge 沿调用链传 opts；`cli-process.ts` CLI stderr 出口无条件 resolveDataHome（修复仅 env 指定目录漏脱敏）；`background-session.ts` 拒绝路径改走统一出口（原传原始 evolverHome 漏 env 回退）；autoUpgrade 结果错误补 opts。新增源码 wiring 锁防止新出口绕过统一 helper。覆盖 sync 成功 warnings、rollback 成功 warnings、project object.error、reports 直接 fs 错误、仅 env 指定目录（warnings/CLI stderr/background-session）共 8 条先红后绿回归。审计既有排除项维持（核心 CLI 自身 redactText 已脱敏的原始结构化字段不另加出口）。
+  - 文档与绑定：`paseo-plugin/REQUIREMENTS.md` REQ-05 新增验收 5 与 4 条绑定、REQ-12 新增验收 5 与 1 条绑定、REQ-11 新增验收 5 与 8 条绑定。插件单测 247/247 全绿（含新增 12 条）。红/绿日志与报告见 `artifacts/self-check-133/fix-137c/`（不入 Git）。
 - 派单 137-C（R46 集中根治 AE-F1~F4 + S4/O3 + C1，先红后绿，仅推 dev 不发版）：
   - `AE-F1`（生产健壮性）：`src/utils/standalone-node.mjs` 非 Electron 的 `process.execPath` 候选直接以进程内 `process.versions.node` 权威短路（免高负载 spawnSync 探针假阴性）；外部候选探针区分超时（status:null / ETIMEDOUT）与非兼容 Node，超时放宽至 8s 重试一次；最终报错明确区分「探针超时」与「未找到 Node」。新增 `test/standalone-node.test.ts` 5 条回归（3 红→绿 + 2 条守卫）。
   - `AE-F2`（测试基础设施）：根 `package.json` 并行测试段改为 `node --test --test-concurrency=2`，把 134-B 已验证的受控并发落进提交脚本，消除负载性假败（不以单纯加大 90s 帽掩盖）。

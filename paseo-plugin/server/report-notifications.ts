@@ -4,8 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { compareReportIds, reportHostSchema, reportOutcomeSchema, type ReportMetadata, type ReportOutcome, type ReportState } from "../shared/reports.ts";
 import type { EvolverSettingsValues } from "../shared/settings.ts";
-import { cleanDetail } from "./core-lifecycle.ts";
+import { cleanBridgeDetail } from "./core-lifecycle.ts";
 import { newestReportFileId, newestReportId } from "./reports.ts";
+import type { EvolverBridgeOptions } from "./types.ts";
 
 export type ReportNotificationDeps = {
   policy: EvolverSettingsValues["reportNotify"];
@@ -70,7 +71,7 @@ export async function pollReportNotifications(deps: ReportNotificationDeps, acti
 }
 
 type Stop = () => void;
-type WatchContext = { directory: string; notifications?: ReportNotificationDeps };
+type WatchContext = { directory: string; notifications?: ReportNotificationDeps; bridge?: EvolverBridgeOptions };
 type WatchIo = {
   watch(dir: string, event: (filename: string | null) => void, failure: (error: Error) => void): Stop;
   after(callback: () => void, ms: number): Stop;
@@ -118,11 +119,14 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
   let running = false;
   let pending = false;
   let refresh = false;
+  // R1-2: the latest bridge opts from the read callback, so fs/watch errors are
+  // redacted with the effective data home (env/default resolution before first read).
+  let bridge: EvolverBridgeOptions | undefined;
   const logged = new Set<string>();
   const active = () => !abort.signal.aborted;
 
   function log(error: unknown) {
-    const message = cleanDetail(error instanceof Error ? error.message : String(error));
+    const message = cleanBridgeDetail(error instanceof Error ? error.message : String(error), bridge);
     if (!logged.has(message)) { logged.add(message); io.error(message); }
   }
   function closeWatch() {
@@ -186,7 +190,8 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
         const scan = pending;
         pending = refresh = false;
         try {
-          const { directory, notifications } = await read(abort.signal);
+          const { directory, notifications, bridge: nextBridge } = await read(abort.signal);
+          if (nextBridge) bridge = nextBridge;
           if (!active()) return;
           bind(directory);
           if (!scan || !notifications) continue;

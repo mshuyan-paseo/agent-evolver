@@ -3,7 +3,7 @@ import path from "node:path";
 import { type EvolverLookupMatch, type EvolverLookupResult } from "../shared/contracts.ts";
 import { errorMessage, isRecord, asString, capText, isFile, readLooseConfig, resolveLocalRepo, readRegisteredProjects, normalizeProjectPath, projectManifestPath, type LooseConfig } from "./bridge-fs.ts";
 import { resolveDataHome } from "./cli-process.ts";
-import { cleanDetail } from "./core-lifecycle.ts";
+import { cleanBridgeDetail } from "./core-lifecycle.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
 interface CoreCard {
@@ -225,6 +225,6 @@ export async function lookupMethodology(
     const matches = [...globalMatches.slice(0, globalLimit), ...projectMatches].slice(0, limit);
     return { ok: true, query: trimmed, matches, error: null };
   } catch (error) {
-    return { ok: false, query: trimmed, matches: [], error: cleanDetail(errorMessage(error)) };
+    return { ok: false, query: trimmed, matches: [], error: cleanBridgeDetail(errorMessage(error), opts) };
   }
 }

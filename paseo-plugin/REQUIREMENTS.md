@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-22`（派单 137-C：R46 集中根治 AE-F1~F4 + S4/O3 根发版自测补齐 + C1 底线 `>=0.22.2`）
+- 最后更新：`2026-12-22`（派单 137-C 验收返工 R1：pack 锁长操作预算单一常量收敛 + 桥接错误出口统一脱敏 helper 横扫）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -87,12 +87,17 @@
   2. 启动检查尊重 syncModel pull.enabled/checkOnOpen 与 TTL，dispose 可取消。
   3. 手动同步 background:true 立即返回 pending 并轮询至完整结构化结果；运行中再次触发被单飞拒绝；卸载/重载即中止进行中的同步（AE-1，派单 100-D）。
   4. 同步 CLI 内部预算 `UPDATE_CHECK_TIMEOUT_MS` 为 16 分钟，与 control-plane 长操作预算（REVIEW_APPLY/PROJECT_WRITE/DOCTOR_TIMEOUT_MS）对齐，覆盖 15 分钟 pack 锁等待加推送余量，不再零余量；启动检查与手动同步共用同一预算（AE-F4，派单 137-C）。
+  5. 会等待 pack 锁的长操作预算收敛为单一导出常量 `PACK_LOCK_OPERATION_TIMEOUT_MS`（16 分钟）：control-plane 的 REVIEW_APPLY/PROJECT_WRITE/DOCTOR、remote-sync 的 UPDATE_CHECK、rule-settings 的 rebaseTimeout（subscribe --confirm / config --patch / rollback 执行三个调用点）全部引用它，现有导出名保留兼容；实际注册给 CLI 运行的超时预算为 16 分钟且大于核心 PACK_LOCK_WAIT_MS（15 分钟）（R1-1，派单 137-C 验收返工）。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/evolver-bridge.test.ts` :: `syncMethodology runs local sync and reports skipped/force semantics`
   - `tests/evolver-bridge.test.ts` :: `startup update check runs once with the TTL throttle`
   - `tests/fix100d-background-operations.test.ts` :: `AE-1: manual sync background:true returns pending immediately and polling reaches the structured result`
   - `tests/fix100d-background-operations.test.ts` :: `AE-1: a second manual sync while one is running is refused single-flight (not a second CLI)`
+  - `tests/fix137c-r1-unified-redaction.test.ts` :: `R1-1: subscribe --confirm runs the CLI under the 16-minute pack-lock budget`
+  - `tests/fix137c-r1-unified-redaction.test.ts` :: `R1-1: config --patch runs the CLI under the 16-minute pack-lock budget`
+  - `tests/fix137c-r1-unified-redaction.test.ts` :: `R1-1: rollback restore runs the CLI under the 16-minute pack-lock budget`
+  - `tests/fix137c-r1-unified-redaction.test.ts` :: `R1-1: one exported 16-minute constant backs every pack-lock-waiting budget`
 
 ### REQ-06：进化报告通知退避恢复且游标不回退
 - 状态：`active`
@@ -173,6 +178,7 @@
   2. sensitiveStdin 失败隐藏 stderr 与原始细节。
   3. 非敏感桥接错误出口（evolver-bridge / control-plane / tool-library / reports / status / lookup / agent-tools）与 autoUpgradeManagedCore catch 日志、CLI 顶层 catch 统一经私有路径脱敏（G3-133-AE-02，派单 134-B）：自定义 cliPath 失效、非敏感 CLI stderr 含家目录私有路径（Windows/POSIX 形态）、fs 异常时，错误详情、智能体工具结果与日志零私有路径/OS 用户名泄露；cleanDetail 与 cli-process 共用统一脱敏函数，兼顾大小写与反斜杠/正斜杠变体；既有 sensitiveStdin 与 account-marks 固定中文契约不变。
   4. 自定义非 OS-home 盘/路径的 evolverHome（如 `D:\evolver-data` 或家目录盘根下的非家目录路径）：install/uninstall 的 details sources 纳入 evolverHome，cleanDetail 将 sources 转发 redactPrivatePaths；fs/realpath 错误与安装/卸载回执的 error/warnings/doctor check.detail/preservedPaths 零该私有路径泄露（AE-F3，派单 137-C）；默认 `~/.agent-evolver` 的既有脱敏与 sensitiveStdin/account-marks 契约不变。
+  5. 全部桥接错误/告警出口统一经 `cleanBridgeDetail(value, opts)`：以 resolveDataHome(opts.evolverHome)（含 AGENT_EVOLVER_HOME 回退与 ~ 展开）+ cliPath 为 sources 走 cleanDetail；覆盖 CLI 成功 JSON 的 warnings/error 字段（sync/rollback/project）、插件直接读写数据目录的 fs 错误（reports realpath）、background-session 拒绝路径、agent-tools 与 report-notifications 沿调用链取得 opts；仅 env 指定目录（opts.evolverHome 为空）同样脱敏（含 cli-process CLI stderr 出口）；凭据/URL 脱敏、800 字上限、先脱敏后截断顺序与错误文案可读性不变；源码 wiring 锁禁止新出口绕过统一 helper（R1-2，派单 137-C 验收返工）。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/evolver-bridge.test.ts` :: `install redacts source variants, arbitrary SCP remotes, credentials and raw commands`
@@ -189,6 +195,14 @@
   - `tests/fix137c-custom-home-redaction.test.ts` :: `AE-F3: install error/warnings/doctor details redact a custom non-OS-home evolverHome`
   - `tests/fix137c-custom-home-redaction.test.ts` :: `AE-F3: uninstall error/warnings/preservedPaths redact a custom non-OS-home evolverHome`
   - `tests/fix137c-custom-home-redaction.test.ts` :: `AE-F3: cleanDetail masks a custom non-OS-home evolverHome passed as a configured source`
+  - `tests/fix137c-r1-unified-redaction.test.ts` :: `R1-2: sync success warnings redact a custom non-OS-home data home`
+  - `tests/fix137c-r1-unified-redaction.test.ts` :: `R1-2: rule-settings rollback success warnings redact a custom data home`
+  - `tests/fix137c-r1-unified-redaction.test.ts` :: `R1-2: control-plane project object.error redacts a custom data home`
+  - `tests/fix137c-r1-unified-redaction.test.ts` :: `R1-2: reports direct fs error redacts a custom data home`
+  - `tests/fix137c-r1-unified-redaction.test.ts` :: `R1-2: AGENT_EVOLVER_HOME-only sync warnings redact the env data home`
+  - `tests/fix137c-r1-unified-redaction.test.ts` :: `R1-2: AGENT_EVOLVER_HOME-only CLI stderr failure redacts the env data home`
+  - `tests/fix137c-r1-unified-redaction.test.ts` :: `R1-2: background-session rejection redacts the env-only data home`
+  - `tests/fix137c-r1-unified-redaction.test.ts` :: `R1-2: wiring lock — bridge exits must use the unified helper, never bare cleanDetail`
 
 ### REQ-12：长耗时操作后台化、状态轮询与卸载即取消
 - 状态：`active`
@@ -199,6 +213,7 @@
   2. 同一操作运行中再次触发被单飞拒绝；外部 lifecycleAbort 信号真正到达运行；dispose() 立即 abort 进行中操作、不触发完成钩子、拒绝后续调用。
   3. configGet 能力探测 + 配置读取总预算 ≤25s 且严格 <30s；并行的工作区分页与空项目合并共享同一 25s 绝对总截止时间（`CONFIG_GET_TOTAL_TIMEOUT_MS`），宿主慢/挂起时优雅降级而不拖垮整个 configGet 超过宿主 30s 帽（AE-F1，派单 102-B）；意外收到的裸 Plugin RPC timed out 映射为中文「请求超时，请稍后刷新状态确认结果。」，不再误报操作仍在后台进行（G3-133-AE-01，派单 134-B）。
   4. review-apply、项目变更类 action（enable/disable/apply/uninstall）、doctor、core-uninstall 四类长耗时操作统一接入 background:true + operation:"status" 轮询（G3-133-AE-01，派单 134-B）：触发立即返回 pending:true 与 runId，轮询取到完整结构化结果；项目读操作 list/status 保持直返；省略 background 保持旧同步语义；CLI 内部超时预算覆盖 15 分钟 pack 锁等待加推送/探针余量（REVIEW_APPLY/PROJECT_WRITE/DOCTOR_TIMEOUT_MS），dispose 即中止并整树杀子进程，不留孤儿。
+  5. 上述预算与 remote-sync/rule-settings 的 pack 锁等待预算同源于单一导出常量 `PACK_LOCK_OPERATION_TIMEOUT_MS`（16 分钟），不得各自保留私有数字副本（R1-1，派单 137-C 验收返工）。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/fix100d-background-operations.test.ts` :: `AE-1 session: background:true returns pending and operation status polls the finished result`
@@ -220,6 +235,7 @@
   - `tests/fix134b-background-long-ops.test.ts` :: `G3-133-AE-01: long-write CLI timeout budgets exceed the 15-minute pack-lock wait plus push margin`
   - `tests/fix134b-background-long-ops.test.ts` :: `G3-133-AE-01: dispose aborts an in-flight background doctor CLI (no orphan finishes)`
   - `tests/ui-structure/fix134b-timeout-message.test.ts` :: `G3-133-AE-01: bare host RPC timeout maps to refresh-and-verify, not 'still running in background'`
+  - `tests/fix137c-r1-unified-redaction.test.ts` :: `R1-1: one exported 16-minute constant backs every pack-lock-waiting budget`
 
 ### REQ-13：进化报告与规则展示通俗精简、重点置顶卡片化、次要细节默认折叠
 - 状态：`active`
@@ -311,6 +327,7 @@
 
 ## 需求变更记录
 
+- `2026-12-22`（派单 137-C 验收返工 R1）：仅推 dev 不发版，AE-F3/AE-F4 同类横扫补齐（先红后绿，12 用例红基线 `artifacts/self-check-133/fix-137c/red-r1-137c.log`）。`R1-1`：control-plane 新增单一导出常量 `PACK_LOCK_OPERATION_TIMEOUT_MS`（16min），REVIEW_APPLY/PROJECT_WRITE/DOCTOR 保留导出名改为引用；remote-sync UPDATE_CHECK 与 rule-settings rebaseTimeout（subscribe --confirm / config --patch / rollback 执行）同源引用，无循环 import；测试以录制全局 setTimeout 延迟 + 真实 fake CLI 沙箱观测三个调用点实际注册的 CLI 超时预算（旧 900000 红→新 960000 绿），并断言大于核心 PACK_LOCK_WAIT_MS（15min 镜像常量，不跨仓 import）。`R1-2`：core-lifecycle 新增统一出口 `cleanBridgeDetail(value, opts)`（resolveDataHome 含 env 回退/~ 展开 + cliPath 为 sources，委托 cleanDetail 保持凭据/URL 脱敏、800 字上限、先脱敏后截断）；control-plane 12 处、remote-sync 2 处、rule-settings 3 处、status/reports/lookup/tool-library/evolver-bridge/agent-tools/report-notifications/index.server 全部出口改走它；agent-tools 五工具 catch 使用已解析的 live bridgeOpts，report-notifications 经 WatchContext.bridge 沿调用链传 opts；cli-process CLI stderr 出口无条件 resolveDataHome 修复仅 env 指定目录漏脱敏；background-session 拒绝路径改走统一出口（原传原始 evolverHome 漏 env 回退）；core-lifecycle autoUpgrade 结果错误补 opts。新增源码 wiring 锁（cleanDetail 仅限 core-lifecycle 内部带 sources 调用，禁止无 sources 的 redactPrivatePaths 旁路）。审计既有排除项维持：evolve 结构化 error/push-check detail/scheduler warnings 等核心 CLI 自身 redactText 已脱敏的原始字段不另加出口（audit-136-z2 §4.2 排除清单）。REQ-05 新增验收 5 与 4 条绑定、REQ-12 新增验收 5 与 1 条绑定、REQ-11 新增验收 5 与 8 条绑定；根 CHANGELOG Unreleased 增补。
 - `2026-12-22`（派单 137-C）：仅推 dev 不发版，R46 集中根治（先红后绿，证据 `artifacts/self-check-133/fix-137c/`）。`AE-F1`：`src/utils/standalone-node.mjs` 非 Electron `process.execPath` 候选以进程内版本权威短路（免 spawnSync 探针），外部候选探针超时（status:null/ETIMEDOUT）与非兼容区分并放宽 8s 重试一次，终错区分「探针超时」与「未找到 Node」；新增 `../test/standalone-node.test.ts` 5 条回归（3 红→绿，2 条守卫）。`AE-F2`：根 `package.json` 并行测试段落 `--test-concurrency=2`（受控并发落进提交脚本，不以加大 90s 帽掩盖）。`AE-F3`：`server/core-lifecycle.ts` install/uninstall details sources 纳入 evolverHome，cleanDetail 转发 sources 给 redactPrivatePaths；新增 `tests/fix137c-custom-home-redaction.test.ts` 3 条（2 红→绿，1 条守卫）；因 evolverHome 成为配置来源，同步更新 evolver-bridge 三处既有期望（数据家目录掩码令牌 `<HOME>/…`→`[来源地址]`、preservedPaths 同令牌去重），隐私不变量保持，未削弱任何安全断言。`AE-F4`：`server/remote-sync.ts` `UPDATE_CHECK_TIMEOUT_MS` 15→16 分钟对齐 control-plane；startup 断言升级为 16min 且与 REVIEW_APPLY_TIMEOUT_MS 绑定（先红后绿）。`S4/O3`：根 `scripts/release-selftest.mjs` 补齐 check-host-compile --managed-install 与 check-requirements 失败阻断负向用例（断言根脚本真实失败文案且 dev/main/tag 未推进）+ 正向旗标用例 + O3 警告逐门禁断言（28/28）；根 `scripts/release.mjs` --skip-checks 警告补全被旁路门禁清单（对齐母版 O3 全文）。`C1`：`paseo-plugin/paseo-plugin.json` requirements.paseo `>=0.22.0`→`>=0.22.2`；`sync-gates --apply` 同步母版门禁（check-docs O4）。REQ-05 新增验收 4、REQ-08 新增验收 3 与 5 条绑定、REQ-11 新增验收 4 与 3 条绑定；OVERVIEW 底线现时态同步 0.22.2；根 CHANGELOG Unreleased 增补。
 - `2026-12-22`（派单 134-B）：仅推 dev 不发版，根治 `audit-133-g3.md` §4 两项建议修复（先红后绿，红基线 `artifacts/self-check-133/fix-134b-evolver/red-baseline.log`）。`G3-133-AE-01`（AE-1 后台化范式全量收口）：`index.server.ts` 将 `evolverReviewApplyRpc`、`evolverProjectRpc` 变更类 action（enable/disable/apply/uninstall；读操作 list/status 保持直返）、`evolverDoctorRpc`、`evolverCoreUninstallRpc` 统一接入既有 `createBackgroundSession`（background:true 立即返 `{pending,runId}` + operation:"status" 轮询；省略 background 保持旧直返），停用回调完整 dispose 四个新增 session；`shared/contracts.ts` 同步扩展可选输入/输出字段（project 改为 status/action 联合契约）；客户端 overview 审批、projects 变更、core-lifecycle 体检改走 `useBackgroundAction`（useBackgroundOperation + toast），卸载改走 `runBackgroundToCompletion` 保持 lifecycle busy 守卫；control-plane 新增 `REVIEW_APPLY_TIMEOUT_MS`/`PROJECT_WRITE_TIMEOUT_MS`/`DOCTOR_TIMEOUT_MS`（16 分钟，覆盖 15 分钟 pack 锁等待 + 推送/探针余量）避免默认 30s 误杀；`common.tsx` 裸 Plugin RPC timed out 兜底文案改为「请求超时，请稍后刷新状态确认结果。」，不再误报仍在后台进行。`G3-133-AE-02`（非敏感桥接错误出口统一私有路径脱敏）：`cli-process.ts` 新增统一 `redactPrivatePaths`（os.homedir()/配置 cliPath/evolverHome 与通用 `C:\Users\<name>`、`/home/<name>`、`/Users/<name>` 大小写/分隔符变体 → `<HOME>/…`，cliPath 失效错误保留 basename 以 `<CLI_PATH>/` 呈现），runCli 非敏感 stderr 详情与 resolveCliEntry 错误经其脱敏；`cleanDetail` 末尾接入统一脱敏，`autoUpgradeManagedCore` catch 补传 sources；control-plane 8 处、evolver-bridge 2 处、tool-library/reports/status/lookup/agent-tools 出口与 background-session 错误完成处统一经 cleanDetail/redactPrivatePaths；lookup 缺包错误改固定中文；`src/cli.ts` 顶层 catch 复用根仓 `redactText` 脱敏非 scheduled stderr。sensitiveStdin 与 account-marks 契约不变。REQ-11 新增验收 3 与 9 条绑定、REQ-12 新增验收 4 与 10 条绑定并更新兜底文案口径；OVERVIEW 现时态同步；根 CHANGELOG 新增 `## Unreleased`。因新脱敏契约同步更新既有 lookup 缺包断言为固定中文（未削弱任何安全/脱敏/功能断言）；ui-structure 与真实浏览器夹具镜像新后台 pending/runId 契约。
 
