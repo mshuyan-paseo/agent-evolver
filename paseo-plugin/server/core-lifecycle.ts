@@ -389,6 +389,9 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   const known = pattern ? new RegExp(pattern, IS_WINDOWS ? "gi" : "g") : null;
   // G3-133-AE-02: after source/credential redaction, also mask generic private home
   // paths / OS usernames so install/uninstall/sync/config exits never leak them.
+  // AE-F3 (dispatch 137-C): forward the configured sources to the unified sanitizer
+  // as well, so private prefixes (cliPath / a custom non-OS-home evolverHome) get
+  // boundary-aware <HOME> masking even in variants the literal source pass misses.
   return capText(redactPrivatePaths(value.split(/\r?\n/).map((line) => {
     if (/command failed:|\bspawn(?:sync)?(?:\s+|\s*\()/i.test(line)) return "子进程执行失败";
     const safe = line.replace(/\b(?:https?|ssh|git|file):\/\/(?:(?!(?:https?|ssh|git|file):\/\/)[^\s"<>])+/gi, (address: string, offset: number) => {
@@ -403,7 +406,7 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     });
     return (known ? safe.replace(known, "[来源地址]") : safe)
       .replace(/[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi, "[来源地址]");
-  }).join("\n")), 800);
+  }).join("\n"), sources), 800);
 }
 
 function runSourceGit(args: string[], opts: EvolverCoreLifecycleOptions): Promise<void> {
@@ -521,7 +524,9 @@ async function installCoreLocked(
     let explicitSource: string | undefined;
     let repoSource: string | undefined;
     let clone: string | undefined;
-    const details = (value: string) => cleanDetail(value, [source, explicitSource, packUrl, expandedPackUrl, clone, repoSource, remoteUrl ?? undefined]);
+    // AE-F3 (dispatch 137-C): evolverHome is a configured private source — fs errors
+    // and installer receipts carrying a custom non-OS-home data home must be masked.
+    const details = (value: string) => cleanDetail(value, [evolverHome, source, explicitSource, packUrl, expandedPackUrl, clone, repoSource, remoteUrl ?? undefined]);
     let result = installFailure(evolverHome, "未能确认核心安装成功");
     try {
       if (opts.signal?.aborted) throw new Error("操作已取消");
@@ -679,7 +684,9 @@ export function uninstallCoreFromPlugin(input: EvolverCoreUninstallInput, opts: 
     const deleteData = input.deleteData === true;
     const keepCore = input.keepCore === true;
     let remoteUrl: string | undefined;
-    const details = (value: string) => cleanDetail(value, [remoteUrl ?? undefined]);
+    // AE-F3 (dispatch 137-C): include evolverHome so uninstall fs/realpath errors and
+    // receipt details never leak a custom non-OS-home data home (REQ-11).
+    const details = (value: string) => cleanDetail(value, [evolverHome, remoteUrl ?? undefined]);
     const flags = [deleteConfig ? "--delete-config" : "--keep-config", deleteData ? "--delete-data" : "--keep-data"];
     let result = uninstallFailure("核心未确认卸载成功");
     try {

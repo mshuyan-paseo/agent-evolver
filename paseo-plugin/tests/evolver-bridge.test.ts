@@ -57,6 +57,7 @@ import {
   type SyncMethodologyOptions,
 } from "../server/evolver-bridge.ts";
 import { redactPrivatePaths } from "../server/cli-process.ts";
+import { REVIEW_APPLY_TIMEOUT_MS } from "../server/control-plane.ts";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
@@ -685,8 +686,9 @@ test("sibling uninstall surfaces the refused linked-home receipt and preserves t
   const result = await uninstallCoreFromPlugin({ deleteConfig: true, deleteData: true }, f.sourceOpts);
   assert.equal(result.ok, false);
   assert.match(result.error ?? "", /linked or non-directory evolver home/);
-  // G3-133-AE-02: preserved paths run through cleanDetail, which now masks the private home.
-  assert.deepEqual(result.preservedPaths, [redactPrivatePaths(f.opts.evolverHome, [])]);
+  // G3-133-AE-02 / AE-F3: preserved paths run through cleanDetail; evolverHome is now a
+  // configured source, so the whole data home is masked as a source address.
+  assert.deepEqual(result.preservedPaths, ["[来源地址]"]);
   assert.deepEqual(result.warnings, [result.error]);
   assert.equal(await readFile(path.join(external, "config.json"), "utf8"), '{"preserve":true}\n');
   assert.equal(await readFile(path.join(external, "core", "marker"), "utf8"), "keep");
@@ -707,7 +709,10 @@ test("configured pack remote is redacted in install doctor details and uninstall
   const install = await installOrUpdateCore({ source }, f.opts);
   // G3-133-AE-02: besides source/credential redaction, cleanDetail now also masks the
   // private data home / OS username embedded in the diagnostic (REQ-11).
-  const expected = redactPrivatePaths(detail.replace(remoteUrl, "[来源地址]").replace(canonical, "[来源地址]"), []);
+  // AE-F3: evolverHome joined the configured sources, so it is masked as a source
+  // address too; remaining OS-home paths (the project dir) still get <HOME> masking.
+  const expected = redactPrivatePaths(
+    detail.replace(remoteUrl, "[来源地址]").replace(canonical, "[来源地址]").replace(f.opts.evolverHome, "[来源地址]"), []);
   assert.equal(install.error, expected);
   assert.deepEqual(install.warnings, [expected]);
   assert.equal(install.doctor?.checks[0]?.detail, expected);
@@ -720,7 +725,9 @@ test("configured pack remote is redacted in install doctor details and uninstall
   assert.equal(uninstall.ok, false);
   assert.equal(uninstall.error, expected);
   assert.deepEqual(uninstall.warnings, [expected]);
-  assert.deepEqual(uninstall.preservedPaths, [redactPrivatePaths(f.opts.evolverHome, []), "[来源地址]"]);
+  // AE-F3: evolverHome and the remote URL both mask to the same source token, and
+  // preservedPaths dedupes identical masked entries.
+  assert.deepEqual(uninstall.preservedPaths, ["[来源地址]"]);
 });
 
 test("lifecycle diagnostics redact query quotes without swallowing surrounding quotes or punctuation", async (t) => {
@@ -2141,7 +2148,11 @@ test("startup update check runs once with the TTL throttle, honors the shared sw
   const ran = await runCheck(async () => bridge);
   assert.equal(ran.length, 1);
   assert.equal(ran[0]!.ifStale, true, "startup check relies on the core sync TTL");
-  assert.equal(ran[0]!.timeoutMs, 15 * 60_000, "startup sync allows the same merge window as manual sync");
+  // AE-F4 (dispatch 137-C): the sync CLI budget must cover the 15-minute pack-lock
+  // wait (src/sync/reconcile.ts PACK_LOCK_WAIT_MS) plus a publish/push margin, aligned
+  // with the control-plane 16-minute long-op budgets instead of sitting at zero margin.
+  assert.equal(ran[0]!.timeoutMs, 16 * 60_000, "startup sync covers the pack-lock wait plus margin");
+  assert.equal(ran[0]!.timeoutMs, REVIEW_APPLY_TIMEOUT_MS, "sync budget stays aligned with the control-plane long-op budgets");
   assert.equal(ran[0]!.cliPath, sandbox.cli);
   assert.equal(ran[0]!.evolverHome, sandbox.home);
   assert.ok(ran[0]!.signal, "the running check is cancellable");

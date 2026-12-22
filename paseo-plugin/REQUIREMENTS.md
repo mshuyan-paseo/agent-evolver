@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-22`（派单 134-B：G3-133-AE-01/02 先红后绿根治——AE-1 后台化范式全量收口与非敏感桥接错误出口统一私有路径脱敏）
+- 最后更新：`2026-12-22`（派单 137-C：R46 集中根治 AE-F1~F4 + S4/O3 根发版自测补齐 + C1 底线 `>=0.22.2`）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -86,6 +86,7 @@
   1. `sync` 返回 skipped/reason/publication 真实语义；warnings 经脱敏。
   2. 启动检查尊重 syncModel pull.enabled/checkOnOpen 与 TTL，dispose 可取消。
   3. 手动同步 background:true 立即返回 pending 并轮询至完整结构化结果；运行中再次触发被单飞拒绝；卸载/重载即中止进行中的同步（AE-1，派单 100-D）。
+  4. 同步 CLI 内部预算 `UPDATE_CHECK_TIMEOUT_MS` 为 16 分钟，与 control-plane 长操作预算（REVIEW_APPLY/PROJECT_WRITE/DOCTOR_TIMEOUT_MS）对齐，覆盖 15 分钟 pack 锁等待加推送余量，不再零余量；启动检查与手动同步共用同一预算（AE-F4，派单 137-C）。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/evolver-bridge.test.ts` :: `syncMethodology runs local sync and reports skipped/force semantics`
@@ -124,10 +125,16 @@
 - 验收场景与真实宿主契约：
   1. 自动升级仅对更旧的受管核心生效，标签不存在才回退默认分支（手动安装）。
   2. 卸载拒绝符号链接 home、归属不明核心与重叠 pack 路径，保留现场。
+  3. 核心安装/调度器解析独立 Node 时（AE-F1，派单 137-C）：非 Electron 的 `process.execPath` 候选直接以进程内 `process.versions.node` 权威短路（免高负载 spawnSync 探针假阴性）；外部候选探针超时（status:null / ETIMEDOUT）与非兼容 Node 区分，超时放宽至 8s 重试一次；最终报错明确区分「探针超时」与「未找到 Node」；Node>=24 底线与 Electron 排除语义不变。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/evolver-bridge.test.ts` :: `automatic core upgrade uses a matching sibling or the plugin tag only for an older owned core`
   - `tests/evolver-bridge.test.ts` :: `plugin-only uninstall never executes a core without valid install ownership metadata`
+  - `../test/standalone-node.test.ts` :: `AE-F1: the running non-Electron process.execPath resolves without any spawnSync probe`
+  - `../test/standalone-node.test.ts` :: `AE-F1: a timed-out external probe is retried once with a relaxed 8000ms cap`
+  - `../test/standalone-node.test.ts` :: `AE-F1: a persistent probe timeout reports 'timed out', not the Install-Node diagnosis`
+  - `../test/standalone-node.test.ts` :: `AE-F1: an incompatible candidate is not retried and keeps the not-found error`
+  - `../test/standalone-node.test.ts` :: `AE-F1: the in-process short-circuit still honors the Node >= 24 floor`
 
 ### REQ-09：工作区分页有界且游标环止损
 - 状态：`active`
@@ -165,6 +172,7 @@
   1. 安装/卸载错误详情脱敏来源地址变体、SCP 远端、凭据与原始命令行。
   2. sensitiveStdin 失败隐藏 stderr 与原始细节。
   3. 非敏感桥接错误出口（evolver-bridge / control-plane / tool-library / reports / status / lookup / agent-tools）与 autoUpgradeManagedCore catch 日志、CLI 顶层 catch 统一经私有路径脱敏（G3-133-AE-02，派单 134-B）：自定义 cliPath 失效、非敏感 CLI stderr 含家目录私有路径（Windows/POSIX 形态）、fs 异常时，错误详情、智能体工具结果与日志零私有路径/OS 用户名泄露；cleanDetail 与 cli-process 共用统一脱敏函数，兼顾大小写与反斜杠/正斜杠变体；既有 sensitiveStdin 与 account-marks 固定中文契约不变。
+  4. 自定义非 OS-home 盘/路径的 evolverHome（如 `D:\evolver-data` 或家目录盘根下的非家目录路径）：install/uninstall 的 details sources 纳入 evolverHome，cleanDetail 将 sources 转发 redactPrivatePaths；fs/realpath 错误与安装/卸载回执的 error/warnings/doctor check.detail/preservedPaths 零该私有路径泄露（AE-F3，派单 137-C）；默认 `~/.agent-evolver` 的既有脱敏与 sensitiveStdin/account-marks 契约不变。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/evolver-bridge.test.ts` :: `install redacts source variants, arbitrary SCP remotes, credentials and raw commands`
@@ -178,6 +186,9 @@
   - `tests/fix134b-error-redaction.test.ts` :: `G3-133-AE-02: lookup missing-pack error does not echo the private pack path`
   - `tests/fix134b-error-redaction.test.ts` :: `G3-133-AE-02: agent tool errorResult redacts private paths from tool results`
   - `../test/fix134b-cli-error-redaction.test.ts` :: `G3-133-AE-02: CLI top-level catch redacts private paths from non-scheduled stderr`
+  - `tests/fix137c-custom-home-redaction.test.ts` :: `AE-F3: install error/warnings/doctor details redact a custom non-OS-home evolverHome`
+  - `tests/fix137c-custom-home-redaction.test.ts` :: `AE-F3: uninstall error/warnings/preservedPaths redact a custom non-OS-home evolverHome`
+  - `tests/fix137c-custom-home-redaction.test.ts` :: `AE-F3: cleanDetail masks a custom non-OS-home evolverHome passed as a configured source`
 
 ### REQ-12：长耗时操作后台化、状态轮询与卸载即取消
 - 状态：`active`
@@ -300,6 +311,7 @@
 
 ## 需求变更记录
 
+- `2026-12-22`（派单 137-C）：仅推 dev 不发版，R46 集中根治（先红后绿，证据 `artifacts/self-check-133/fix-137c/`）。`AE-F1`：`src/utils/standalone-node.mjs` 非 Electron `process.execPath` 候选以进程内版本权威短路（免 spawnSync 探针），外部候选探针超时（status:null/ETIMEDOUT）与非兼容区分并放宽 8s 重试一次，终错区分「探针超时」与「未找到 Node」；新增 `../test/standalone-node.test.ts` 5 条回归（3 红→绿，2 条守卫）。`AE-F2`：根 `package.json` 并行测试段落 `--test-concurrency=2`（受控并发落进提交脚本，不以加大 90s 帽掩盖）。`AE-F3`：`server/core-lifecycle.ts` install/uninstall details sources 纳入 evolverHome，cleanDetail 转发 sources 给 redactPrivatePaths；新增 `tests/fix137c-custom-home-redaction.test.ts` 3 条（2 红→绿，1 条守卫）；因 evolverHome 成为配置来源，同步更新 evolver-bridge 三处既有期望（数据家目录掩码令牌 `<HOME>/…`→`[来源地址]`、preservedPaths 同令牌去重），隐私不变量保持，未削弱任何安全断言。`AE-F4`：`server/remote-sync.ts` `UPDATE_CHECK_TIMEOUT_MS` 15→16 分钟对齐 control-plane；startup 断言升级为 16min 且与 REVIEW_APPLY_TIMEOUT_MS 绑定（先红后绿）。`S4/O3`：根 `scripts/release-selftest.mjs` 补齐 check-host-compile --managed-install 与 check-requirements 失败阻断负向用例（断言根脚本真实失败文案且 dev/main/tag 未推进）+ 正向旗标用例 + O3 警告逐门禁断言（28/28）；根 `scripts/release.mjs` --skip-checks 警告补全被旁路门禁清单（对齐母版 O3 全文）。`C1`：`paseo-plugin/paseo-plugin.json` requirements.paseo `>=0.22.0`→`>=0.22.2`；`sync-gates --apply` 同步母版门禁（check-docs O4）。REQ-05 新增验收 4、REQ-08 新增验收 3 与 5 条绑定、REQ-11 新增验收 4 与 3 条绑定；OVERVIEW 底线现时态同步 0.22.2；根 CHANGELOG Unreleased 增补。
 - `2026-12-22`（派单 134-B）：仅推 dev 不发版，根治 `audit-133-g3.md` §4 两项建议修复（先红后绿，红基线 `artifacts/self-check-133/fix-134b-evolver/red-baseline.log`）。`G3-133-AE-01`（AE-1 后台化范式全量收口）：`index.server.ts` 将 `evolverReviewApplyRpc`、`evolverProjectRpc` 变更类 action（enable/disable/apply/uninstall；读操作 list/status 保持直返）、`evolverDoctorRpc`、`evolverCoreUninstallRpc` 统一接入既有 `createBackgroundSession`（background:true 立即返 `{pending,runId}` + operation:"status" 轮询；省略 background 保持旧直返），停用回调完整 dispose 四个新增 session；`shared/contracts.ts` 同步扩展可选输入/输出字段（project 改为 status/action 联合契约）；客户端 overview 审批、projects 变更、core-lifecycle 体检改走 `useBackgroundAction`（useBackgroundOperation + toast），卸载改走 `runBackgroundToCompletion` 保持 lifecycle busy 守卫；control-plane 新增 `REVIEW_APPLY_TIMEOUT_MS`/`PROJECT_WRITE_TIMEOUT_MS`/`DOCTOR_TIMEOUT_MS`（16 分钟，覆盖 15 分钟 pack 锁等待 + 推送/探针余量）避免默认 30s 误杀；`common.tsx` 裸 Plugin RPC timed out 兜底文案改为「请求超时，请稍后刷新状态确认结果。」，不再误报仍在后台进行。`G3-133-AE-02`（非敏感桥接错误出口统一私有路径脱敏）：`cli-process.ts` 新增统一 `redactPrivatePaths`（os.homedir()/配置 cliPath/evolverHome 与通用 `C:\Users\<name>`、`/home/<name>`、`/Users/<name>` 大小写/分隔符变体 → `<HOME>/…`，cliPath 失效错误保留 basename 以 `<CLI_PATH>/` 呈现），runCli 非敏感 stderr 详情与 resolveCliEntry 错误经其脱敏；`cleanDetail` 末尾接入统一脱敏，`autoUpgradeManagedCore` catch 补传 sources；control-plane 8 处、evolver-bridge 2 处、tool-library/reports/status/lookup/agent-tools 出口与 background-session 错误完成处统一经 cleanDetail/redactPrivatePaths；lookup 缺包错误改固定中文；`src/cli.ts` 顶层 catch 复用根仓 `redactText` 脱敏非 scheduled stderr。sensitiveStdin 与 account-marks 契约不变。REQ-11 新增验收 3 与 9 条绑定、REQ-12 新增验收 4 与 10 条绑定并更新兜底文案口径；OVERVIEW 现时态同步；根 CHANGELOG 新增 `## Unreleased`。因新脱敏契约同步更新既有 lookup 缺包断言为固定中文（未削弱任何安全/脱敏/功能断言）；ui-structure 与真实浏览器夹具镜像新后台 pending/runId 契约。
 
 - `2026-12-21`（派单 120-D）：仅推 dev 不发版，根治 `audit-117-g3.md` §2.1 四项并定向同步共享门禁母版（`check-docs.mjs`、`check-log-sanitize.mjs`）。`G3-AE-01`：收口 `stageGlobalProposal` 中的 `ToolLibraryInputError` 为结构化 `LintIssue`（`mergeToolRecord` 校验全部前移），扩展 `LintRepairPatch` 与 `selectLintRepairTargets`/`buildLintRepairPrompt`/`parseLintRepairPatch`/`acceptLintRepair` 支持工具/主机提案精准修复与 id 作用域守卫，不可修复错误直接跳过无效修复轮进入 `lint_rejected`，`buildReviewerPrompt` 补齐 `tool-library/` 双区脱敏口径，`buildReviewerRepairPrompt` 全球撤回清单补齐清空 `toolExperienceProposals`/`hostToolProfileUpdates`。`G3-AE-02`：SDK 精确对齐 `@getpaseo/plugin` `0.22.2` 并同步 lockfile，`requirements.paseo` 保持 `>=0.22.0`，同步注释，根 `CHANGELOG.md` 新增 `## Unreleased`。`G3-AE-03`：`HostCard` 以 `data.host.tools` 为主序关联 `data.tools`，独立回流或删工具后仍渲染 `toolId`、「未建工具手册」、版本/备注与真实状态徽标。`G3-AE-04`：`common.tsx` 三处自定义行注释移除过时 `0.21.3` 锚点。先红后绿（红基线 `artifacts/self-check-0222/fix-120-d/red-baseline.log`）。

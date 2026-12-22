@@ -13,8 +13,11 @@ const phases = (script: string) => script.split("&&").map((part) => part.trim())
 
 test("npm test runs the parallel group and then the serial installer group alone", () => {
   const { scripts } = JSON.parse(fs.readFileSync(path.join(repo, "package.json"), "utf8"));
+  // AE-F2 (dispatch 137-C): the parallel group runs with controlled concurrency=2 so
+  // git-heavy CLI fixtures do not false-fail under load (audit-136-z2 §3.4, reproduced
+  // twice at the default concurrency); the 90s caps are NOT raised to mask the problem.
   assert.deepEqual(phases(scripts.test), [
-    "node --test test/*.test.ts",
+    "node --test --test-concurrency=2 test/*.test.ts",
     "node --test --test-concurrency=1 test/serial/*.test.ts",
   ]);
 });

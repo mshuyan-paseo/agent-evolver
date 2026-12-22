@@ -76,6 +76,22 @@ function fixture(t, options = {}) {
   // version-history source (Unreleased promoted at release).
   if (options.docsGate !== undefined) write('paseo-plugin/scripts/check-docs.mjs', `process.exit(${options.docsGate});\n`);
   if (options.logGate !== undefined) write('paseo-plugin/scripts/check-log-sanitize.mjs', `process.exit(${options.logGate});\n`);
+  // S4 (dispatch 137-C): stub the requirements / host-compile --managed-install gates synced
+  // into paseo-plugin/scripts, with test-controlled exit codes. The host-compile stub records
+  // 'H' when invoked WITH --managed-install ('h' otherwise) into the repo .git (the gates run
+  // with cwd=paseo-plugin, hence the ../ prefix) and exits with the controlled code ONLY for
+  // the managed-install invocation, so the negative case proves release.mjs both passes the
+  // flag and blocks on its failure (parity with templates/release-selftest.mjs).
+  if (options.reqGate !== undefined) write('paseo-plugin/scripts/check-requirements.mjs', `process.exit(${options.reqGate});\n`);
+  if (options.hostCompileGate !== undefined) {
+    write('paseo-plugin/scripts/check-host-compile.mjs', [
+      "import { appendFileSync } from 'node:fs';",
+      "const managed = process.argv.includes('--managed-install');",
+      "appendFileSync('../.git/gate-runs', managed ? 'H' : 'h');",
+      `process.exit(managed ? ${options.hostCompileGate} : 0);`,
+      '',
+    ].join('\n'));
+  }
   if (!options.noHistory) {
     write('CHANGELOG.md', options.history ?? '# Changelog\n\n## Unreleased\n\n- dev changes\n\n## v0.10.5\n\n- baseline\n');
   }
@@ -539,4 +555,57 @@ test('blocks release when the plugin check-log-sanitize gate fails and leaves re
   assert.match(result.stderr, /check-log-sanitize\.mjs failed/);
   unchanged();
   assert.equal(read('package.json').version, '0.10.5');
+});
+
+// --- S4 (dispatch 137-C): managed-install / requirements failure-block negatives ---------------
+// Parity with templates/release-selftest.mjs (G1-11 / dispatch 53): the dual-package ROOT
+// release must block on these synced gates, and the selftest must pin that with the root
+// script's REAL failure strings.
+
+test('blocks release when check-host-compile --managed-install fails and leaves dev/main/tag untouched', (t) => {
+  const { read, run, unchanged } = fixture(t, { mainBranch: true, hostCompileGate: 1 });
+  const result = run('patch');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /check-host-compile\.mjs --managed-install failed/);
+  unchanged();
+  assert.equal(read('package.json').version, '0.10.5');
+});
+
+test('completes release when check-host-compile --managed-install passes, running it exactly once WITH the flag', (t) => {
+  const { cwd, read, run, git } = fixture(t, { hostCompileGate: 0 });
+  const result = run('patch');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(read('package.json').version, '0.10.6');
+  assert.equal(git('tag', '--list'), 'v0.10.6');
+  assert.equal(readFileSync(join(cwd, '.git', 'gate-runs'), 'utf8'), 'H', 'host-compile ran exactly once WITH --managed-install');
+});
+
+test('blocks release when the check-requirements gate fails and leaves dev/main/tag untouched', (t) => {
+  const { read, run, unchanged } = fixture(t, { mainBranch: true, reqGate: 1 });
+  const result = run('patch');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /check-requirements failed/);
+  unchanged();
+  assert.equal(read('package.json').version, '0.10.5');
+});
+
+test('the --skip-checks warning names every bypassed pre-release gate (O3)', (t) => {
+  const { run } = fixture(t);
+  const result = run('patch', ['--skip-checks']);
+  assert.equal(result.status, 0, result.stderr);
+  // O3 (dispatch 137-M / 137-C): the loud warning must enumerate ALL gates the dual-package
+  // runReleaseChecks bypasses, not just typecheck / build:check / test.
+  for (const gate of [
+    'typecheck',
+    'build:check',
+    'check-host-compile.mjs --managed-install',
+    'test',
+    'test:ui-structure',
+    'verify:ui',
+    'check-requirements.mjs',
+    'check-docs.mjs',
+    'check-log-sanitize.mjs',
+  ]) {
+    assert.ok(result.stderr.includes(gate), `the --skip-checks warning must name bypassed gate: ${gate}`);
+  }
 });
