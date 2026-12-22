@@ -3,6 +3,7 @@ import type { z } from "zod";
 import type { evolverEvolveRpc } from "../shared/contracts.ts";
 import { runEvolverEvolve } from "./control-plane.ts";
 import { resolveDataHome } from "./cli-process.ts";
+import { cleanBridgeDetail } from "./core-lifecycle.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
 type Request = z.infer<typeof evolverEvolveRpc.input> | { mode: "daily" | "weekly"; background?: never };
@@ -48,7 +49,9 @@ export function createEvolutionSession(run = runEvolverEvolve, onComplete: () =>
         complete,
         (error: unknown) => complete({
           ok: false, summary: "进化执行未完成", raw: null,
-          error: error instanceof Error ? error.message : String(error),
+          // R2 supplement: sanitize at the source too (the RPC boundary also gates this
+          // response) so no future consumer of the session can echo a raw private path.
+          error: cleanBridgeDetail(error instanceof Error ? error.message : String(error), opts),
         }),
       );
       return input.background ? response : await execution;

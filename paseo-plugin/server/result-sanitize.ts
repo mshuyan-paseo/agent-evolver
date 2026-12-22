@@ -186,3 +186,25 @@ function walk(value: unknown, path: string[], rules: Rules, opts: BridgeOpts): u
 export function sanitizeForRpc<T>(name: string, value: T, opts: BridgeOpts): T {
   return walk(value, [], RULES[name] ?? DEFAULT_RULES, opts) as T;
 }
+
+/**
+ * R2 supplement (dispatch 137-C): the client's message() (sections/common.tsx) displays
+ * the message of a REJECTED RPC invoke verbatim. Return-value redaction alone is not
+ * enough — every handler throw must also be sanitized at the server boundary. Wrap each
+ * registration: rethrow a cleanBridgeDetail-sanitized Error (fixed Chinese guidance
+ * passes through unchanged). Host-SDK input-validation errors happen before the handler
+ * and are outside this guard (they carry field names/limits, not private values).
+ */
+export function guardRpcThrows<I, O>(
+  readOpts: () => Promise<BridgeOpts>,
+  handler: (input: I, ctx?: any) => Promise<O>,
+): (input: I, ctx?: any) => Promise<O> {
+  return async (input, ctx) => {
+    try {
+      return await handler(input, ctx);
+    } catch (error) {
+      const opts = await readOpts().catch(() => undefined);
+      throw new Error(cleanBridgeDetail(error instanceof Error ? error.message : String(error), opts));
+    }
+  };
+}

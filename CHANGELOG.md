@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- 派单 137-C 验收返工 R2 补充（RPC 抛错边界统一脱敏 + 路径遮罩增强，先红后绿，仅推 dev 不发版）：
+  - RPC 抛错边界：新增 `guardRpcThrows`（server/result-sanitize.ts）包裹 `index.server.ts` 全部 22 个 RPC 注册——客户端 `sections/common.tsx` message() 直接显示 reject message，只覆盖返回值 error 字段不够；抛错经 cleanBridgeDetail 脱敏后再抛，固定中文指引原样通过；wiring 锁以计数校验防新注册绕过。`evolution-session.ts:51` 拒绝路径源头补脱敏（RPC 边界亦覆盖）。宿主 SDK 输入校验错误在 handler 之前发生、携带字段名/上限而非私有值，属守卫边界外（报告披露）。
+  - 路径遮罩增强（server/cli-process.ts）：通用家目录升级为空间容忍扫描器——`C:\Users\bob smith\My Docs\a.txt` 完整遮掉，不得残留 `smith\My Docs\a.txt`（greedy 消费至 CJK 指引词停止）；错误文本新增**数据目录之外绝对路径**遮罩（`E:\私有目录\文件` / `/opt/…`，Windows 盘符与 POSIX；保守 token 启发式保留尾随句词与中文可操作指引）；cleanDetail（text 字段）启用，cleanBridgeContent（长展示内容）不启用——示例路径保留；功能数据（含空格的项目目录）零改动。
+  - 点名内部函数核实收口：bridge-fs errorMessage / control-plane msg 为取文本内部函数，全部下游出口已脱敏；core-lifecycle:443 unavailable 原始构造经下游 details/cleanBridgeDetail 捕获；fallback-scheduler:97 reason 经 status/scheduler RPC 边界 text 字段脱敏（逐条见报告§8.9）。
+  - 测试：新增 `tests/fix137c-r2-supplement.test.ts` 11 条——契约级泄漏测试同时覆盖"RPC 抛错"与"成功返回"两类，各含数据目录外路径标记（E:\evolver-r2-ext\私有 文件.txt / /opt/…）与含空格家目录路径；红基线以 stash 暂存补充改动于补充前代码实证。插件单测 282/282 全绿。
+  - 文档：REQUIREMENTS REQ-11 新增验收 7 与 11 条绑定；报告新增§8.9。红/绿日志见 `artifacts/self-check-133/fix-137c/`（不入 Git）。
 - 派单 137-C 验收返工 R2（RPC/工具返回值按字段用途统一结构化脱敏，先红后绿，仅推 dev 不发版）：
   - **更正 R1 排除依据**：「核心 CLI 自身 redactText 已脱敏，插件信任核心输出」与源码不符——redactText 仅覆盖 `src/cli.ts:43` 顶层报错与 collector/record-mistake/prompts/reconcile/rollback-decision/run-log；`src/pack/push-check.ts:279` detail 直拼 packDir、scheduler（launchd/systemd/windows）details 输出目录与原始错误、doctor checks、evolve raw、logs details 等结构化成功 JSON 均不经脱敏，插件此前原样透传至客户端与工具转录。
   - `paseo-plugin/server/result-sanitize.ts`（新增）：统一结构化脱敏 `sanitizeForRpc(name, value, opts)`，按字段用途三分类——**功能数据**（项目路径/id/版本/分支/确认令牌/指纹/设置回传数据等会被回传或用于操作的字段）白名单绝不改动；**长展示内容**（coreMarkdown/changelogMarkdown/skills content/playbook/charter/report markdown）经新增 `cleanBridgeContent` 按单字段脱敏且不截断（无 800 字错误帽与 spawn 行过滤，保 REQ-04 长全文/REQ-14 手册）；**其余展示字符串**（含数组与纯展示嵌套对象如 evolve raw）经 `cleanBridgeDetail` 脱敏。递归处理，对象键/数字/布尔不变；未知 RPC 名默认全文本脱敏，新增字段默认被契约泄漏测试捕获。

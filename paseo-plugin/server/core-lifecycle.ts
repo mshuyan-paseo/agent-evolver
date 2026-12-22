@@ -406,7 +406,7 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     });
     return (known ? safe.replace(known, "[来源地址]") : safe)
       .replace(/[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi, "[来源地址]");
-  }).join("\n"), sources), 800);
+  }).join("\n"), sources, true), 800);
 }
 
 /**

@@ -20,11 +20,88 @@ function replacePrivatePrefix(input: string, prefix: string, label: string): str
     process.platform === "win32" ? "gi" : "g");
   return input.replace(re, label);
 }
-// Generic home directories for ANY user (Windows drive + POSIX), both separator styles.
-const GENERIC_WIN_HOME = /([a-z]:[\\/]+Users[\\/]+)([^/\\\s"'<>()[\]{},;:]+)((?:[/\\][^\s"'<>()[\]{},;:]*)?)/gi;
-const GENERIC_POSIX_HOME = /(?<![\w./\\>-])(\/+(?:home|Users)\/+)([^/\\\s"'<>()[\]{},;:、，。]+)((?:[/\\][^\s"'<>()[\]{},;:、，。]*)?)/gi;
-const keepHomeSuffix = (_m: string, _head: string, _user: string, rest: string) =>
-  "<HOME>" + (rest ? rest.replace(/^[\\/]+/, "/") : "");
+// R2 supplement (dispatch 137-C): generic home directories for ANY user must be masked
+// WHOLE, including unquoted paths whose username/segments contain spaces
+// ("C:\Users\bob smith\My Docs\a.txt" must not leave "smith\My Docs\a.txt" behind).
+const GENERIC_WIN_HOME_START = /[a-z]:[\\/]+Users[\\/]+/gi;
+const GENERIC_POSIX_HOME_START = /(?<![\w./\\>-])\/+(?:home|Users)\/+/gi;
+// R2 supplement: absolute paths OUTSIDE the data home (e.g. E:\私有目录\文件) must not
+// survive in error text either. Text fields only — long display content keeps example
+// paths (cleanBridgeContent does not enable this).
+const WIN_ABS_START = /(?<![\w])[a-z]:[\\/](?![\\/])/gi;
+const POSIX_ABS_START = /(?<![\w./\\>-])\/(?![\/\s])/gi;
+// Hard boundaries end a path run. CJK is NOT a hard boundary inside segments
+// (E:\私有目录\文件 must mask whole); it only stops the space-lookahead so actionable
+// Chinese guidance after a space ("… 请检查权限") survives.
+const PATH_HARD_BOUNDARY = /["'<>()[\]{},;:|?*\r\n]/;
+const CJK = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
+
+/**
+ * Consume a path run starting at `start` (just after a recognized prefix). Segments may
+ * contain spaces; a space continues the path only when a later space-delimited token
+ * still looks path-like (contains a separator or a dot), so trailing sentence words
+ * ("…a.txt now") and Chinese guidance ("… 请检查权限") are preserved. `greedy` (generic
+ * home paths, always private) consumes the whole run up to a hard boundary instead.
+ */
+function pathRunEnd(text: string, start: number, greedy: boolean): number {
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === "\\" || ch === "/") { i += 1; continue; }
+    if (PATH_HARD_BOUNDARY.test(ch)) break;
+    if (ch === " " || ch === "\t") {
+      // Look ahead over the space-delimited run up to the next hard boundary.
+      let j = i;
+      while (j < text.length && !PATH_HARD_BOUNDARY.test(text[j]!)) j += 1;
+      const run = text.slice(i, j);
+      const tokens = run.split(/\s+/).filter(Boolean);
+      if (tokens.length === 0) break;
+      if (greedy) {
+        // Generic home paths are always private: consume the whole run, but stop before
+        // the first CJK token so trailing Chinese guidance is preserved.
+        let take = 0;
+        for (const token of tokens) {
+          if (CJK.test(token)) break;
+          take = run.indexOf(token, take) + token.length;
+        }
+        if (take === 0) break;
+        i += take;
+        continue;
+      }
+      // Conservative: a space continues the path only while a later token still looks
+      // path-like (separator or dot) and no CJK guidance token intervenes.
+      let lastPathLike = -1;
+      for (let k = 0; k < tokens.length; k += 1) {
+        if (CJK.test(tokens[k]!)) break;
+        if (/[./\\]/.test(tokens[k]!)) lastPathLike = k;
+      }
+      if (lastPathLike < 0) break;
+      let consumed = 0;
+      for (let k = 0; k <= lastPathLike; k += 1) {
+        const idx = run.indexOf(tokens[k]!, consumed);
+        consumed = idx + tokens[k]!.length;
+      }
+      i += consumed;
+      continue;
+    }
+    i += 1;
+  }
+  return i;
+}
+
+function maskPathRuns(text: string, starter: RegExp, label: string, greedy: boolean): string {
+  let out = "";
+  let cursor = 0;
+  starter.lastIndex = 0;
+  for (let m = starter.exec(text); m; m = starter.exec(text)) {
+    const end = pathRunEnd(text, m.index + m[0].length, greedy);
+    if (end <= m.index + m[0].length) continue;
+    out += text.slice(cursor, m.index) + label;
+    cursor = end;
+    starter.lastIndex = end;
+  }
+  return out + text.slice(cursor);
+}
 
 /**
  * G3-133-AE-02 (dispatch 134-B): the unified private-path sanitizer for every
@@ -34,15 +111,19 @@ const keepHomeSuffix = (_m: string, _head: string, _user: string, rest: string) 
  * variants) with `<HOME>/…`, so private paths / OS usernames never reach a front-end
  * error toast, an agent tool result or a console log. Useful suffixes are retained.
  */
-export function redactPrivatePaths(value: string, paths: (string | undefined)[] = []): string {
+export function redactPrivatePaths(value: string, paths: (string | undefined)[] = [], maskAbsolutePaths = false): string {
   if (!value) return value;
   let out = value;
   const prefixes = [...new Set([os.homedir(), ...paths]
     .filter((p): p is string => Boolean(p && p.trim().length >= 3)))];
   prefixes.sort((a, b) => b.length - a.length);
   for (const prefix of prefixes) out = replacePrivatePrefix(out, prefix, "<HOME>");
-  out = out.replace(GENERIC_WIN_HOME, keepHomeSuffix);
-  out = out.replace(GENERIC_POSIX_HOME, keepHomeSuffix);
+  out = maskPathRuns(out, GENERIC_WIN_HOME_START, "<HOME>", true);
+  out = maskPathRuns(out, GENERIC_POSIX_HOME_START, "<HOME>", true);
+  if (maskAbsolutePaths) {
+    out = maskPathRuns(out, WIN_ABS_START, "<PATH>", false);
+    out = maskPathRuns(out, POSIX_ABS_START, "<PATH>", false);
+  }
   return out;
 }
 
