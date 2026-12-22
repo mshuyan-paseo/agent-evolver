@@ -1,5 +1,12 @@
 # 更新日志
 
+## Unreleased
+
+- 派单 134-B（G3-133-AE-01/02 先红后绿根治，仅推 dev 不发版）：
+  - `G3-133-AE-01`（AE-1 后台化范式全量收口）：`paseo-plugin/index.server.ts` 将 `evolverReviewApplyRpc`、`evolverProjectRpc` 变更类 action（enable/disable/apply/uninstall，读操作 list/status 保持直返）、`evolverDoctorRpc`、`evolverCoreUninstallRpc` 统一接入既有 `createBackgroundSession`（`background:true` 立即返 `{pending,runId}` + `operation:"status"` 轮询，省略 background 保持旧直返），停用回调完整 dispose 四个新增 session；`shared/contracts.ts` 同步扩展可选输入/输出字段（project 改为 status/action 联合契约）；客户端 overview 审批、projects 变更、core-lifecycle 体检改走 `useBackgroundAction`，卸载改走 `runBackgroundToCompletion` 保持 lifecycle busy 守卫；`server/control-plane.ts` 新增 `REVIEW_APPLY_TIMEOUT_MS`/`PROJECT_WRITE_TIMEOUT_MS`/`DOCTOR_TIMEOUT_MS`（16 分钟，覆盖 `src/sync/reconcile.ts` 15 分钟 pack 锁等待 + 推送/探针余量），避免默认 30s 误杀锁等待/慢推送/串行探针；`client/sections/common.tsx` 裸 `Plugin RPC timed out` 兜底文案改为「请求超时，请稍后刷新状态确认结果。」，不再对已终止操作误报「仍在后台进行」。
+  - `G3-133-AE-02`（非敏感桥接错误出口统一私有路径脱敏）：`paseo-plugin/server/cli-process.ts` 新增统一 `redactPrivatePaths`（`os.homedir()`/配置 cliPath/evolverHome 与通用 `C:\Users\<name>`、`/home/<name>`、`/Users/<name>` 大小写/反斜杠正斜杠变体 → `<HOME>/…`；cliPath 失效错误以 `<CLI_PATH>/basename` 呈现），runCli 非敏感 stderr 详情与 resolveCliEntry 错误经其脱敏；`server/core-lifecycle.ts` `cleanDetail` 末尾接入统一脱敏、`autoUpgradeManagedCore` catch 补传 sources；control-plane 8 处、evolver-bridge 2 处、tool-library/reports/status/lookup/agent-tools 出口与 background-session 错误完成处统一经 cleanDetail/redactPrivatePaths；lookup 缺包错误改固定中文；`src/cli.ts` 顶层 catch 复用根仓 `src/collect/redactor.ts` `redactText` 脱敏非 scheduled stderr。`sensitiveStdin` 与 `account-marks` 契约不变。
+  - 文档与测试：`paseo-plugin/REQUIREMENTS.md` REQ-11 新增验收 3 与 9 条绑定、REQ-12 新增验收 4 与 10 条绑定并更新兜底文案口径；`paseo-plugin/OVERVIEW.md` 现时态同步长操作清单与兜底文案；新增 `paseo-plugin/tests/fix134b-background-long-ops.test.ts`、`paseo-plugin/tests/fix134b-error-redaction.test.ts`、`paseo-plugin/tests/ui-structure/fix134b-timeout-message.test.ts`、`test/fix134b-cli-error-redaction.test.ts` 先红后绿回归（红基线 `artifacts/self-check-133/fix-134b-evolver/red-baseline.log`）；ui-structure 与真实浏览器夹具镜像新后台 pending/runId 契约；因新脱敏契约同步更新既有 lookup 缺包断言为固定中文，未削弱任何安全/脱敏/功能断言。
+
 ## v0.14.1（2026-12-21）
 
 - 派单 120-D（0.22.2 先红后绿根治，仅推 dev 不发版）：

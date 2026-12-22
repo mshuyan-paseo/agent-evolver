@@ -56,6 +56,7 @@ import {
   type EvolverBridgeOptions,
   type SyncMethodologyOptions,
 } from "../server/evolver-bridge.ts";
+import { redactPrivatePaths } from "../server/cli-process.ts";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
@@ -684,7 +685,8 @@ test("sibling uninstall surfaces the refused linked-home receipt and preserves t
   const result = await uninstallCoreFromPlugin({ deleteConfig: true, deleteData: true }, f.sourceOpts);
   assert.equal(result.ok, false);
   assert.match(result.error ?? "", /linked or non-directory evolver home/);
-  assert.deepEqual(result.preservedPaths, [f.opts.evolverHome]);
+  // G3-133-AE-02: preserved paths run through cleanDetail, which now masks the private home.
+  assert.deepEqual(result.preservedPaths, [redactPrivatePaths(f.opts.evolverHome, [])]);
   assert.deepEqual(result.warnings, [result.error]);
   assert.equal(await readFile(path.join(external, "config.json"), "utf8"), '{"preserve":true}\n');
   assert.equal(await readFile(path.join(external, "core", "marker"), "utf8"), "keep");
@@ -703,7 +705,9 @@ test("configured pack remote is redacted in install doctor details and uninstall
     ok: false, error: detail, warnings: [detail], doctor: { ok: false, checks: [{ name: "pack", status: "fail", detail }] },
   })) + "); process.exitCode=1;");
   const install = await installOrUpdateCore({ source }, f.opts);
-  const expected = detail.replace(remoteUrl, "[来源地址]").replace(canonical, "[来源地址]");
+  // G3-133-AE-02: besides source/credential redaction, cleanDetail now also masks the
+  // private data home / OS username embedded in the diagnostic (REQ-11).
+  const expected = redactPrivatePaths(detail.replace(remoteUrl, "[来源地址]").replace(canonical, "[来源地址]"), []);
   assert.equal(install.error, expected);
   assert.deepEqual(install.warnings, [expected]);
   assert.equal(install.doctor?.checks[0]?.detail, expected);
@@ -716,7 +720,7 @@ test("configured pack remote is redacted in install doctor details and uninstall
   assert.equal(uninstall.ok, false);
   assert.equal(uninstall.error, expected);
   assert.deepEqual(uninstall.warnings, [expected]);
-  assert.deepEqual(uninstall.preservedPaths, [f.opts.evolverHome, "[来源地址]"]);
+  assert.deepEqual(uninstall.preservedPaths, [redactPrivatePaths(f.opts.evolverHome, []), "[来源地址]"]);
 });
 
 test("lifecycle diagnostics redact query quotes without swallowing surrounding quotes or punctuation", async (t) => {
@@ -1793,9 +1797,11 @@ test("lookupMethodology handles missing packs and does not confuse sibling paths
   assert.equal(projectOnly.ok, true);
   assert.deepEqual(projectOnly.matches.map(({ id, scope }) => [id, scope]), [[projectSkill, "project"]]);
   const missing = await lookupMethodology(" 门禁 ", noGlobal);
+  // G3-133-AE-02: the missing-pack error uses fixed wording — the private pack path
+  // (which can embed the OS username) must never be echoed.
   assert.deepEqual(missing, {
     ok: false, query: "门禁", matches: [],
-    error: "方法论包目录不存在：" + path.join(noGlobal.evolverHome, "pack") + "（请先执行 agent-evolver subscribe / sync）",
+    error: "方法论包目录不存在，请先执行 agent-evolver subscribe / sync",
   });
 });
 

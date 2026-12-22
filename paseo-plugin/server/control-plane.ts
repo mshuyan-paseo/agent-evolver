@@ -84,6 +84,19 @@ export const CONFIG_GET_CAPABILITY_TIMEOUT_MS = 5_000;
 export const CONFIG_GET_READ_TIMEOUT_MS = 20_000;
 export const CONFIG_GET_TOTAL_TIMEOUT_MS = 25_000;
 
+/**
+ * G3-133-AE-01 (dispatch 134-B): review-apply / project mutations / doctor hold the
+ * pack write or reconcile lock (src/sync/reconcile.ts PACK_LOCK_WAIT_MS = 15 minutes)
+ * and may then publish + git-push (30s) or run serial probes (tool 5s + runner 15s +
+ * push 12s + scheduler refresh). The default 30s CLI timeout killed those CLIs mid
+ * lock-wait. These operations now run background:true (no host 30s cap), so the internal
+ * CLI budget covers the full 15-minute lock wait plus a publish/probe/push margin, while
+ * dispose() still aborts the tree via the merged lifecycle signal.
+ */
+export const REVIEW_APPLY_TIMEOUT_MS = 16 * 60_000;
+export const PROJECT_WRITE_TIMEOUT_MS = 16 * 60_000;
+export const DOCTOR_TIMEOUT_MS = 16 * 60_000;
+
 const workspacePageLimit = 200;
 /** Bound the walk so a misbehaving host cannot stall config loading forever. */
 const workspacePageCap = 50;
@@ -439,7 +452,7 @@ export async function inspectEvolverMethodology(opts: EvolverBridgeOptions = {})
     return {
       ok: false, version: null, remoteUrl: null, branch: null, packDir: null,
       coreMarkdown: null, manifest: null, skills: [], changelogMarkdown: null,
-      pendingReviews: [], hardenSuggestions: [], candidates: [], recentRetros: [], rollbackTags: [], error: msg(error),
+      pendingReviews: [], hardenSuggestions: [], candidates: [], recentRetros: [], rollbackTags: [], error: cleanDetail(msg(error)),
     };
   }
 }
@@ -469,10 +482,11 @@ export async function applyEvolverGlobalReview(
     const args = ["review", "apply"];
     optionalFlag(args, "--review", input.reviewPath);
     optionalFlag(args, "--digest", input.expectedDigest);
-    const { appliedVersion, reviewArtifactPath } = reviewApplyCliResultSchema.parse(await runCliJson(args, opts));
+    const { appliedVersion, reviewArtifactPath } = reviewApplyCliResultSchema.parse(
+      await runCliJson(args, { timeoutMs: REVIEW_APPLY_TIMEOUT_MS, ...opts }));
     return { ok: true, appliedVersion, reviewArtifactPath, summary: "已批准并同步全局版本 " + appliedVersion, error: null };
   } catch (error) {
-    return { ok: false, summary: "未确认全局版本已发布并同步，请先刷新状态", error: msg(error) };
+    return { ok: false, summary: "未确认全局版本已发布并同步，请先刷新状态", error: cleanDetail(msg(error)) };
   }
 }
 
@@ -500,7 +514,7 @@ export async function runEvolverEvolve(input: Omit<EvolutionCommand, "scope"> & 
     const summary = [scopeSummary, action, ...(!action ? projectActions : []), version].filter(Boolean).join(" · ") || "进化已完成";
     return { ok, action, version, summary, raw, error: ok ? null : str(result.error) ?? "进化未完成，请查看结果详情" };
   } catch (error) {
-    return { ok: false, summary: "进化命令执行失败", raw: null, error: msg(error) };
+    return { ok: false, summary: "进化命令执行失败", raw: null, error: cleanDetail(msg(error)) };
   }
 }
 
@@ -523,17 +537,17 @@ export async function runEvolverRollback(input: { toTag?: string; reason: string
       (incomplete.length ? "，部分目标未完全同步：" + incomplete.join(", ") : "");
     return { ok: true, rolledBackTo, summary, error: null };
   } catch (error) {
-    return { ok: false, summary: "回滚命令未确认成功", error: msg(error) };
+    return { ok: false, summary: "回滚命令未确认成功", error: cleanDetail(msg(error)) };
   }
 }
 
 export async function runEvolverDoctor(opts: EvolverBridgeOptions = {}): Promise<Doctor> {
   try {
-    const raw = await cliRecord(["doctor"], { ...opts, allowNonZeroJson: true });
+    const raw = await cliRecord(["doctor"], { timeoutMs: DOCTOR_TIMEOUT_MS, ...opts, allowNonZeroJson: true });
     if (typeof raw.ok !== "boolean" || !Array.isArray(raw.checks)) throw new Error("核心未返回体检报告");
     return { ok: true, reportOk: raw.ok, checks: raw.checks.map((item: unknown) => doctorCheckSchema.parse(item)), error: null };
   } catch (error) {
-    return { ok: false, reportOk: false, checks: [], error: msg(error) };
+    return { ok: false, reportOk: false, checks: [], error: cleanDetail(msg(error)) };
   }
 }
 
@@ -564,7 +578,7 @@ export async function manageEvolverScheduler(input: z.infer<typeof evolverSchedu
     };
   } catch (error) {
     return { ok: false, schedulerOk: false, backend: "none", details: [], schedule: savedSchedule, warnings: [],
-      error: (savedSchedule ? "配置已保存，但定时任务未重载：" : "") + msg(error) };
+      error: (savedSchedule ? "配置已保存，但定时任务未重载：" : "") + cleanDetail(msg(error)) };
   }
 }
 
@@ -625,7 +639,7 @@ export async function getEvolverLogs(input: z.infer<typeof evolverLogsRpc.input>
     }
     return await fetchLogsBatch(input, opts);
   } catch (error) {
-    return { ok: false, logFile: null, total: 0, entries: [], error: msg(error) };
+    return { ok: false, logFile: null, total: 0, entries: [], error: cleanDetail(msg(error)) };
   }
 }
 
@@ -686,6 +700,8 @@ const projectMessages = {
 } as const;
 
 export async function manageEvolverProject(input: z.infer<typeof evolverProjectRpc.input>, opts: EvolverBridgeOptions = {}): Promise<Project> {
+  // operation:"status" is polled by the background session in index.server.ts, never here.
+  if ("operation" in input) return { ok: false, data: null, message: "项目状态轮询由后台会话处理", error: null };
   try {
     const args = ["project", input.action];
     const project = input.dirOrId ?? input.dir;
@@ -712,12 +728,14 @@ export async function manageEvolverProject(input: z.infer<typeof evolverProjectR
       optionalFlag(args, "--keep-config", input.keepConfig);
       optionalFlag(args, "--remove-private", input.removePrivate);
     }
-    const raw = await runCliJson(args, opts);
+    // G3-133-AE-01: project mutations hold the pack write lock; reads stay fast/default.
+    const isWrite = input.action !== "list" && input.action !== "status";
+    const raw = await runCliJson(args, isWrite ? { timeoutMs: PROJECT_WRITE_TIMEOUT_MS, ...opts } : opts);
     const object = record(raw);
     const data = input.action === "status" && object ? addProjectDetails(object, opts) : raw;
     const result = evolverProjectRpc.output.parse({ ok: object?.ok !== false, data, message: projectMessages[input.action], error: null });
-    return result.ok ? result : { ...result, message: "项目操作未完成", error: str(object?.error) ?? "核心返回了失败结果" };
+    return result.ok ? result : { ...result, message: "项目操作未完成", error: cleanDetail(str(object?.error) ?? "核心返回了失败结果") };
   } catch (error) {
-    return { ok: false, data: null, message: "项目操作未完成", error: msg(error) };
+    return { ok: false, data: null, message: "项目操作未完成", error: cleanDetail(msg(error)) };
   }
 }

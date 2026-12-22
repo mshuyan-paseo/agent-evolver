@@ -18,10 +18,12 @@ export function formatTime(date?: string | null) {
 
 export function message(error: unknown) {
   const text = error instanceof Error ? error.message : String(error);
-  // AE-1 (dispatch 100-D): the host's 30s invoke cap can reject a long RPC with a bare
-  // "Plugin RPC timed out" while the operation keeps running in the background. Surface
-  // the calm refresh-and-verify guidance instead of the raw English timeout.
-  if (/plugin\s+rpc\s+timed\s+out/i.test(text)) return "操作仍在后台进行，请稍后刷新状态确认结果。";
+  // G3-133-AE-01 (dispatch 134-B): a bare "Plugin RPC timed out" no longer proves the
+  // operation is still running — a long CLI awaited inside the RPC may already have been
+  // killed by the internal timeout. Long operations now run background:true (polled), so
+  // this fallback only fires for an unexpected timeout; surface calm refresh-and-verify
+  // guidance without claiming the operation is still in the background.
+  if (/plugin\s+rpc\s+timed\s+out/i.test(text)) return "请求超时，请稍后刷新状态确认结果。";
   return text;
 }
 
@@ -116,6 +118,33 @@ export function useAction<Input, Output extends Outcome>(
     },
     onError: (error) => toast.error(message(error)),
   });
+}
+
+/**
+ * G3-133-AE-01 (dispatch 134-B): useAction semantics for a background-capable RPC —
+ * trigger background:true, poll operation:"status" to the full structured result, toast
+ * the outcome and invalidate host queries. `fresh` keeps a dialog's result isolated to
+ * the run this instance triggered (never the server's retained previous run on mount).
+ */
+export function useBackgroundAction<Input, Output extends { ok: boolean; error: string | null; pending?: boolean; runId?: string }>(
+  rpc: (input: never) => Promise<Output>,
+  keySuffix: string,
+  opts: { host: string; fresh?: boolean; success?: string | ((result: Output) => string); after?: (result: Output) => void },
+) {
+  const toast = useToast();
+  const operation = useBackgroundOperation<Input, Output>(rpc, keySuffix, {
+    host: opts.host,
+    fresh: opts.fresh,
+    onCompleted: (result) => {
+      opts.after?.(result);
+      if (!result.ok) toast.error(result.error ?? "操作未完成");
+      else if (opts.success) toast.show(typeof opts.success === "function" ? opts.success(result) : opts.success, { variant: "success" });
+    },
+  });
+  useEffect(() => {
+    if (operation.error) toast.error(message(operation.error));
+  }, [operation.error, toast]);
+  return operation;
 }
 
 /**

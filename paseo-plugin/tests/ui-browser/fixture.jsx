@@ -16,7 +16,7 @@ import {
   evolverStatusRpc, evolverConfigGetRpc, evolverConfigSchema, evolverInspectRpc,
   evolverLogsRpc, evolverProjectRpc, evolverSchedulerRpc, evolverEvolveRpc,
   evolverCredentialsRpc, evolverDoctorRpc, evolverConfigSaveRpc, evolverSyncRpc,
-  evolverAccountMarksRpc, evolverToolLibraryRpc,
+  evolverAccountMarksRpc, evolverToolLibraryRpc, evolverReviewApplyRpc, evolverCoreUninstallRpc,
 } from '../../shared/contracts.ts';
 import { evolverReportsRpc } from '../../shared/reports.ts';
 
@@ -134,13 +134,27 @@ controls.rpcImpls['evolver.inspect'] = async () => inspectFull;
 controls.rpcImpls['evolver.evolve'] = async () => evolverEvolveRpc.output.parse({ ok: true, summary: '', raw: null, error: null });
 controls.rpcImpls['evolver.reports'] = async (input) => input?.action === 'read' ? reportReadFull : reportsListFull;
 controls.rpcImpls['evolver.logs'] = async () => evolverLogsRpc.output.parse({ ok: true, logFile: null, total: 0, entries: [], error: null });
-controls.rpcImpls['evolver.project'] = async () => evolverProjectRpc.output.parse({ ok: true, data: [], message: '', error: null });
+controls.rpcImpls['evolver.project'] = async (input) => evolverProjectRpc.output.parse(
+  input?.background ? { ok: true, data: [], message: '', error: null, pending: true, runId: 'project-run' }
+    : { ok: true, data: [], message: '', error: null, pending: false, runId: 'project-run' });
 controls.rpcImpls['evolver.scheduler'] = async () => evolverSchedulerRpc.output.parse({ ok: true, schedulerOk: true, backend: 'cron', details: [], schedule: null, warnings: [], error: null });
 controls.rpcImpls['evolver.credentials'] = async () => evolverCredentialsRpc.output.parse({ ok: true, error: null });
-controls.rpcImpls['evolver.doctor'] = async () => evolverDoctorRpc.output.parse({ ok: true, reportOk: true, checks: [], error: null });
+controls.rpcImpls['evolver.doctor'] = async (input) => evolverDoctorRpc.output.parse(
+  input?.background ? { ok: true, reportOk: true, checks: [], error: null, pending: true, runId: 'doctor-run' }
+    : { ok: true, reportOk: true, checks: [], error: null, pending: false, runId: 'doctor-run' });
 controls.rpcImpls['evolver.account-marks'] = async () => evolverAccountMarksRpc.output.parse({ ok: true, marks: [], provider: { available: true }, error: null });
 controls.rpcImpls['evolver.config-save'] = async () => evolverConfigSaveRpc.output.parse({ ok: true, config: configV2, error: null });
 controls.rpcImpls['evolver.sync'] = async () => evolverSyncRpc.output.parse({ ok: true, skipped: false, reason: null, version: '1.0.0', syncedTargets: ['claude'], warnings: [], error: null });
+// G3-133-AE-01: review-apply / core-uninstall are background-capable; faithful idle/pending shapes.
+controls.rpcImpls['evolver.review-apply'] = async (input) => evolverReviewApplyRpc.output.parse(
+  input?.background ? { ok: true, summary: '', error: null, pending: true, runId: 'review-run' }
+    : { ok: true, summary: '', error: null, pending: false, runId: 'review-run' });
+controls.rpcImpls['evolver.core-uninstall'] = async (input) => {
+  const idle = { ok: true, configRemoved: false, dataRemoved: false, coreRemoved: false,
+    removedDataPaths: [], removedShims: [], preservedPaths: [], warnings: [], error: null };
+  return evolverCoreUninstallRpc.output.parse(input?.background
+    ? { ...idle, pending: true, runId: 'uninstall-run' } : { ...idle, pending: false, runId: 'uninstall-run' });
+};
 controls.coreMarkdownTail = '【全文末尾标记】';
 
 // ---------------------------------------------------------------------------

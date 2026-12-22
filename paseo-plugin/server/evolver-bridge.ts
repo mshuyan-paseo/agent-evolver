@@ -1,6 +1,7 @@
 import { type EvolverDryRunResult, type EvolverRecordMistakeInput, type EvolverRecordMistakeResult } from "../shared/contracts.ts";
 import { errorMessage, isRecord, asString, capText } from "./bridge-fs.ts";
 import { cliFlag, runCliJson } from "./cli-process.ts";
+import { cleanDetail } from "./core-lifecycle.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
 export { resolveCliEntry, resolveEvolverHome, runCliJson, unwrapWindowsCmdShim, type CliResolution } from "./cli-process.ts";
@@ -50,7 +51,7 @@ export async function recordMistake(
       error: null,
     };
   } catch (error) {
-    return { ok: false, incidentId: null, date: null, message: "登记失败", error: errorMessage(error) };
+    return { ok: false, incidentId: null, date: null, message: "登记失败", error: cleanDetail(errorMessage(error)) };
   }
 }
 
@@ -74,6 +75,6 @@ export async function previewCollectDryRun(opts: EvolverBridgeOptions = {}): Pro
       error: null,
     };
   } catch (error) {
-    return { ok: false, sessionsCollected: 0, arcsStitched: 0, incidentsCreated: 0, bySource: {}, error: errorMessage(error) };
+    return { ok: false, sessionsCollected: 0, arcsStitched: 0, incidentsCreated: 0, bySource: {}, error: cleanDetail(errorMessage(error)) };
   }
 }

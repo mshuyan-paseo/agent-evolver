@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { redactPrivatePaths } from "./cli-process.ts";
 
 /**
  * AE-1 (dispatch 100-D): the mature `evolution-session.ts` paradigm generalized to
@@ -64,7 +65,8 @@ export function createBackgroundSession<TInput, TResult extends BackgroundResult
       };
       const execution = run(input, { ...opts, signal: controller.signal }).then(
         complete,
-        (error: unknown) => complete({ ...idle, ok: false, error: error instanceof Error ? error.message : String(error) }),
+        (error: unknown) => complete({ ...idle, ok: false,
+          error: redactPrivatePaths(error instanceof Error ? error.message : String(error), [opts.cliPath, opts.evolverHome]) }),
       );
       return background ? pending : await execution;
     },

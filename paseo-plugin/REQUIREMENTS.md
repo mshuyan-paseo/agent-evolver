@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-21`（派单 120-D：0.22.2 对齐与 G3-AE-01/02/03/04 先红后绿根治）
+- 最后更新：`2026-12-22`（派单 134-B：G3-133-AE-01/02 先红后绿根治——AE-1 后台化范式全量收口与非敏感桥接错误出口统一私有路径脱敏）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -164,10 +164,20 @@
 - 验收场景与真实宿主契约：
   1. 安装/卸载错误详情脱敏来源地址变体、SCP 远端、凭据与原始命令行。
   2. sensitiveStdin 失败隐藏 stderr 与原始细节。
+  3. 非敏感桥接错误出口（evolver-bridge / control-plane / tool-library / reports / status / lookup / agent-tools）与 autoUpgradeManagedCore catch 日志、CLI 顶层 catch 统一经私有路径脱敏（G3-133-AE-02，派单 134-B）：自定义 cliPath 失效、非敏感 CLI stderr 含家目录私有路径（Windows/POSIX 形态）、fs 异常时，错误详情、智能体工具结果与日志零私有路径/OS 用户名泄露；cleanDetail 与 cli-process 共用统一脱敏函数，兼顾大小写与反斜杠/正斜杠变体；既有 sensitiveStdin 与 account-marks 固定中文契约不变。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/evolver-bridge.test.ts` :: `install redacts source variants, arbitrary SCP remotes, credentials and raw commands`
   - `tests/fix4-plugin-cli-tree-kill.test.ts` :: `sensitiveStdin failures still hide stderr and raw details`
+  - `tests/fix134b-error-redaction.test.ts` :: `G3-133-AE-02: redactPrivatePaths masks Windows/POSIX home variants and configured paths`
+  - `tests/fix134b-error-redaction.test.ts` :: `G3-133-AE-02: a stale configured cliPath never echoes the private path in RPC errors`
+  - `tests/fix134b-error-redaction.test.ts` :: `G3-133-AE-02: non-sensitive CLI stderr private paths are redacted from bridge errors`
+  - `tests/fix134b-error-redaction.test.ts` :: `G3-133-AE-02: cleanDetail redacts generic home paths for install/uninstall/sync exits`
+  - `tests/fix134b-error-redaction.test.ts` :: `G3-133-AE-02: autoUpgradeManagedCore failure redacts private paths in state and result`
+  - `tests/fix134b-error-redaction.test.ts` :: `G3-133-AE-02: status corrupt-config error does not echo the private data home`
+  - `tests/fix134b-error-redaction.test.ts` :: `G3-133-AE-02: lookup missing-pack error does not echo the private pack path`
+  - `tests/fix134b-error-redaction.test.ts` :: `G3-133-AE-02: agent tool errorResult redacts private paths from tool results`
+  - `../test/fix134b-cli-error-redaction.test.ts` :: `G3-133-AE-02: CLI top-level catch redacts private paths from non-scheduled stderr`
 
 ### REQ-12：长耗时操作后台化、状态轮询与卸载即取消
 - 状态：`active`
@@ -176,7 +186,8 @@
 - 验收场景与真实宿主契约：
   1. 长耗时操作 background:true 立即返回 pending:true 与 runId；operation:"status" 轮询取到完整结构化结果；省略 background 保持旧同步语义，不破坏旧调用方与旧测试。
   2. 同一操作运行中再次触发被单飞拒绝；外部 lifecycleAbort 信号真正到达运行；dispose() 立即 abort 进行中操作、不触发完成钩子、拒绝后续调用。
-  3. configGet 能力探测 + 配置读取总预算 ≤25s 且严格 <30s；并行的工作区分页与空项目合并共享同一 25s 绝对总截止时间（`CONFIG_GET_TOTAL_TIMEOUT_MS`），宿主慢/挂起时优雅降级而不拖垮整个 configGet 超过宿主 30s 帽（AE-F1，派单 102-B）；意外收到的裸 Plugin RPC timed out 映射为中文「操作仍在后台进行，请稍后刷新状态确认结果」。
+  3. configGet 能力探测 + 配置读取总预算 ≤25s 且严格 <30s；并行的工作区分页与空项目合并共享同一 25s 绝对总截止时间（`CONFIG_GET_TOTAL_TIMEOUT_MS`），宿主慢/挂起时优雅降级而不拖垮整个 configGet 超过宿主 30s 帽（AE-F1，派单 102-B）；意外收到的裸 Plugin RPC timed out 映射为中文「请求超时，请稍后刷新状态确认结果。」，不再误报操作仍在后台进行（G3-133-AE-01，派单 134-B）。
+  4. review-apply、项目变更类 action（enable/disable/apply/uninstall）、doctor、core-uninstall 四类长耗时操作统一接入 background:true + operation:"status" 轮询（G3-133-AE-01，派单 134-B）：触发立即返回 pending:true 与 runId，轮询取到完整结构化结果；项目读操作 list/status 保持直返；省略 background 保持旧同步语义；CLI 内部超时预算覆盖 15 分钟 pack 锁等待加推送/探针余量（REVIEW_APPLY/PROJECT_WRITE/DOCTOR_TIMEOUT_MS），dispose 即中止并整树杀子进程，不留孤儿。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/fix100d-background-operations.test.ts` :: `AE-1 session: background:true returns pending and operation status polls the finished result`
@@ -188,6 +199,16 @@
   - `tests/fix102b-configget-workspace-deadline.test.ts` :: `AE-F1: configGet shares one 25s total budget strictly under the host 30s cap`
   - `tests/fix102b-configget-workspace-deadline.test.ts` :: `AE-F1: a hung workspace page cannot drag configGet past the shared 25s budget`
   - `tests/fix102b-configget-workspace-deadline.test.ts` :: `AE-F1: slow workspace pages stop at the shared budget and keep the collected entries`
+  - `tests/fix134b-background-long-ops.test.ts` :: `G3-133-AE-01: review-apply background:true returns pending immediately under a slow pack-lock CLI`
+  - `tests/fix134b-background-long-ops.test.ts` :: `G3-133-AE-01: a second review-apply while one is running is refused single-flight`
+  - `tests/fix134b-background-long-ops.test.ts` :: `G3-133-AE-01: project enable background:true returns pending immediately and polls to completion`
+  - `tests/fix134b-background-long-ops.test.ts` :: `G3-133-AE-01: project operation:status is a polling entry, not a second CLI`
+  - `tests/fix134b-background-long-ops.test.ts` :: `G3-133-AE-01: project read actions (list/status) stay direct, not background`
+  - `tests/fix134b-background-long-ops.test.ts` :: `G3-133-AE-01: doctor background:true returns pending immediately under slow serial probes`
+  - `tests/fix134b-background-long-ops.test.ts` :: `G3-133-AE-01: core-uninstall background:true returns pending immediately and polls to completion`
+  - `tests/fix134b-background-long-ops.test.ts` :: `G3-133-AE-01: long-write CLI timeout budgets exceed the 15-minute pack-lock wait plus push margin`
+  - `tests/fix134b-background-long-ops.test.ts` :: `G3-133-AE-01: dispose aborts an in-flight background doctor CLI (no orphan finishes)`
+  - `tests/ui-structure/fix134b-timeout-message.test.ts` :: `G3-133-AE-01: bare host RPC timeout maps to refresh-and-verify, not 'still running in background'`
 
 ### REQ-13：进化报告与规则展示通俗精简、重点置顶卡片化、次要细节默认折叠
 - 状态：`active`
@@ -278,6 +299,8 @@
 - 本次 51-D 仅推 dev，不发版、不改版本号/清单版本前缀、不动 main、不打 tag、不安装/重载插件或重启 Paseo。
 
 ## 需求变更记录
+
+- `2026-12-22`（派单 134-B）：仅推 dev 不发版，根治 `audit-133-g3.md` §4 两项建议修复（先红后绿，红基线 `artifacts/self-check-133/fix-134b-evolver/red-baseline.log`）。`G3-133-AE-01`（AE-1 后台化范式全量收口）：`index.server.ts` 将 `evolverReviewApplyRpc`、`evolverProjectRpc` 变更类 action（enable/disable/apply/uninstall；读操作 list/status 保持直返）、`evolverDoctorRpc`、`evolverCoreUninstallRpc` 统一接入既有 `createBackgroundSession`（background:true 立即返 `{pending,runId}` + operation:"status" 轮询；省略 background 保持旧直返），停用回调完整 dispose 四个新增 session；`shared/contracts.ts` 同步扩展可选输入/输出字段（project 改为 status/action 联合契约）；客户端 overview 审批、projects 变更、core-lifecycle 体检改走 `useBackgroundAction`（useBackgroundOperation + toast），卸载改走 `runBackgroundToCompletion` 保持 lifecycle busy 守卫；control-plane 新增 `REVIEW_APPLY_TIMEOUT_MS`/`PROJECT_WRITE_TIMEOUT_MS`/`DOCTOR_TIMEOUT_MS`（16 分钟，覆盖 15 分钟 pack 锁等待 + 推送/探针余量）避免默认 30s 误杀；`common.tsx` 裸 Plugin RPC timed out 兜底文案改为「请求超时，请稍后刷新状态确认结果。」，不再误报仍在后台进行。`G3-133-AE-02`（非敏感桥接错误出口统一私有路径脱敏）：`cli-process.ts` 新增统一 `redactPrivatePaths`（os.homedir()/配置 cliPath/evolverHome 与通用 `C:\Users\<name>`、`/home/<name>`、`/Users/<name>` 大小写/分隔符变体 → `<HOME>/…`，cliPath 失效错误保留 basename 以 `<CLI_PATH>/` 呈现），runCli 非敏感 stderr 详情与 resolveCliEntry 错误经其脱敏；`cleanDetail` 末尾接入统一脱敏，`autoUpgradeManagedCore` catch 补传 sources；control-plane 8 处、evolver-bridge 2 处、tool-library/reports/status/lookup/agent-tools 出口与 background-session 错误完成处统一经 cleanDetail/redactPrivatePaths；lookup 缺包错误改固定中文；`src/cli.ts` 顶层 catch 复用根仓 `redactText` 脱敏非 scheduled stderr。sensitiveStdin 与 account-marks 契约不变。REQ-11 新增验收 3 与 9 条绑定、REQ-12 新增验收 4 与 10 条绑定并更新兜底文案口径；OVERVIEW 现时态同步；根 CHANGELOG 新增 `## Unreleased`。因新脱敏契约同步更新既有 lookup 缺包断言为固定中文（未削弱任何安全/脱敏/功能断言）；ui-structure 与真实浏览器夹具镜像新后台 pending/runId 契约。
 
 - `2026-12-21`（派单 120-D）：仅推 dev 不发版，根治 `audit-117-g3.md` §2.1 四项并定向同步共享门禁母版（`check-docs.mjs`、`check-log-sanitize.mjs`）。`G3-AE-01`：收口 `stageGlobalProposal` 中的 `ToolLibraryInputError` 为结构化 `LintIssue`（`mergeToolRecord` 校验全部前移），扩展 `LintRepairPatch` 与 `selectLintRepairTargets`/`buildLintRepairPrompt`/`parseLintRepairPatch`/`acceptLintRepair` 支持工具/主机提案精准修复与 id 作用域守卫，不可修复错误直接跳过无效修复轮进入 `lint_rejected`，`buildReviewerPrompt` 补齐 `tool-library/` 双区脱敏口径，`buildReviewerRepairPrompt` 全球撤回清单补齐清空 `toolExperienceProposals`/`hostToolProfileUpdates`。`G3-AE-02`：SDK 精确对齐 `@getpaseo/plugin` `0.22.2` 并同步 lockfile，`requirements.paseo` 保持 `>=0.22.0`，同步注释，根 `CHANGELOG.md` 新增 `## Unreleased`。`G3-AE-03`：`HostCard` 以 `data.host.tools` 为主序关联 `data.tools`，独立回流或删工具后仍渲染 `toolId`、「未建工具手册」、版本/备注与真实状态徽标。`G3-AE-04`：`common.tsx` 三处自定义行注释移除过时 `0.21.3` 锚点。先红后绿（红基线 `artifacts/self-check-0222/fix-120-d/red-baseline.log`）。
 

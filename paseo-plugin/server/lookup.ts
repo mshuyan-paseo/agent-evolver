@@ -3,6 +3,7 @@ import path from "node:path";
 import { type EvolverLookupMatch, type EvolverLookupResult } from "../shared/contracts.ts";
 import { errorMessage, isRecord, asString, capText, isFile, readLooseConfig, resolveLocalRepo, readRegisteredProjects, normalizeProjectPath, projectManifestPath, type LooseConfig } from "./bridge-fs.ts";
 import { resolveDataHome } from "./cli-process.ts";
+import { cleanDetail } from "./core-lifecycle.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
 interface CoreCard {
@@ -213,7 +214,8 @@ export async function lookupMethodology(
       if (fs.existsSync(localRepo)) {
         globalMatches = lookupPack(localRepo, "global", trimmed, localRepo);
       } else if (projectMatches.length === 0) {
-        return { ok: false, query: trimmed, matches: [], error: `方法论包目录不存在：${localRepo}（请先执行 agent-evolver subscribe / sync）` };
+        // G3-133-AE-02: fixed wording — the pack path is private (can embed the OS username).
+        return { ok: false, query: trimmed, matches: [], error: "方法论包目录不存在，请先执行 agent-evolver subscribe / sync" };
       }
     }
 
@@ -223,6 +225,6 @@ export async function lookupMethodology(
     const matches = [...globalMatches.slice(0, globalLimit), ...projectMatches].slice(0, limit);
     return { ok: true, query: trimmed, matches, error: null };
   } catch (error) {
-    return { ok: false, query: trimmed, matches: [], error: errorMessage(error) };
+    return { ok: false, query: trimmed, matches: [], error: cleanDetail(errorMessage(error)) };
   }
 }

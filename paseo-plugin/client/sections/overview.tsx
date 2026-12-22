@@ -9,7 +9,7 @@ import {
 import { CoreInstallPrompt, useCoreInstallMutation, useCoreLifecycleBusy } from "./core-lifecycle.tsx";
 import {
   ActionRow, SelectRow, ActionButton, ButtonRow, Confirm, formatTime, JsonText, message, MoreOptions, queryRoot, Result, useAction,
-  useBackgroundOperation, type Theme, type TopTab,
+  useBackgroundAction, useBackgroundOperation, type Theme, type TopTab,
 } from "./common.tsx";
 import { evolveActionLabel, principleActionLabel } from "../../shared/plain-labels.ts";
 import { toolLabels } from "./core-settings.tsx";
@@ -65,8 +65,11 @@ export function Overview({ host, active, status, theme, loading, error, refresh,
     queryFn: () => toolLibraryRpc({ action: "list" }),
     enabled: cliReady && active,
   });
-  const approve = useAction(useRpc(evolverReviewApplyRpc), {
+  // G3-133-AE-01: review apply holds the pack write lock and may git-push — background:true
+  // + poll keeps it off the host 30s cap; fresh isolates this dialog's result.
+  const approve = useBackgroundAction(useRpc(evolverReviewApplyRpc), "review-apply", {
     host,
+    fresh: true,
     success: (result) => result.summary || "已在本机生效",
     after: (result) => { if (result.ok) selectReview(null); },
   });

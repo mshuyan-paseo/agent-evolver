@@ -159,6 +159,31 @@ export default function contribute(server: PluginServerContext) {
       runEvolverReleaseRollback(input, { cliPath: opts.cliPath, evolverHome: opts.evolverHome, signal: opts.signal }),
     { ok: true, summary: "", error: null },
   );
+  // G3-133-AE-01 (dispatch 134-B): the four long CLI RPCs 100-D left bare-awaited
+  // (review-apply / project mutations / doctor / core-uninstall) now share the same
+  // background + poll + cancel paradigm. Reads stay direct; mutations are background-
+  // capable so the host 30s invoke cap never kills a lock-waiting / slow-probe CLI.
+  const reviewApplySession = createBackgroundSession(
+    (input: Parameters<typeof applyEvolverGlobalReview>[0], opts) =>
+      applyEvolverGlobalReview(input, { cliPath: opts.cliPath, evolverHome: opts.evolverHome, signal: opts.signal }),
+    { ok: true, summary: "", error: null },
+  );
+  const projectSession = createBackgroundSession(
+    (input: Parameters<typeof manageEvolverProject>[0], opts) =>
+      manageEvolverProject(input, { cliPath: opts.cliPath, evolverHome: opts.evolverHome, signal: opts.signal }),
+    { ok: true, data: null, message: "", error: null },
+  );
+  const doctorSession = createBackgroundSession(
+    (_input: { background?: boolean; operation?: "status" }, opts) =>
+      runEvolverDoctor({ cliPath: opts.cliPath, evolverHome: opts.evolverHome, signal: opts.signal }),
+    { ok: true, reportOk: true, checks: [], error: null },
+  );
+  const coreUninstallSession = createBackgroundSession(
+    (input: Parameters<typeof uninstallCoreFromPlugin>[0], opts) =>
+      uninstallCoreFromPlugin(input, { cliPath: opts.cliPath, evolverHome: opts.evolverHome, signal: opts.signal }),
+    { ok: true, configRemoved: false, dataRemoved: false, coreRemoved: false,
+      removedDataPaths: [], removedShims: [], preservedPaths: [], warnings: [], error: null },
+  );
   let watchedConfig: { home: string; watch: fs.FSWatcher } | undefined;
   function watchSchedule(home?: string) {
     if (watchedConfig?.home === home) return;
@@ -332,7 +357,11 @@ export default function contribute(server: PluginServerContext) {
     const values = await requireValues();
     return rollbackSession.invoke(input, { ...values, signal: lifecycleAbort.signal }, input.background);
   });
-  server.handle(evolverDoctorRpc, async () => runEvolverDoctor(await readValues()));
+  server.handle(evolverDoctorRpc, async (input) => {
+    if (input.operation === "status") return doctorSession.status();
+    const values = await readValues();
+    return doctorSession.invoke(input, { cliPath: values.cliPath, evolverHome: values.evolverHome, signal: lifecycleAbort.signal }, input.background);
+  });
   server.handle(evolverPushCheckRpc, async () => checkEvolverPush(await readValues()));
   server.handle(evolverSchedulerRpc, async (input) => {
     const values = await (input.action === "status" ? readValues() : requireCoreWrites());
@@ -354,12 +383,18 @@ export default function contribute(server: PluginServerContext) {
     return result;
   });
   server.handle(evolverProjectRpc, async (input) => {
+    if ("operation" in input) return projectSession.status();
     const values = await (input.action === "list" || input.action === "status" ? readValues() : requireCoreWrites());
     if (input.action === "rollback") return { ok: false, data: null, message: "未执行项目回滚", error: "请使用新版撤销入口，整体恢复需要先确认预览。" };
-    return manageEvolverProject(input, values);
+    if (input.action === "list" || input.action === "status") return manageEvolverProject(input, values);
+    return projectSession.invoke(input, { cliPath: values.cliPath, evolverHome: values.evolverHome, signal: lifecycleAbort.signal }, input.background);
   });
   server.handle(evolverInspectRpc, async () => inspectEvolverMethodology(await readValues()));
-  server.handle(evolverReviewApplyRpc, async (input) => applyEvolverGlobalReview(input, await requireCoreWrites()));
+  server.handle(evolverReviewApplyRpc, async (input) => {
+    if (input.operation === "status") return reviewApplySession.status();
+    const values = await requireCoreWrites();
+    return reviewApplySession.invoke(input, { cliPath: values.cliPath, evolverHome: values.evolverHome, signal: lifecycleAbort.signal }, input.background);
+  });
 
   // R33: tool library management. list/read are reads (degrade gracefully with
   // invalid settings); toggle/delete are core writes and require the write gate.
@@ -386,8 +421,9 @@ export default function contribute(server: PluginServerContext) {
     return coreInstallSession.invoke(input, { ...values, signal: lifecycleAbort.signal }, input.background);
   });
   server.handle(evolverCoreUninstallRpc, async (input) => {
+    if (input.operation === "status") return coreUninstallSession.status();
     const { cliPath, evolverHome } = await requireValues();
-    return uninstallCoreFromPlugin(input, { cliPath, evolverHome, signal: lifecycleAbort.signal });
+    return coreUninstallSession.invoke(input, { cliPath, evolverHome, signal: lifecycleAbort.signal }, input.background);
   });
 
   return () => {
@@ -405,6 +441,10 @@ export default function contribute(server: PluginServerContext) {
     coreInstallSession.dispose();
     configSaveSession.dispose();
     rollbackSession.dispose();
+    reviewApplySession.dispose();
+    projectSession.dispose();
+    doctorSession.dispose();
+    coreUninstallSession.dispose();
     writeGate.dispose();
     unhook();
   };

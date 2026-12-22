@@ -297,8 +297,13 @@ export const reviewApplyCliResultSchema = z.object({
   reviewBranch: z.string().nullable(), synced: z.literal(true),
 });
 export const evolverReviewApplyRpc = defineRpc({
-  name: "evolver.review-apply", input: z.object({ reviewPath: z.string().max(FREE_TEXT_LIMITS.path).optional(), expectedDigest: reviewDigest.optional() }).default({}),
-  output: z.object({ ok: z.boolean(), appliedVersion: z.string().optional(), reviewArtifactPath: z.string().optional(), summary: z.string(), error }),
+  name: "evolver.review-apply",
+  // G3-133-AE-01: review apply holds the pack write lock and may git-push; background:true
+  // returns { pending, runId } immediately, operation:"status" polls the structured result.
+  input: z.object({ reviewPath: z.string().max(FREE_TEXT_LIMITS.path).optional(), expectedDigest: reviewDigest.optional(),
+    background: z.boolean().optional(), operation: z.literal("status").optional() }).default({}),
+  output: z.object({ ok: z.boolean(), appliedVersion: z.string().optional(), reviewArtifactPath: z.string().optional(), summary: z.string(), error,
+    pending: z.boolean().optional(), runId: z.string().optional() }),
 });
 export type EvolverInspectResult = z.infer<typeof evolverInspectRpc.output>;
 export type PendingGlobalReview = z.infer<typeof pendingGlobalReviewSchema>;
@@ -368,11 +373,15 @@ export const evolverCoreInstallRpc = defineRpc({
 });
 export const evolverCoreUninstallRpc = defineRpc({
   name: "evolver.core-uninstall",
-  input: z.object({ deleteConfig: z.boolean().optional(), deleteData: z.boolean().optional(), keepCore: z.boolean().optional() }),
+  // G3-133-AE-01: uninstall can queue behind a multi-minute auto-upgrade in the lifecycle
+  // queue; background:true + operation:"status" gives a polling entry instead of a bare await.
+  input: z.object({ deleteConfig: z.boolean().optional(), deleteData: z.boolean().optional(), keepCore: z.boolean().optional(),
+    background: z.boolean().optional(), operation: z.literal("status").optional() }),
   output: z.object({
     ok: z.boolean(), configRemoved: z.boolean(), dataRemoved: z.boolean(), coreRemoved: z.boolean(),
     removedDataPaths: z.array(z.string()), removedShims: z.array(z.string()), preservedPaths: z.array(z.string()),
     warnings: z.array(z.string()), error,
+    pending: z.boolean().optional(), runId: z.string().optional(),
   }),
 });
 
@@ -382,8 +391,12 @@ export type EvolverCoreUninstallInput = z.input<typeof evolverCoreUninstallRpc.i
 export type EvolverCoreUninstallResult = z.output<typeof evolverCoreUninstallRpc.output>;
 
 export const evolverDoctorRpc = defineRpc({
-  name: "evolver.doctor", input: emptyInput,
-  output: z.object({ ok: z.boolean(), reportOk: z.boolean(), checks: z.array(doctorCheckSchema), error }),
+  name: "evolver.doctor",
+  // G3-133-AE-01: serial probes + scheduler refresh under the reconcile lock can exceed
+  // 30s; background:true + operation:"status" keeps it off the host invoke cap.
+  input: z.object({ background: z.boolean().optional(), operation: z.literal("status").optional() }).default({}),
+  output: z.object({ ok: z.boolean(), reportOk: z.boolean(), checks: z.array(doctorCheckSchema), error,
+    pending: z.boolean().optional(), runId: z.string().optional() }),
 });
 export const evolverSchedulerRpc = defineRpc({
   name: "evolver.scheduler", input: z.object({
@@ -406,15 +419,22 @@ export const evolverLogsRpc = defineRpc({
   }).default({}),
   output: z.object({ ok: z.boolean(), logFile: z.string().nullable(), total: z.number().int(), entries: z.array(runLogEntrySchema), skippedMalformed: z.number().int().nonnegative().optional(), error }),
 });
+// G3-133-AE-01: project mutations (enable/disable/apply/uninstall) hold the pack write
+// lock; background:true returns { pending, runId } and operation:"status" polls. Reads
+// (list/status) keep the legacy direct-return semantics.
+const evolverProjectActionInputSchema = z.object({
+  action: z.enum(["list", "status", "enable", "disable", "apply", "rollback", "uninstall"]),
+  dir: text.max(FREE_TEXT_LIMITS.path).optional(), dirOrId: text.max(FREE_TEXT_LIMITS.path).optional(), name: text.max(FREE_TEXT_LIMITS.identifier).optional(), publishMode: publishModeSchema.optional(),
+  syncClaudeProjectRules: z.boolean().optional(), syncSkills: z.boolean().optional(),
+  reviewPath: text.max(FREE_TEXT_LIMITS.path).optional(), expectedDigest: reviewDigest.optional(), keepDefaultScope: z.boolean().optional(), toVersion: text.max(FREE_TEXT_LIMITS.identifier).optional(), reason: text.max(FREE_TEXT_LIMITS.reason).optional(),
+  keepConfig: z.boolean().optional(), removePrivate: z.boolean().optional(),
+  background: z.boolean().optional(),
+});
 export const evolverProjectRpc = defineRpc({
-  name: "evolver.project", input: z.object({
-    action: z.enum(["list", "status", "enable", "disable", "apply", "rollback", "uninstall"]),
-    dir: text.max(FREE_TEXT_LIMITS.path).optional(), dirOrId: text.max(FREE_TEXT_LIMITS.path).optional(), name: text.max(FREE_TEXT_LIMITS.identifier).optional(), publishMode: publishModeSchema.optional(),
-    syncClaudeProjectRules: z.boolean().optional(), syncSkills: z.boolean().optional(),
-    reviewPath: text.max(FREE_TEXT_LIMITS.path).optional(), expectedDigest: reviewDigest.optional(), keepDefaultScope: z.boolean().optional(), toVersion: text.max(FREE_TEXT_LIMITS.identifier).optional(), reason: text.max(FREE_TEXT_LIMITS.reason).optional(),
-    keepConfig: z.boolean().optional(), removePrivate: z.boolean().optional(),
-  }),
-  output: z.object({ ok: z.boolean(), data: z.union([record, z.array(record)]).nullable(), message: z.string(), error }),
+  name: "evolver.project",
+  input: z.union([z.object({ operation: z.literal("status") }), evolverProjectActionInputSchema]),
+  output: z.object({ ok: z.boolean(), data: z.union([record, z.array(record)]).nullable(), message: z.string(), error,
+    pending: z.boolean().optional(), runId: z.string().optional() }),
 });
 
 /** P11: a permanent eligibility mark on an agy account (auth/quota are never permanently marked). */

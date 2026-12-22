@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { Text } from "react-native";
 import { evolverConfigSaveRpc, evolverProjectRpc, projectDetailsSchema, projectListEntrySchema, type WorkspaceChoice } from "../../shared/contracts.ts";
 import { principleActionLabel } from "../../shared/plain-labels.ts";
-import { ActionButton, ActionRow, ButtonRow, Confirm, FieldRow, InputRow, JsonText, message, MoreOptions, Pill, queryRoot, SelectRow, useAction, type Theme } from "./common.tsx";
+import { ActionButton, ActionRow, ButtonRow, Confirm, FieldRow, InputRow, JsonText, message, MoreOptions, Pill, queryRoot, SelectRow, useAction, useBackgroundAction, type Theme } from "./common.tsx";
 import { RollbackDialog } from "./rule-actions.tsx";
 import type { z } from "zod";
 
@@ -57,8 +57,11 @@ export function Projects({ host, theme, cliReady, defaultScope, workspaces, sync
       setConfirmReview(false);
     }
   }, [review, selectedReview]);
-  const action = useAction(rpc, {
+  // G3-133-AE-01: project mutations hold the pack write lock — background:true + poll
+  // keeps them off the host 30s cap; reads (list/status) above stay direct.
+  const action = useBackgroundAction(rpc, "project", {
     host,
+    fresh: true,
     success: (data) => data.message,
     after: (data) => {
       if (!data.ok) return;

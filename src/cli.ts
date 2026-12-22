@@ -1,6 +1,8 @@
 #!/usr/bin/env node
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { inspectInvocation, readPackageVersion } from "./cli/invocation.js";
+import { redactText } from "./collect/redactor.js";
 import { resolveStatePaths } from "./paths.js";
 import type { ScheduledEntryStage } from "./types.js";
 import { appendStoredRunLog, RUN_LOG_COMMANDS, RUN_TRIGGERS } from "./utils/run-log-storage.js";
@@ -33,7 +35,16 @@ async function main(): Promise<void> {
 main().catch((error: unknown) => {
   process.exitCode = 1;
   if (!scheduled || logRunStarted) {
-    process.stderr.write(`Error: ${(error as Error).message}\n`);
+    // G3-133-AE-02: an uncaught fs/config error embeds absolute private paths (and the
+    // OS username). Redact through the single authoritative collector sanitizer before
+    // the message leaves the CLI boundary on stderr.
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const homeFlag = typeof flags["evolver-home"] === "string" && flags["evolver-home"].trim() ? flags["evolver-home"] : undefined;
+    const safe = redactText(rawMessage, {
+      homeDir: os.homedir(), workspaceRoots: homeFlag ? [homeFlag] : [],
+      maskUnknownHomes: true, unknownMountLabel: "<HOME>", maxLen: 800, truncateMode: "head",
+    });
+    process.stderr.write(`Error: ${safe}\n`);
     return;
   }
 

@@ -12,6 +12,7 @@ import {
 } from "../shared/contracts.ts";
 import { errorMessage } from "./bridge-fs.ts";
 import { cliFlag, runCliJson } from "./cli-process.ts";
+import { cleanDetail } from "./core-lifecycle.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
 export interface ToolLookupBridgeInput {
@@ -50,7 +51,7 @@ function parseResult(raw: unknown): EvolverToolLibraryResult {
 }
 
 function failure(error: unknown): EvolverToolLibraryResult {
-  return { ok: false, error: errorMessage(error) };
+  return { ok: false, error: cleanDetail(errorMessage(error)) };
 }
 
 export async function lookupToolLibrary(input: ToolLookupBridgeInput, opts: EvolverBridgeOptions = {}): Promise<EvolverToolLibraryResult> {

@@ -12,7 +12,7 @@ import {
 } from "../shared/contracts.ts";
 import { compareSemver, pluginVersion } from "../shared/version.ts";
 import { asString, asStringArray, capText, errorMessage, expandHome, isFile, isRecord, readLooseConfig, readManifest } from "./bridge-fs.ts";
-import { coreVersion, posixTreeTargets, resolveCliEntry, resolveCliInvocation, resolveDataHome, signalPosixTargets, unwrapWindowsCmdShim } from "./cli-process.ts";
+import { coreVersion, posixTreeTargets, redactPrivatePaths, resolveCliEntry, resolveCliInvocation, resolveDataHome, signalPosixTargets, unwrapWindowsCmdShim } from "./cli-process.ts";
 import { belongsToRegisteredCore, managedInstallRegistration } from "./install-registration.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
@@ -387,7 +387,9 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   }
   const pattern = [...variants].sort((a, b) => b.length - a.length).map((source) => source.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&")).join("|");
   const known = pattern ? new RegExp(pattern, IS_WINDOWS ? "gi" : "g") : null;
-  return capText(value.split(/\r?\n/).map((line) => {
+  // G3-133-AE-02: after source/credential redaction, also mask generic private home
+  // paths / OS usernames so install/uninstall/sync/config exits never leak them.
+  return capText(redactPrivatePaths(value.split(/\r?\n/).map((line) => {
     if (/command failed:|\bspawn(?:sync)?(?:\s+|\s*\()/i.test(line)) return "子进程执行失败";
     const safe = line.replace(/\b(?:https?|ssh|git|file):\/\/(?:(?!(?:https?|ssh|git|file):\/\/)[^\s"<>])+/gi, (address: string, offset: number) => {
       const closingQuote = line[offset - 1] === "'" ? address.lastIndexOf("'") : -1;
@@ -401,7 +403,7 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     });
     return (known ? safe.replace(known, "[来源地址]") : safe)
       .replace(/[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi, "[来源地址]");
-  }).join("\n"), 800);
+  }).join("\n")), 800);
 }
 
 function runSourceGit(args: string[], opts: EvolverCoreLifecycleOptions): Promise<void> {
@@ -498,7 +500,10 @@ export function autoUpgradeManagedCore(opts: EvolverCoreLifecycleOptions, onStat
       if (!opts.signal?.aborted) onState(upgradeState(ok ? "succeeded" : "failed", installed, { error }));
       return ok ? result : { ...result, ok, error: error ?? null };
     } catch (error) {
-      const detail = cleanDetail(errorMessage(error));
+      // G3-133-AE-02: pass the configured private sources so fs/realpath errors during
+      // auto-upgrade never leak the data home / cliPath into the failed state (console.error)
+      // or the install result; cleanDetail also masks generic home paths.
+      const detail = cleanDetail(errorMessage(error), [opts.cliPath, home]);
       if (!opts.signal?.aborted) onState(upgradeState("failed", installed, { error: detail }));
       return installFailure(home, detail);
     }

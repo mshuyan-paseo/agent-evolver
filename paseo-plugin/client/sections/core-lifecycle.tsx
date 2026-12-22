@@ -3,10 +3,10 @@ import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@get
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import {
-  evolverCoreInstallRpc, evolverCoreUninstallRpc, evolverDoctorRpc, type EvolverCoreInstallInput, type EvolverStatusResult,
+  evolverCoreInstallRpc, evolverCoreUninstallRpc, evolverDoctorRpc, type EvolverCoreInstallInput, type EvolverCoreUninstallInput, type EvolverStatusResult,
 } from "../../shared/contracts.ts";
 import { compareSemver, isOlderSemver, pluginVersion } from "../../shared/version.ts";
-import { ActionButton, ButtonRow, checkStatusLabels, Confirm, message, queryRoot, Result, runBackgroundToCompletion, useAction, type Theme } from "./common.tsx";
+import { ActionButton, ButtonRow, checkStatusLabels, Confirm, message, queryRoot, Result, runBackgroundToCompletion, useBackgroundAction, type Theme } from "./common.tsx";
 
 const affectedQueries = ["status", "config", "inspect", "projects", "scheduler", "logs", "reports"];
 const lifecycleKey = (host: string) => [...queryRoot(host), "core-lifecycle"];
@@ -110,8 +110,12 @@ export function CoreSection({ host, status, disabled, theme, saveAction, dataLoc
   const [deleteConfig, setDeleteConfig] = useState(false);
   const [deleteData, setDeleteData] = useState(false);
   const install = useCoreInstallMutation(host);
-  const uninstall = useCoreLifecycleMutation(host, useRpc(evolverCoreUninstallRpc));
-  const doctor = useAction(useRpc(evolverDoctorRpc));
+  // G3-133-AE-01: uninstall can queue behind a multi-minute auto-upgrade; poll inside the
+  // lifecycle mutation so busy tracking spans the whole run (same paradigm as install).
+  const uninstallRpc = useRpc(evolverCoreUninstallRpc);
+  const uninstall = useCoreLifecycleMutation(host, (input: EvolverCoreUninstallInput) => runBackgroundToCompletion(uninstallRpc, input));
+  // G3-133-AE-01: doctor serial probes + reconcile-lock refresh can exceed 30s; background + poll.
+  const doctor = useBackgroundAction(useRpc(evolverDoctorRpc), "doctor", { host, fresh: true });
   const busy = useCoreLifecycleBusy(host);
   const installed = Boolean(status?.cliPath);
   const mode = installModeFor(status);
@@ -152,7 +156,7 @@ export function CoreSection({ host, status, disabled, theme, saveAction, dataLoc
         <SettingsRow key={"check-" + index} label={checkStatusLabels[check.status] + " · " + check.name} hint={check.detail}
           error={check.status === "fail" ? "需要处理" : undefined} />)}
 
-      {doctor.data && <Result label={doctor.data.ok && doctor.data.reportOk ? "体检通过" : "发现问题"} error={doctor.data.error} />}
+      {doctor.data && !doctor.data.pending && <Result label={doctor.data.ok && doctor.data.reportOk ? "体检通过" : "发现问题"} error={doctor.data.error} />}
       {doctor.data?.checks.filter((check) => check.status !== "ok").map((check, i) =>
         <SettingsRow key={i} label={checkStatusLabels[check.status] + " · " + check.name} hint={check.detail}
           error={check.status === "fail" ? "需要处理" : undefined} />)}

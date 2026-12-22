@@ -7,6 +7,7 @@ import {
   type ReportMetadata, type ReportState,
 } from "../shared/reports.ts";
 import { cliFlag, detectCoreVersion, resolveDataHome, runCliJson } from "./cli-process.ts";
+import { cleanDetail } from "./core-lifecycle.ts";
 import { renameSyncWithRetry } from "./bridge-fs.ts";
 import { REPORTS_MIN_CORE, supportsReports } from "../shared/version.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
@@ -116,6 +117,6 @@ export async function manageEvolverReports(input: Input, opts: EvolverBridgeOpti
     advanceReportState(opts, { lastSeenReportId: selector.id }, initial);
     return { ok: true, action: "read", ...result };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    return { ok: false, error: cleanDetail(error instanceof Error ? error.message : String(error)) };
   }
 }

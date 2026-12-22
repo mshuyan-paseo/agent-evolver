@@ -9,6 +9,7 @@ import {
   type EvolverBridgeOptions,
 } from "./evolver-bridge.ts";
 import { lookupToolLibrary, recordToolLibrary } from "./tool-library.ts";
+import { cleanDetail } from "./core-lifecycle.ts";
 
 /**
  * Per-tool guidance lines keyed by tool name, in injection order.
@@ -80,7 +81,9 @@ function toResult(payload: { ok: boolean }): AgentToolResult {
 }
 
 function errorResult(error: unknown): AgentToolResult {
-  const message = error instanceof Error ? error.message : String(error);
+  // G3-133-AE-02: tool results flow into session transcripts (synced across devices);
+  // never echo private paths / OS usernames from a thrown fs/resolve error.
+  const message = cleanDetail(error instanceof Error ? error.message : String(error));
   const payload = { ok: false, error: message };
   return { text: JSON.stringify(payload), structuredContent: payload, isError: true };
 }

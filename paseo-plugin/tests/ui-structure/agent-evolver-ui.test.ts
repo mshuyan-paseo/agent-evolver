@@ -22,7 +22,8 @@ import { SettingsCard, SettingsRow } from "@getpaseo/plugin/client/ui";
 import {
   evolverStatusRpc, evolverConfigGetRpc, evolverConfigSchema, evolverInspectRpc,
   evolverLogsRpc, evolverProjectRpc, evolverSchedulerRpc, evolverEvolveRpc, evolverCredentialsRpc, evolverDoctorRpc,
-  evolverAccountMarksRpc, evolverSyncRpc, evolverCoreInstallRpc, evolverConfigSaveRpc, evolverRollbackRpc,
+  evolverAccountMarksRpc, evolverSyncRpc, evolverCoreInstallRpc, evolverCoreUninstallRpc, evolverReviewApplyRpc,
+  evolverConfigSaveRpc, evolverRollbackRpc,
   projectListEntrySchema, runLogEntrySchema,
 } from "../../shared/contracts.ts";
 import { evolverReportsRpc, reportMetadataSchema } from "../../shared/reports.ts";
@@ -114,11 +115,15 @@ function setup(opts: { status?: any; config?: any; inspect?: any; statusThrows?:
   // Read-path RPCs the visible sections query on mount: valid empty results so
   // components render their empty/loading branches instead of crashing on {}.
   harness.rpcImpls["evolver.logs"] = async () => evolverLogsRpc.output.parse({ ok: true, logFile: null, total: 0, entries: [], error: null });
-  harness.rpcImpls["evolver.project"] = async () => evolverProjectRpc.output.parse({ ok: true, data: [], message: "", error: null });
+  harness.rpcImpls["evolver.project"] = async (input?: any) => evolverProjectRpc.output.parse(
+    input?.background ? { ok: true, data: [], message: "", error: null, pending: true, runId: "project-run" }
+      : { ok: true, data: [], message: "", error: null, pending: false, runId: "project-run" });
   harness.rpcImpls["evolver.scheduler"] = async () => evolverSchedulerRpc.output.parse({ ok: true, schedulerOk: true, backend: "cron", details: [], schedule: null, warnings: [], error: null });
   harness.rpcImpls["evolver.evolve"] = async () => evolverEvolveRpc.output.parse({ ok: true, summary: "", raw: null, error: null });
   harness.rpcImpls["evolver.credentials"] = async () => evolverCredentialsRpc.output.parse({ ok: true, error: null });
-  harness.rpcImpls["evolver.doctor"] = async () => evolverDoctorRpc.output.parse({ ok: true, reportOk: true, checks: [], error: null });
+  harness.rpcImpls["evolver.doctor"] = async (input?: any) => evolverDoctorRpc.output.parse(
+    input?.background ? { ok: true, reportOk: true, checks: [], error: null, pending: true, runId: "doctor-run" }
+      : { ok: true, reportOk: true, checks: [], error: null, pending: false, runId: "doctor-run" });
   harness.rpcImpls["evolver.reports"] = async () => evolverReportsRpc.output.parse({ ok: true, action: "list", reports: [], lastSeenReportId: null });
   harness.rpcImpls["evolver.account-marks"] = async () => marksEmpty;
   // AE-1 (dispatch 100-D): background operations poll operation:"status" on mount; valid
@@ -128,6 +133,17 @@ function setup(opts: { status?: any; config?: any; inspect?: any; statusThrows?:
   harness.rpcImpls["evolver.core-install"] = async () => evolverCoreInstallRpc.output.parse({ ok: true, installedVersion: null, cliPath: null, evolverHome: "", coreDir: null, shimPath: null, packVersion: null, syncedTargets: [], scheduler: null, doctor: null, warnings: [], error: null });
   harness.rpcImpls["evolver.config-save"] = async () => evolverConfigSaveRpc.output.parse({ ok: true, config: null, error: null });
   harness.rpcImpls["evolver.rollback"] = async () => evolverRollbackRpc.output.parse({ ok: true, summary: "", error: null });
+  // G3-133-AE-01: review-apply / core-uninstall are now background-capable; faithful idle
+  // and pending shapes so the overview/maintenance status polls render their idle branches.
+  harness.rpcImpls["evolver.review-apply"] = async (input?: any) => evolverReviewApplyRpc.output.parse(
+    input?.background ? { ok: true, summary: "", error: null, pending: true, runId: "review-run" }
+      : { ok: true, summary: "", error: null, pending: false, runId: "review-run" });
+  harness.rpcImpls["evolver.core-uninstall"] = async (input?: any) => {
+    const idle = { ok: true, configRemoved: false, dataRemoved: false, coreRemoved: false,
+      removedDataPaths: [], removedShims: [], preservedPaths: [], warnings: [], error: null };
+    return evolverCoreUninstallRpc.output.parse(input?.background
+      ? { ...idle, pending: true, runId: "uninstall-run" } : { ...idle, pending: false, runId: "uninstall-run" });
+  };
 }
 
 function withQuery(element: ReactElement): ReactElement {
@@ -450,11 +466,14 @@ const doctorFull = evolverDoctorRpc.output.parse({ ok: true, reportOk: true, che
 
 function setupFull() {
   setup();
-  harness.rpcImpls["evolver.project"] = async () => evolverProjectRpc.output.parse({ ok: true, data: [projectFull], message: "", error: null });
+  harness.rpcImpls["evolver.project"] = async (input?: any) => evolverProjectRpc.output.parse(
+    input?.background ? { ok: true, data: [projectFull], message: "", error: null, pending: true, runId: "project-run" }
+      : { ok: true, data: [projectFull], message: "", error: null, pending: false, runId: "project-run" });
   harness.rpcImpls["evolver.logs"] = async () => logsFull;
   harness.rpcImpls["evolver.scheduler"] = async () => schedulerFull;
   harness.rpcImpls["evolver.reports"] = async (input?: any) => input?.action === "read" ? reportReadFull : reportsListFull;
-  harness.rpcImpls["evolver.doctor"] = async () => doctorFull;
+  harness.rpcImpls["evolver.doctor"] = async (input?: any) => evolverDoctorRpc.output.parse(
+    input?.background ? { ...doctorFull, pending: true, runId: "doctor-run" } : { ...doctorFull, pending: false, runId: "doctor-run" });
 }
 
 /** Flush act until a feature-content predicate holds (deterministic convergence). */

@@ -10,6 +10,42 @@ const JS = /\.[cm]?js$/i;
 const BATCH = /\.(cmd|bat)$/i;
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
+const PATH_ESCAPE = /[.*+?^${}()|[\]\\]/g;
+/** Boundary-aware concrete-prefix replacement (separator/case variants), keeping the suffix. */
+function replacePrivatePrefix(input: string, prefix: string, label: string): string {
+  const norm = prefix.replace(/[\\/]+/g, "/").replace(/\/+$/, "");
+  if (!norm) return input;
+  const body = norm.split("/").map((part) => part.replace(PATH_ESCAPE, "\\$&")).join("[/\\\\]+");
+  const re = new RegExp("(?<![\\w./\\\\-])" + body + "(?=$|[/\\\\\\s\"'()\\[\\]{},;:<>])",
+    process.platform === "win32" ? "gi" : "g");
+  return input.replace(re, label);
+}
+// Generic home directories for ANY user (Windows drive + POSIX), both separator styles.
+const GENERIC_WIN_HOME = /([a-z]:[\\/]+Users[\\/]+)([^/\\\s"'<>()[\]{},;:]+)((?:[/\\][^\s"'<>()[\]{},;:]*)?)/gi;
+const GENERIC_POSIX_HOME = /(?<![\w./\\>-])(\/+(?:home|Users)\/+)([^/\\\s"'<>()[\]{},;:、，。]+)((?:[/\\][^\s"'<>()[\]{},;:、，。]*)?)/gi;
+const keepHomeSuffix = (_m: string, _head: string, _user: string, rest: string) =>
+  "<HOME>" + (rest ? rest.replace(/^[\\/]+/, "/") : "");
+
+/**
+ * G3-133-AE-02 (dispatch 134-B): the unified private-path sanitizer for every
+ * non-sensitive bridge error exit. Replaces the real OS home and any configured
+ * private prefixes (cliPath / evolverHome) with `<HOME>`, and generic
+ * `C:\Users\<name>` / `/home/<name>` / `/Users/<name>` forms (case and separator
+ * variants) with `<HOME>/…`, so private paths / OS usernames never reach a front-end
+ * error toast, an agent tool result or a console log. Useful suffixes are retained.
+ */
+export function redactPrivatePaths(value: string, paths: (string | undefined)[] = []): string {
+  if (!value) return value;
+  let out = value;
+  const prefixes = [...new Set([os.homedir(), ...paths]
+    .filter((p): p is string => Boolean(p && p.trim().length >= 3)))];
+  prefixes.sort((a, b) => b.length - a.length);
+  for (const prefix of prefixes) out = replacePrivatePrefix(out, prefix, "<HOME>");
+  out = out.replace(GENERIC_WIN_HOME, keepHomeSuffix);
+  out = out.replace(GENERIC_POSIX_HOME, keepHomeSuffix);
+  return out;
+}
+
 export function cliFlag(flag: string, value: string | number | boolean): string {
   return flag + "=" + String(value);
 }
@@ -109,7 +145,9 @@ export function resolveCliEntry(overrideCliPath?: string, opts: CliDiscoveryOpti
     if (file(entry, executable)) return { ok: true, entry, kind: JS.test(entry) ? "js" : "bin" };
   };
   const explicit = overrideCliPath?.trim();
-  if (explicit) return hit(explicit) ?? { ok: false, error: "Configured cliPath does not exist or is not a file: " + expand(explicit) };
+  // G3-133-AE-02: never echo the configured private directory; keep only the basename
+  // for diagnosis (the full path can embed the OS username / private home).
+  if (explicit) return hit(explicit) ?? { ok: false, error: "Configured cliPath does not exist or is not a file: <CLI_PATH>/" + path.basename(expand(explicit)) };
   const runtime = readRuntime(home);
   const entry = hit(runtime?.cliEntryPath);
   if (entry?.ok) return entry.kind === "js" && runtime?.nodeExecPath ? { ...entry, nodeExecPath: runtime.nodeExecPath } : entry;
@@ -491,8 +529,11 @@ async function runCli<T>(args: string[], opts: EvolverBridgeOptions, decode: (st
         }
       }
       // Node's default message includes the complete argv (configuration can be private).
-      const detail = opts.signal?.aborted ? "执行已取消" : (opts.sensitiveStdin === undefined ? stderr.trim() : "") ||
+      const rawDetail = opts.signal?.aborted ? "执行已取消" : (opts.sensitiveStdin === undefined ? stderr.trim() : "") ||
         (failure?.killed ? "执行超时" : "退出码 " + String(failure?.code ?? "未知"));
+      // G3-133-AE-02: raw CLI stderr can embed private home paths / OS usernames; route
+      // every non-sensitive failure detail through the unified private-path sanitizer.
+      const detail = redactPrivatePaths(rawDetail, [opts.cliPath, opts.evolverHome ? resolveDataHome(opts.evolverHome) : undefined]);
       reject(new Error("agent-evolver " + (args[0] ?? "") + " 执行失败：" + detail));
     };
 
