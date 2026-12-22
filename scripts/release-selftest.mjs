@@ -422,7 +422,7 @@ test('an idempotent re-release returns before the dual-directory gates (no gate 
   assert.equal(readFileSync(markerPath, 'utf8'), '1111', 'the idempotent path skips the gates');
 });
 
-// --- Unified release hygiene: atomic main fast-forward + audited --skip-checks ---
+// --- Unified release hygiene: atomic main fast-forward + mandatory gates (M01) ---
 
 test('atomically advances dev, main and the annotated tag when main exists', (t) => {
   const { git, run, before } = fixture(t, { mainBranch: true });
@@ -464,7 +464,18 @@ test('refuses to release when main has diverged from dev and moves no ref at all
   assert.equal(read('paseo-plugin/package.json').version, '0.10.5');
 });
 
-test('--skip-checks prints a loud warning and records [skip-checks] in the commit AND tag messages', (t) => {
+test('M01: refuses --skip-checks outright even when every gate would pass, moving no ref', (t) => {
+  const { git, run, read, unchanged } = fixture(t, { mainBranch: true });
+  const result = run('patch', ['--skip-checks']);
+  assert.notEqual(result.status, 0, 'release must refuse --skip-checks');
+  assert.match(result.stderr, /--skip-checks is forbidden/);
+  assert.equal(result.stderr.includes('WARNING: --skip-checks ' + 'BYPASSES'), false, 'the bypass warning must be retired');
+  unchanged();
+  assert.equal(read('package.json').version, '0.10.5');
+  assert.equal(git('tag', '--list'), '', 'no tag was created');
+});
+
+test('M01: refuses --skip-checks before creating a release with failing gates', (t) => {
   const { cwd, git, run } = fixture(t);
   const rootPkgPath = join(cwd, 'package.json');
   const rootPkg = JSON.parse(readFileSync(rootPkgPath, 'utf8'));
@@ -481,27 +492,23 @@ test('--skip-checks prints a loud warning and records [skip-checks] in the commi
   git('add', '.');
   git('commit', '-qm', 'Failing gate stubs');
   const result = run('patch', ['--skip-checks']);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /WARNING: --skip-checks BYPASSES/);
-  assert.match(result.stderr, /\[skip-checks\] WILL BE RECORDED/);
-  assert.ok(result.stderr.includes(String.fromCharCode(27) + '[31m'), 'warning must be ANSI red');
-  const commitMsg = git('log', '-1', '--format=%B');
-  assert.match(commitMsg, /Release v0\.10\.6 \[skip-checks\]/);
-  const tagMsg = git('tag', '-l', '--format=%(contents)', 'v0.10.6');
-  assert.match(tagMsg, /Release v0\.10\.6 \[skip-checks\]/);
-  assert.equal(git('cat-file', '-t', 'v0.10.6'), 'tag');
+  assert.notEqual(result.status, 0, 'failing gates plus --skip-checks must still be refused');
+  assert.match(result.stderr, /--skip-checks is forbidden/);
+  assert.equal(result.stderr.includes('WARNING: --skip-checks ' + 'BYPASSES'), false, 'no bypass warning');
+  assert.equal(result.stderr.includes('[skip-checks] ' + 'WILL BE RECORDED'), false, 'no retired audit marker');
+  assert.equal(git('tag', '--list'), '', 'no tag was created');
 });
 
-test('a normal dual-package release carries no [skip-checks] marker and runs the gates', (t) => {
+test('a normal dual-package release runs the gates and carries no bypass marker', (t) => {
   const { git, run } = fixture(t);
   const result = run('patch');
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stderr.includes('[skip-checks]'), false);
-  assert.equal(result.stderr.includes('WARNING: --skip-checks'), false);
+  assert.equal(result.stderr.includes('forbidden'), false);
+  assert.equal(result.stderr.includes('BYPASSES'), false);
   const commitMsg = git('log', '-1', '--format=%B');
-  assert.equal(commitMsg.includes('[skip-checks]'), false);
+  assert.match(commitMsg, /^Release v0\.10\.6$/m);
   const tagMsg = git('tag', '-l', '--format=%(contents)', 'v0.10.6');
-  assert.equal(tagMsg.includes('[skip-checks]'), false);
+  assert.match(tagMsg, /^Release v0\.10\.6$/m);
 });
 
 // --- Dispatch 65-E (C1): root CHANGELOG Unreleased auto-promotion -------------------------------
@@ -510,7 +517,8 @@ test('promotes root CHANGELOG Unreleased to the released version with today’s 
   const { git, run, readRaw } = fixture(t, { mainBranch: true });
   const result = run('patch');
   assert.equal(result.status, 0, result.stderr);
-  const date = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const cl = readRaw('CHANGELOG.md');
   assert.ok(cl.includes(`## v0.10.6（${date}）`), 'Unreleased promoted preserving ## level');
   assert.ok(!/^## Unreleased/m.test(cl), 'no Unreleased remains');
@@ -589,23 +597,10 @@ test('blocks release when the check-requirements gate fails and leaves dev/main/
   assert.equal(read('package.json').version, '0.10.5');
 });
 
-test('the --skip-checks warning names every bypassed pre-release gate (O3)', (t) => {
-  const { run } = fixture(t);
+test('M01: --skip-checks never bypasses a failing check-requirements gate', (t) => {
+  const { run, unchanged } = fixture(t, { mainBranch: true, reqGate: 1 });
   const result = run('patch', ['--skip-checks']);
-  assert.equal(result.status, 0, result.stderr);
-  // O3 (dispatch 137-M / 137-C): the loud warning must enumerate ALL gates the dual-package
-  // runReleaseChecks bypasses, not just typecheck / build:check / test.
-  for (const gate of [
-    'typecheck',
-    'build:check',
-    'check-host-compile.mjs --managed-install',
-    'test',
-    'test:ui-structure',
-    'verify:ui',
-    'check-requirements.mjs',
-    'check-docs.mjs',
-    'check-log-sanitize.mjs',
-  ]) {
-    assert.ok(result.stderr.includes(gate), `the --skip-checks warning must name bypassed gate: ${gate}`);
-  }
+  assert.notEqual(result.status, 0, '--skip-checks must never bypass a failing check-requirements gate');
+  assert.match(result.stderr, /--skip-checks is forbidden/);
+  unchanged();
 });

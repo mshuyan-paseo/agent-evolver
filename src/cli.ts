@@ -35,9 +35,10 @@ async function main(): Promise<void> {
 main().catch((error: unknown) => {
   process.exitCode = 1;
   if (!scheduled || logRunStarted) {
-    // G3-133-AE-02: an uncaught fs/config error embeds absolute private paths (and the
-    // OS username). Redact through the single authoritative collector sanitizer before
-    // the message leaves the CLI boundary on stderr.
+    // G3-133-AE-02 + dispatch 144: an uncaught fs/config error embeds absolute private
+    // paths (and possibly credentials). redactText now delegates path masking to the shared
+    // master scanner; the collector credential labeler keeps invalid-argument guidance
+    // readable (short hyphenated option values are not mistaken for long secrets).
     const rawMessage = error instanceof Error ? error.message : String(error);
     const homeFlag = typeof flags["evolver-home"] === "string" && flags["evolver-home"].trim() ? flags["evolver-home"] : undefined;
     const safe = redactText(rawMessage, {

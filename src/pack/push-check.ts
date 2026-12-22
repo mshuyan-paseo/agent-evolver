@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { expandTilde, type EvolverPaths } from "../paths.js";
 import type { EvolverConfig } from "../types.js";
-import { redactSecretTokens } from "../utils/secret-patterns.js";
+import { redactPrivateText } from "../generated/private-text-redaction.js";
 import {
   gitHasCommits,
   gitHasRemote,
@@ -58,12 +58,19 @@ export interface PushReadinessOptions {
  * PEM/github_pat/glpat coverage on top so no gate can drift from the others.
  */
 export function redactRemoteText(text: string): string {
-  const display = text
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s?#]+)@/gi, "$1***@")
-    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)[?#]\S*/gi, "$1")
-    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1***")
-    .replace(/\b(?:(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]+|glpat-[A-Za-z0-9._-]+)\b/g, "***");
-  return redactSecretTokens(display, () => "***");
+  // Dispatch 144: keep only the display-layer URL query/fragment strip (credential-less
+  // addresses stay verbatim; userinfo/query/hash are removed). Credential, path and email
+  // masking is delegated to the shared master with the legacy "***" placeholder.
+  const display = text.replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)[?#]\S*/gi, "$1");
+  const prepared = display.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "***");
+  return redactPrivateText(prepared, {
+    mode: "all",
+    placeholder: "***",
+    homePlaceholder: "***",
+    credentialPlaceholder: "***",
+    redactEmails: true,
+    emailPlaceholder: "***",
+  });
 }
 
 const scpRemote = /^(?:[^/\\:\s@]+@)?(\[[^\]\s]+\]|[^/\\:\s@]+):[^:].*$/;

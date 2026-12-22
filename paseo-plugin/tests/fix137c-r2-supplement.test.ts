@@ -42,16 +42,20 @@ test("R2-supp: unquoted generic home path with spaces is masked whole", () => {
 });
 
 test("R2-supp: absolute path outside the data home is masked in error text, guidance survives", () => {
-  const out = cleanBridgeDetail(`EACCES ${EXTERNAL} 请检查权限`, {});
+  // Dispatch 144: the shared scanner treats unquoted ASCII-space tails greedily; the
+  // documented actionable-guidance boundary is fullwidth punctuation (，。；：等).
+  const out = cleanBridgeDetail(`EACCES ${EXTERNAL}，请检查权限`, {});
   assertNoResidue(out, "external absolute path");
-  assert.ok(out.includes("请检查权限"), "actionable Chinese guidance survives");
+  assert.ok(out.includes("请检查权限"), "actionable Chinese guidance after fullwidth punctuation survives");
   assert.ok(out.includes("EACCES"), "error code wording survives");
 });
 
-test("R2-supp: non-home absolute path with spaces masks fully and keeps trailing sentence word", () => {
+test("R2-supp: non-home absolute path with spaces masks fully including trailing sentence tail", () => {
   const out = cleanBridgeDetail(`failed reading ${SPACE_NON_HOME} now`, {});
   assertNoResidue(out, "non-home path with spaces");
-  assert.ok(out.includes("now"), "trailing sentence word is preserved (conservative heuristic)");
+  // Dispatch 144 / AE-Z2-01: the shared scanner over-masks an unquoted ASCII-space tail
+  // rather than risk leaking a path whose final segments are ordinary words.
+  assert.equal(out, "failed reading <PATH>");
 });
 
 test("R2-supp: long display content keeps example paths (content policy unchanged)", () => {
@@ -69,7 +73,7 @@ test("R2-supp: functional project paths with spaces stay untouched", () => {
 
 test("R2-supp: guardRpcThrows sanitizes a thrown Error carrying external + space paths", async () => {
   const guarded = guardRpcThrows(async () => ({}), async () => {
-    throw new Error(`EACCES ${EXTERNAL} 请检查权限 ${SPACE_HOME}`);
+    throw new Error(`EACCES ${EXTERNAL}，请检查权限 ${SPACE_HOME}`);
   });
   await assert.rejects(() => guarded({}), (error: Error) => {
     assertNoResidue(error.message, "thrown RPC error");

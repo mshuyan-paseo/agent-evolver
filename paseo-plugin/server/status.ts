@@ -5,7 +5,7 @@ import { parseRetroName } from "./retro-names.ts";
 import path from "node:path";
 import { type EvolverProjectOverview, type EvolverStatusResult, runLogEntrySchema, scheduleSchema } from "../shared/contracts.ts";
 import { errorMessage, isRecord, asString, asStringArray, capText, isFile, readJsonSafe, readTextSafe, readManifest, readLooseConfig, resolveLocalRepo, readRegisteredProjects, normalizeProjectPath, projectManifestPath, listDateFiles, type LooseProject } from "./bridge-fs.ts";
-import { coreVersion, redactPrivatePaths, resolveCliEntry, resolveDataHome } from "./cli-process.ts";
+import { coreVersion, resolveCliEntry, resolveDataHome } from "./cli-process.ts";
 import { cleanBridgeDetail } from "./core-lifecycle.ts";
 import { manageEvolverScheduler } from "./control-plane.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
@@ -232,7 +232,7 @@ export async function getEvolverStatus(opts: EvolverBridgeOptions & { includeSch
     const error = !cli.ok
       ? cli.error
       : corrupt
-        ? `${redactPrivatePaths(configFile, [evolverHome])} 已损坏无法解析，请修复或重新初始化 agent-evolver`
+        ? `${path.basename(configFile)} 已损坏无法解析，请修复或重新初始化 agent-evolver`
         : null;
 
     const [rollbackTags, health] = await Promise.all([

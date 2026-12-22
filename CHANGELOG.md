@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- 派单 144（144-E，接入共享脱敏模块并清掉收紧门禁后的真实违规，仅推 dev 不发版）：
+  - 插件 `server/cli-process.ts` 与 `server/core-lifecycle.ts` 改走冻结母版 `shared/private-text-redaction.ts`（SHA-256 `fccfe22a…`），清除本地路径正则；`cleanDetail` 先按原文做 URL 归一化/spawn 行过滤，再经共享漏斗（mode all、`<PATH>`/`<HOME>`、`[REDACTED]`、严格 800 字 `…`）脱敏后才做剩余 known-source `[来源地址]` 替换。关闭 AE-Z2-01（撇号/双引号/括号/纯词尾/含空格路径整段遮罩）、AE-Z2-02（引号内私有来源整段 `<HOME>`，无下级目录/文件名残留）、AE-Z2-03（Bearer/Basic、token/key=value、PGPASSWORD/OPENAI_API_KEY 等通用凭据）。`cleanBridgeContent` 保持 mode home、不截断、保留非家目录示例路径；未加引号 ASCII 空格尾串按共享强语义宁多遮，全角标点后的中文指引保留。
+  - 根 CLI 新增 `scripts/sync-shared-redaction.mjs`：从插件同步副本生成 `src/generated/private-text-redaction.ts`（一行生成头 + 正文逐字节一致，build/typecheck 自动校验 SHA-256），不手抄第二份规则；launchd 错误与 `src/evolve/global/review.ts`/`src/pack/project/sync.ts` 两处裸 stderr 告警统一走 `src/utils/safe-error-text.ts`，顶层 CLI 报错继续经 `redactText`（路径改走共享扫描器，保留短连字符参数的校验提示可读性）；push-check 展示层与公开回滚原因委托共享模块（保留 PEM 整块掩码、URL 查询/片段剥离、内网 IP/主机名标签）；collector 路径遮罩改走共享扫描器，凭据编号/结构化 JSON 保留原标签器并修复 `Authorization: Bearer` 方案词吞掉凭据令牌的泄漏。
+  - 根 `scripts/release.mjs` 拒绝 `--skip-checks`（`--skip-checks is forbidden`，不碰 git/元数据/门禁）并改用本地日历日期；`release-selftest.mjs` 同步改为拒绝断言与本地日期期望。
+  - 日志门禁 6 项：按冻结白名单真实行为测试声明 `redactText`/`redactProjectText`/`redactSecretTokens`/`capText`/`sanitizePublicRollbackReason`，`redactRemoteText` 直接执行通过；`capText` 明确要求有限非负上限（截断-only 非独立脱敏器）。新增插件 `tests/d144-redaction.test.ts` 7 条与根 `test/d144-shared-redaction.test.ts` 6 条回归；固定版本模板 SHA-256 与 237 向量保持不变。
 - 派单 137-C 验收返工 R3（路径遮罩扫描器统一修，先红后绿，仅推 dev 不发版；RPC 边界/抛错包装/字段分类结构锁定不改）：
   - 主控统一样例 20 条实测 6 败（win-quoted-space-cjk、win-home-quoted-cjk、win-cjk-guidance、unc-unquoted、unc-quoted-space、posix-quoted-space-cjk），根因：引号内路径未整段遮、无 UNC/\\?\ 起始规则、全角标点未作硬边界。`server/cli-process.ts` 扫描器统一修（无按样例特判）：引号内以绝对路径开头的整段遮到同一引号结束（先于具体前缀替换，避免引号内后缀残留）；新增 UNC（\\server\share）与 \\?\、\\?\UNC\ 起始；全角标点（，。；：！？、）硬边界（"…a.txt，请检查权限后重试"指引保留）；贪心段内盘符冒号识别为第二路径续接；保守空格前瞻改"末个路径样 token"判定（CJK 文件名段续接、纯中文指引词停止）；边界不明宁可多遮。
   - `server/core-lifecycle.ts` cleanDetail URL 出口：无凭据 URL 原样保留（不做 href 规范化）、"…"截断标记终止 URL 词——保证跨 800 帽截断后二次脱敏幂等。

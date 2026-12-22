@@ -495,14 +495,14 @@ test("redaction masks key-value credentials and foreign homes without losing kno
   assert.match(output, /"password": <REDACTED:SECRET_2>;/);
   assert.match(output, /'token': <REDACTED:SECRET_3> api-key=<REDACTED:SECRET_1>/);
   assert.match(output, /"secret":<REDACTED:SECRET_4>/);
-  assert.match(output, /"<HOME>\/work\/file\.ts" <HOST_PATH> "\(<HOST_PATH>\)"/);
+  assert.match(output, /"<HOME>\/work\/file\.ts" <HOST_PATH> "\(<HOST_PATH>"/);
   assert.doesNotMatch(output, /abcdefgh|complicated|two words|quoted|private\/file/);
   assert.equal(redactText(output, { homeDir: "/home/owner" }), output);
   assert.equal(redactText("/home/owner/a /home/other/b /Users/other/c", {
     homeDir: "/home/owner", maskUnknownHomes: true,
-  }), "<HOME>/a <HOME>/b <HOME>/c");
+  }), "<HOME>/a <HOME>");
   assert.equal(redactText("Documentation: /home/...、/Users/...", { homeDir: "/home/owner" }),
-    "Documentation: /home/...、/Users/...");
+    "Documentation: <HOST_PATH>、<HOST_PATH>");
 });
 
 test("audit checks prompts and stored global and project incident fields for credentials and absolute paths", async (t) => {

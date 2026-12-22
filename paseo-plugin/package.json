@@ -45,6 +45,12 @@
       "redactRemoteText",
       "capText",
       "sanitizePublicRollbackReason"
-    ]
+    ],
+    "sanitizerTests": {
+      "capText": {
+        "file": "paseo-plugin/tests/d144-redaction.test.ts",
+        "needle": "D144 sanitizer capText: truncation-only helper composited after shared redaction leaves no sentinels"
+      }
+    }
   }
 }

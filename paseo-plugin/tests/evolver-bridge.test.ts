@@ -510,7 +510,7 @@ async function standaloneLifecycle(root: string) {
   const plugin = path.resolve(import.meta.dirname, "..");
   const copy = path.join(root, "plugin only");
   for (const dir of ["server", "shared"]) await mkdir(path.join(copy, dir), { recursive: true });
-  for (const file of ["server/core-lifecycle.ts", "server/install-registration.ts", "server/account-marks.ts", "server/cli-process.ts", "server/bridge-fs.ts", "shared/contracts.ts", "shared/sync-model.ts", "shared/version.ts", "package.json"]) {
+  for (const file of ["server/core-lifecycle.ts", "server/install-registration.ts", "server/account-marks.ts", "server/cli-process.ts", "server/bridge-fs.ts", "shared/contracts.ts", "shared/sync-model.ts", "shared/version.ts", "shared/private-text-redaction.ts", "package.json"]) {
     await copyFile(path.join(plugin, file), path.join(copy, file));
   }
   await symlink(path.join(plugin, "node_modules"), path.join(copy, "node_modules"), process.platform === "win32" ? "junction" : "dir");
@@ -711,8 +711,9 @@ test("configured pack remote is redacted in install doctor details and uninstall
   // private data home / OS username embedded in the diagnostic (REQ-11).
   // AE-F3: evolverHome joined the configured sources, so it is masked as a source
   // address too; remaining OS-home paths (the project dir) still get <HOME> masking.
-  const expected = redactPrivatePaths(
-    detail.replace(remoteUrl, "[来源地址]").replace(canonical, "[来源地址]").replace(f.opts.evolverHome, "[来源地址]"), []);
+  // Dispatch 144: the shared greedy scanner over-masks the unquoted ASCII-space tail, so the
+  // run "evolverHome and project" is hidden as one configured-source span (no path residue).
+  const expected = "Pack [来源地址] ([来源地址]) for [来源地址]";
   assert.equal(install.error, expected);
   assert.deepEqual(install.warnings, [expected]);
   assert.equal(install.doctor?.checks[0]?.detail, expected);
@@ -3672,14 +3673,17 @@ test("P11 marks: account-marks.ts has zero third-party runtime imports and loads
   assert.match(source, /import type \{ z \} from "zod";/);
   assert.match(source, /import type \{[^}]*evolverAccountMarksRpc[^}]*\} from "..\/shared\/contracts.ts";/);
 
-  // Isolated check: the module and its two runtime siblings are copied WITHOUT node_modules
-  // and WITHOUT shared/contracts.ts, then imported by a fresh Node (strip-types) process.
+  // Isolated check: the module and its zero-dependency runtime siblings (including the
+  // shared private-text master) are copied WITHOUT node_modules and WITHOUT
+  // shared/contracts.ts, then imported by a fresh Node (strip-types) process.
   const isolated = await mkdtemp(path.join(os.tmpdir(), "evolver-p11-isolated-"));
   t.after(() => rm(isolated, { recursive: true, force: true }));
   await mkdir(path.join(isolated, "server"));
+  await mkdir(path.join(isolated, "shared"));
   for (const file of ["account-marks.ts", "cli-process.ts", "bridge-fs.ts"]) {
     await copyFile(path.join(plugin, "server", file), path.join(isolated, "server", file));
   }
+  await copyFile(path.join(plugin, "shared", "private-text-redaction.ts"), path.join(isolated, "shared", "private-text-redaction.ts"));
   assert.equal(fs.existsSync(path.join(isolated, "node_modules")), false);
   const entry = path.join(isolated, "server", "account-marks.ts");
   const script = `const m = await import(${JSON.stringify(pathToFileURL(entry).href)}); if (typeof m.manageAccountMarks !== "function" || typeof m.parseAccountMarksResult !== "function") process.exit(3);`;

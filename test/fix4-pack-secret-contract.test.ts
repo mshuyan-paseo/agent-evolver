@@ -138,8 +138,9 @@ test("sanitizePublicRollbackReason masks shared credentials and keeps email/path
 });
 
 test("redactRemoteText keeps aggressive display rules and layers the shared token patterns", () => {
-  // Display-layer contract preserved: Bearer WITHOUT minimum length (13 chars).
-  assert.equal(redactRemoteText("Authorization: Bearer secret-bearer"), "Authorization: Bearer ***");
+  // Display-layer contract preserved: Bearer WITHOUT minimum length (13 chars). Dispatch 144:
+  // the shared key/value pass also masks the scheme word after Authorization -> "*** ***".
+  assert.equal(redactRemoteText("Authorization: Bearer secret-bearer"), "Authorization: *** ***");
   // Whole URL userinfo masked, query/fragment stripped.
   assert.equal(redactRemoteText(URL_SECRET), "https://***@git.example.com/team/rules.git");
   assert.equal(redactRemoteText("https://git.example.com/a?access_token=secret-query#frag"), "https://git.example.com/a");

@@ -37,7 +37,7 @@ import {
 
 import { fingerprintPackTree, fingerprintReviewBundle, reviewArtifactStem, sha256 } from "./review-content.js";
 import { ForwardRevertValidationError, reversePackTree, singleRevertedVersion, type InverseChoices } from "./forward-revert.js";
-import { redactSecretTokens } from "../utils/secret-patterns.js";
+import { redactPrivateText } from "../generated/private-text-redaction.js";
 export { fingerprintPackTree } from "./review-content.js";
 
 export function assertPublishBranch(packDir: string, branch?: string): void {
@@ -318,16 +318,23 @@ export function publishStagedPack(packDir: string, stagingDir: string, opts: Pub
  * exact same sanitizer before writing `.evolver/manifest.json` (PK-F7).
  */
 export function sanitizePublicRollbackReason(reason: string): string {
-  const cleaned = redactSecretTokens(reason, () => "<redacted>")
-    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "<email>")
-    .replace(/\\\\[A-Za-z0-9._-]+\\[^\s"')\],;]+/g, "<path>")
-    .replace(/\/mnt\/host-[a-z]\/[^\s"')\],;]*/gi, "<path>")
-    .replace(/\/(?:home|Users)\/[A-Za-z0-9._-]+\/[^\s"')\],;]*/g, "<path>")
-    .replace(/\/(?:root|opt|tmp)\/[^\s"')\],;]*/g, "<path>")
-    .replace(/(?:^|[\s"'`(])[A-Za-z]:[/\\][^\s"')\],;]*/g, (m) => `${m.startsWith(" ") ? " " : ""}<path>`)
+  // Dispatch 144: path/credential/email recognition is delegated to the shared master.
+  // PEM blocks are not covered by the shared credential rules yet, so keep the existing
+  // whole-block mask as a repo-specific pre-step (same placeholder).
+  // Private-network identifiers and internal hostnames are outside the shared contract; mask
+  // them before the greedy path scanner so a following token cannot swallow their labels.
+  const prepared = reason
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "<redacted>")
     .replace(/\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/g, "<ip>")
-    .replace(/\b[A-Za-z0-9][A-Za-z0-9-]*\.(?:internal|local|corp|lan)\b/gi, "<host>")
-    .trim();
+    .replace(/\b[A-Za-z0-9][A-Za-z0-9-]*\.(?:internal|local|corp|lan)\b/gi, "<host>");
+  const cleaned = redactPrivateText(prepared, {
+    mode: "all",
+    placeholder: "<path>",
+    homePlaceholder: "<path>",
+    credentialPlaceholder: "<redacted>",
+    redactEmails: true,
+    emailPlaceholder: "<email>",
+  }).trim();
   return cleaned || "Automated rollback";
 }
 

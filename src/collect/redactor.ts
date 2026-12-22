@@ -1,4 +1,5 @@
 import { isCaseInsensitivePath } from "../utils/platform.js";
+import { redactPaths } from "../generated/private-text-redaction.js";
 import {
   SECRET_KEY_RE,
   SECRET_KEY_VALUE_RE,
@@ -48,14 +49,22 @@ const DEFAULT_FOCUS_RE =
 /** Characters that may legitimately terminate a filesystem path prefix. */
 const PATH_BOUNDARY_RE = /[/\\\s"')\],;:]/;
 
-const HOST_MOUNT_RE = /[/\\]+mnt[/\\]+host-[a-z](?=[/\\\s"'<>()[\]{},;:]|$)(?:[/\\]+[^\s"'\x60<>()[\]{},;]*)?|[/\\]+mnt[/\\]+[a-z][/\\]+Users[/\\]+[^\s"'\x60<>()[\]{},;]+/gi;
-const UNKNOWN_WINDOWS_HOME_RE = /[a-z]:[/\\]+Users[/\\]+[^/\\\s"'\x60<>()[\]{},;:]+/gi;
-const UNKNOWN_POSIX_HOME_RE = /(?<![\w./\\>-])\/+(?:home|Users)\/+(?!\.+(?=$|[/\\\s"'\x60<>()[\]{},;:、，。]))[^/\\\s"'\x60<>()[\]{},;:、，。*?]+/gi;
 const PATH_START = "(?<![\\w./\\\\-])";
 const PATH_TERMINATORS = String.raw`\s"\x60'()\[\]{},;:<>`;
 const PATH_END = "(?=$|[" + PATH_TERMINATORS + "])";
 const PATH_END_OR_SEPARATOR = "(?=$|[/\\\\ " + PATH_TERMINATORS + "])";
 const slashPath = (value: string) => value.replace(/[/\\]+/g, "/").replace(/\/+$/, "");
+// Audit detectors only (they never rewrite text): kept so `audit` can distinguish a raw
+// host-mount path from a raw home path in already-stored data. Redaction itself is delegated
+// to the shared scanner below.
+const HOST_MOUNT_DETECT_RE = /[/\\]+mnt[/\\]+host-[a-z](?=[/\\\s"'<>()[\]{},;:]|$)(?:[/\\]+[^\s"'\x60<>()[\]{},;]*)?|[/\\]+mnt[/\\]+[a-z][/\\]+Users[/\\]+[^\s"'\x60<>()[\]{},;:]+/gi;
+const UNKNOWN_WINDOWS_HOME_DETECT_RE = /[a-z]:[/\\]+Users[/\\]+[^/\\\s"'\x60<>()[\]{},;:]+/gi;
+const UNKNOWN_POSIX_HOME_DETECT_RE = /(?<![\w./\\>-])\/+(?:home|Users)\/+(?!\.+(?=$|[/\\\s"'\x60<>()[\]{},;:、，。]))[^/\\\s"'\x60<>()[\]{},;:、，。*?]+/gi;
+const PLACEHOLDER_SLASH_RE = /(<(?:HOME|HOST_PATH|PATH|WORKSPACE_\d+|EMAIL|IP|INTERNAL_HOST|REDACTED:[^>\s]+)>)\//g;
+const PLACEHOLDER_SLASH_SHIELD = "\uE000";
+/** Keep a retained suffix after a repo placeholder (e.g. "<WORKSPACE_1>/a.ts") out of the scanner. */
+const shieldPlaceholderSlashes = (input: string) => input.replace(PLACEHOLDER_SLASH_RE, "$1" + PLACEHOLDER_SLASH_SHIELD);
+const unshieldPlaceholderSlashes = (input: string) => input.replaceAll(PLACEHOLDER_SLASH_SHIELD, "/");
 
 function pathPrefixPattern(prefix: string, suffix: string): RegExp {
   const escaped = slashPath(prefix).split("/").map((part) =>
@@ -83,11 +92,11 @@ function projectRelativePaths(input: string, projectRoot: string, workspaceRoots
 }
 
 export function containsHostMountPath(input: string): boolean {
-  return input.search(HOST_MOUNT_RE) !== -1;
+  return input.search(HOST_MOUNT_DETECT_RE) !== -1;
 }
 
 export function containsUnmaskedHomePath(input: string): boolean {
-  return input.search(UNKNOWN_POSIX_HOME_RE) !== -1 || input.search(UNKNOWN_WINDOWS_HOME_RE) !== -1;
+  return input.search(UNKNOWN_POSIX_HOME_DETECT_RE) !== -1 || input.search(UNKNOWN_WINDOWS_HOME_DETECT_RE) !== -1;
 }
 
 function parseJsonContainer(input: string): object | null {
@@ -129,6 +138,9 @@ function mapPlainAssignments(input: string, map: (value: string) => string): str
       }
       const value = unquoteSecret(rawValue);
       if (!isUnmasked(value)) return full;
+      // Dispatch 144: leave the authentication scheme word for redactSecretTokens so
+      // "Authorization: Bearer <token>" masks the credential instead of only "Bearer".
+      if (/^(?:Bearer|Basic)$/i.test(value)) return full;
       const masked = map(value);
       return masked === value ? full : (prefix ?? "") + quote + key + quote + (quote || prefix ? separator : "=") + masked;
     });
@@ -201,18 +213,21 @@ export function redactText(input: string, opts: RedactOptions): string {
   // Known home prefixes retain useful suffixes. Unknown mount paths do not.
   out = replaceKnownPath(out, opts.homeDir, "<HOME>");
   const mountLabel = opts.unknownMountLabel ?? "<HOST_PATH>";
-  out = out.replace(HOST_MOUNT_RE, mountLabel);
-  for (const home of [UNKNOWN_WINDOWS_HOME_RE, UNKNOWN_POSIX_HOME_RE]) {
-    const pattern = opts.maskUnknownHomes ? home :
-      new RegExp(home.source + String.raw`(?:[/\\][^\s"'\x60<>()[\]{},;:]*)?`, home.flags);
-    out = out.replace(pattern, opts.maskUnknownHomes ? "<HOME>" : mountLabel);
-  }
-
-  // 5. Network & personal identifiers
+  // 5. Network & personal identifiers: mask before the greedy path scanner so a path
+  // followed by space-separated emails/IPs/hostnames does not swallow their labels.
   out = out.replace(EMAIL_RE, "<EMAIL>");
   out = out.replace(IPV6_RE, "<INTERNAL_HOST>");
   out = out.replace(INTERNAL_HOST_RE, "<INTERNAL_HOST>");
   out = replaceIpv4ProtectingVersions(out);
+  // Dispatch 144: unknown homes, mounts and foreign absolute paths are recognized and
+  // masked by the shared character scanner (no local path regexes). Explicit workspace
+  // roots and the configured home above keep their useful-suffix labels.
+  out = unshieldPlaceholderSlashes(redactPaths(shieldPlaceholderSlashes(out), {
+    mode: "all",
+    homeDirs: opts.homeDir ? [opts.homeDir] : [],
+    placeholder: mountLabel,
+    homePlaceholder: opts.maskUnknownHomes ? "<HOME>" : mountLabel,
+  }));
 
   const maxLen = opts.maxLen ?? 1200;
   return opts.truncateMode === "head"

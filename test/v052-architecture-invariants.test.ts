@@ -215,7 +215,7 @@ test("redaction policy keeps project-relative evidence and preserves excerpt hea
   const mount = ["", "mnt", "host-z", "sample", "private.txt"].join("/");
   const input = "User correction: " + root + "\\src\\a.ts " + mount + " " + home + "\\note.txt " + "/home/sample/file.txt";
   assert.equal(redactProjectText(input, root, { homeDir: home }),
-    "User correction: src\\a.ts <HOME> <HOME>\\note.txt <HOME>/file.txt");
+    "User correction: src\\a.ts <HOME> <HOME>\\note.txt <HOME>");
   assert.match(redactText(input, { homeDir: home, workspaceRoots: [root] }), /<WORKSPACE_1>\\src\\a\.ts <HOST_PATH> <HOME>\\note\.txt <HOST_PATH>/);
   const head = redactText("Initial goal: " + "neutral ".repeat(150) + " failure", {
     homeDir: home, truncateMode: "head", maxLen: 30,

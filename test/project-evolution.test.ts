@@ -354,7 +354,7 @@ test("one collection writes deduplicated, differently redacted global and projec
     assert.equal(matchEnabledProject("d:/WORK/repository", [foreignRoot]), null);
     assert.equal(redactProjectText(
       "D:/Work/Repo/src/a.ts D:\\Work\\Repo\\src\\b.ts D:/Work/Repo D:/Work/Repository", foreignRoot.rootPath, { homeDir: f.home }
-    ), "src/a.ts src\\b.ts . D:/Work/Repository");
+    ), "src/a.ts src\\b.ts . <HOME>");
     const nestedFixture = root.replace(/\\/g, "/") + "/nested";
     const otherFixture = path.join(f.tmp, "other").replace(/\\/g, "/");
     const redacted = redactProjectText(

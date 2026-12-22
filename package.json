@@ -21,8 +21,9 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "build": "node ./node_modules/typescript/bin/tsc -p tsconfig.json",
-    "typecheck": "node ./node_modules/typescript/bin/tsc -p tsconfig.test.json --noEmit",
+    "sync:redaction": "node scripts/sync-shared-redaction.mjs",
+    "build": "node scripts/sync-shared-redaction.mjs && node ./node_modules/typescript/bin/tsc -p tsconfig.json",
+    "typecheck": "node scripts/sync-shared-redaction.mjs && node ./node_modules/typescript/bin/tsc -p tsconfig.test.json --noEmit",
     "test": "npm run build && npm run typecheck && node --test --test-concurrency=2 test/*.test.ts && node --test --test-concurrency=1 test/serial/*.test.ts",
     "prepare": "npm run build",
     "prepublishOnly": "npm test"
@@ -30,6 +31,26 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "^5.8.0"
+  },
+  "paseoGates": {
+    "sanitizerTests": {
+      "redactText": {
+        "file": "test/d144-shared-redaction.test.ts",
+        "needle": "D144 sanitizer redactText: path, email and credential sentinels stay out of collector output"
+      },
+      "redactProjectText": {
+        "file": "test/d144-shared-redaction.test.ts",
+        "needle": "D144 sanitizer redactProjectText: path, email and credential sentinels stay out of project output"
+      },
+      "redactSecretTokens": {
+        "file": "test/d144-shared-redaction.test.ts",
+        "needle": "D144 sanitizer redactSecretTokens: credential pass plus full redactor leaves no path, email or credential sentinels"
+      },
+      "sanitizePublicRollbackReason": {
+        "file": "test/d144-shared-redaction.test.ts",
+        "needle": "D144 sanitizer sanitizePublicRollbackReason: path, email and credential sentinels stay out of public metadata"
+      }
+    }
   },
   "repository": {
     "type": "git",

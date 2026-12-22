@@ -5,123 +5,11 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { asString, readManifest } from "./bridge-fs.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
+import { redactPaths } from "../shared/private-text-redaction.ts";
 
 const JS = /\.[cm]?js$/i;
 const BATCH = /\.(cmd|bat)$/i;
 export const DEFAULT_TIMEOUT_MS = 30_000;
-
-const PATH_ESCAPE = /[.*+?^${}()|[\]\\]/g;
-/** Boundary-aware concrete-prefix replacement (separator/case variants), keeping the suffix. */
-function replacePrivatePrefix(input: string, prefix: string, label: string): string {
-  const norm = prefix.replace(/[\\/]+/g, "/").replace(/\/+$/, "");
-  if (!norm) return input;
-  const body = norm.split("/").map((part) => part.replace(PATH_ESCAPE, "\\$&")).join("[/\\\\]+");
-  const re = new RegExp("(?<![\\w./\\\\-])" + body + "(?=$|[/\\\\\\s\"'()\\[\\]{},;:<>\uFF0C\u3002\uFF1B\uFF1A\uFF01\uFF1F\u3001])",
-    process.platform === "win32" ? "gi" : "g");
-  return input.replace(re, label);
-}
-// R2 supplement (dispatch 137-C): generic home directories for ANY user must be masked
-// WHOLE, including unquoted paths whose username/segments contain spaces
-// ("C:\Users\bob smith\My Docs\a.txt" must not leave "smith\My Docs\a.txt" behind).
-const GENERIC_WIN_HOME_START = /[a-z]:[\\/]+Users[\\/]+/gi;
-const GENERIC_POSIX_HOME_START = /(?<![\w./\\>-])\/+(?:home|Users)\/+/gi;
-// R2 supplement: absolute paths OUTSIDE the data home (e.g. E:\私有目录\文件) must not
-// survive in error text either. Text fields only — long display content keeps example
-// paths (cleanBridgeContent does not enable this).
-const WIN_ABS_START = /(?<![\w])[a-z]:[\\/](?![\\/])/gi;
-const POSIX_ABS_START = /(?<![\w./\\>-])\/(?![\/\s])/gi;
-// Hard boundaries end a path run. CJK is NOT a hard boundary inside segments
-// (E:\私有目录\文件 must mask whole); it only stops the space-lookahead so actionable
-// Chinese guidance after a space ("… 请检查权限") survives. R3: fullwidth punctuation
-// （，。；：！？、）is a hard boundary too, so "…a.txt，请检查权限后重试" keeps its guidance.
-const PATH_HARD_BOUNDARY = /["'<>()[\]{},;:|?*\r\n\uFF0C\u3002\uFF1B\uFF1A\uFF01\uFF1F\u3001]/;
-const CJK = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
-// R3: UNC (\\server\share) and extended-length (\\?\, \\?\UNC\) starts.
-const UNC_START = /\\\\(?!\?)[^\\/\s"'<>:|?*]+[\\/]/g;
-const EXTENDED_DRIVE_START = /\\\\\?[\\/][a-z]:[\\/]/gi;
-const EXTENDED_UNC_START = /\\\\\?\\UNC[\\/][^\\/\s"'<>:|?*]+[\\/]/gi;
-// R3: a quoted span whose content STARTS with an absolute path is masked whole up to the
-// matching quote — spaces/CJK inside quotes no longer depend on the unquoted heuristic.
-const QUOTED_PATH = /(['"])((?:[a-z]:[\\/]|\\\\\?\\UNC[\\/]|\\\\\?|[\\/]{2}[^\\/\s"'<>:|?*]+[\\/]|\/)[^'"]*)\1/gi;
-const HOME_LIKE_START = /^(?:[a-z]:[\\/]+(?:Users|home)[\\/]|\/+(?:home|Users)\/)/i;
-
-/**
- * Consume a path run starting at `start` (just after a recognized prefix). Segments may
- * contain spaces; a space continues the path only when a later space-delimited token
- * still looks path-like (contains a separator or a dot), so trailing sentence words
- * ("…a.txt now") and Chinese guidance ("… 请检查权限") are preserved. `greedy` (generic
- * home paths, always private) consumes the whole run up to a hard boundary instead.
- */
-function pathRunEnd(text: string, start: number, greedy: boolean): number {
-  let i = start;
-  while (i < text.length) {
-    const ch = text[i]!;
-    if (ch === "\\" || ch === "/") { i += 1; continue; }
-    // R3: a drive colon inside a run (… 以及 D:\…) is part of a second path, not a
-    // boundary; only non-drive colons terminate the run.
-    if (ch === ":" && /[a-z]/i.test(text[i - 1] ?? "") && (text[i + 1] === "\\" || text[i + 1] === "/")) { i += 1; continue; }
-    if (PATH_HARD_BOUNDARY.test(ch)) break;
-    if (ch === " " || ch === "\t") {
-      // Look ahead over the space-delimited run up to the next hard boundary.
-      let j = i;
-      while (j < text.length && !PATH_HARD_BOUNDARY.test(text[j]!)) j += 1;
-      const run = text.slice(i, j);
-      const tokens = run.split(/\s+/).filter(Boolean);
-      if (tokens.length === 0) break;
-      if (greedy) {
-        // Generic home paths are always private: consume the whole run up to the next
-        // hard boundary (R3: CJK username/segments included; when the boundary is unclear
-        // we over-mask rather than leak). Fullwidth punctuation still protects guidance.
-        i = j;
-        continue;
-      }
-      // Conservative: a space continues the path up to the LAST token that still looks
-      // path-like (separator or dot — CJK filename segments qualify). A run with no
-      // path-like token is guidance ("… 请检查权限"), not a path continuation.
-      let lastPathLike = -1;
-      for (let k = 0; k < tokens.length; k += 1) {
-        if (/[./\\]/.test(tokens[k]!)) lastPathLike = k;
-      }
-      if (lastPathLike < 0) break;
-      let consumed = 0;
-      for (let k = 0; k <= lastPathLike; k += 1) {
-        const idx = run.indexOf(tokens[k]!, consumed);
-        consumed = idx + tokens[k]!.length;
-      }
-      i += consumed;
-      continue;
-    }
-    i += 1;
-  }
-  return i;
-}
-
-function maskPathRuns(text: string, starter: RegExp, label: string, greedy: boolean): string {
-  let out = "";
-  let cursor = 0;
-  starter.lastIndex = 0;
-  for (let m = starter.exec(text); m; m = starter.exec(text)) {
-    const end = pathRunEnd(text, m.index + m[0].length, greedy);
-    if (end <= m.index + m[0].length) continue;
-    out += text.slice(cursor, m.index) + label;
-    cursor = end;
-    starter.lastIndex = end;
-  }
-  return out + text.slice(cursor);
-}
-
-/** R3: mask quoted absolute-path spans whole; content mode only masks home/source spans. */
-function maskQuotedPaths(text: string, sources: string[], anyAbsolute: boolean): string {
-  const normalized = sources.map((source) => source.replace(/[\\/]+/g, "/").replace(/\/+$/, "").toLowerCase());
-  return text.replace(QUOTED_PATH, (whole, quote: string, content: string) => {
-    const homeLike = HOME_LIKE_START.test(content);
-    const flat = content.replace(/[\\/]+/g, "/").toLowerCase();
-    const sourceLike = normalized.some((source) => source.length >= 3 &&
-      (flat === source || flat.startsWith(source + "/")));
-    if (!anyAbsolute && !homeLike && !sourceLike) return whole;
-    return quote + (homeLike || sourceLike ? "<HOME>" : "<PATH>") + quote;
-  });
-}
 
 /**
  * G3-133-AE-02 (dispatch 134-B): the unified private-path sanitizer for every
@@ -131,26 +19,19 @@ function maskQuotedPaths(text: string, sources: string[], anyAbsolute: boolean):
  * variants) with `<HOME>/…`, so private paths / OS usernames never reach a front-end
  * error toast, an agent tool result or a console log. Useful suffixes are retained.
  */
+// Dispatch 144: path recognition and masking are delegated to the shared master
+// (shared/private-text-redaction.ts); this module keeps only the legacy call shape
+// (`maskAbsolutePaths=false` = home/source mode, `true` = every absolute path).
 export function redactPrivatePaths(value: string, paths: (string | undefined)[] = [], maskAbsolutePaths = false): string {
   if (!value) return value;
-  let out = value;
-  const prefixes = [...new Set([os.homedir(), ...paths]
+  const homeDirs = [...new Set([os.homedir(), ...paths]
     .filter((p): p is string => Boolean(p && p.trim().length >= 3)))];
-  prefixes.sort((a, b) => b.length - a.length);
-  // R3: quoted spans are masked WHOLE before concrete-prefix replacement, so a quoted
-  // private path never loses its prefix first and leaks the in-quote suffix.
-  out = maskQuotedPaths(out, prefixes, maskAbsolutePaths);
-  for (const prefix of prefixes) out = replacePrivatePrefix(out, prefix, "<HOME>");
-  out = maskPathRuns(out, GENERIC_WIN_HOME_START, "<HOME>", true);
-  out = maskPathRuns(out, GENERIC_POSIX_HOME_START, "<HOME>", true);
-  if (maskAbsolutePaths) {
-    out = maskPathRuns(out, EXTENDED_DRIVE_START, "<PATH>", false);
-    out = maskPathRuns(out, EXTENDED_UNC_START, "<PATH>", false);
-    out = maskPathRuns(out, UNC_START, "<PATH>", false);
-    out = maskPathRuns(out, WIN_ABS_START, "<PATH>", false);
-    out = maskPathRuns(out, POSIX_ABS_START, "<PATH>", false);
-  }
-  return out;
+  return redactPaths(value, {
+    mode: maskAbsolutePaths ? "all" : "home",
+    homeDirs,
+    placeholder: "<PATH>",
+    homePlaceholder: "<HOME>",
+  });
 }
 
 export function cliFlag(flag: string, value: string | number | boolean): string {

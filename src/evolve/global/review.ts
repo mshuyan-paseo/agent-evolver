@@ -12,6 +12,7 @@ import type { EvolvePushResult, EvolverConfig, HardenSuggestion, RunTrigger } fr
 import { readJson, writeJsonAtomic } from "../../utils/fs.js";
 import { gitIndexTreeOid, gitListSemverTags, gitOwnedPackPaths, gitTagExists, gitTreeOid, isGitRepo, runGit } from "../../utils/git.js";
 import { appendRunLog, resolveRunTrigger } from "../../utils/run-log.js";
+import { redactCliErrorText } from "../../utils/safe-error-text.js";
 import { formatDateInTimezone, isValidDateString } from "../../utils/time.js";
 import { loadCandidates, markCandidatesPromoted } from "../candidates.js";
 import { loadRecentRetros } from "../eval.js";
@@ -125,7 +126,8 @@ export async function applyGlobalReview(
         summary: "Applied and synced global review v" + record.version,
       });
     } catch (error) {
-      process.stderr.write("Warning: Failed to record run: " + (error as Error).message + "\n");
+      const detail = redactCliErrorText(error);
+      process.stderr.write("Warning: Failed to record run: " + detail + "\n");
     }
     return { ok: true as const, appliedVersion: record.version, reviewArtifactPath, reviewBranch: record.reviewBranch ?? null, synced: true as const };
   });

@@ -4,15 +4,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
 import {
   evolverCoreInstallRpc, evolverCoreUninstallRpc,
   type CoreAutoUpgrade, type EvolverCoreInstallInput, type EvolverCoreInstallResult,
   type EvolverCoreUninstallInput, type EvolverCoreUninstallResult,
 } from "../shared/contracts.ts";
+import { redactCredentialText, redactPaths, redactPrivateText } from "../shared/private-text-redaction.ts";
 import { compareSemver, pluginVersion } from "../shared/version.ts";
-import { asString, asStringArray, capText, errorMessage, expandHome, isFile, isRecord, readLooseConfig, readManifest } from "./bridge-fs.ts";
-import { coreVersion, posixTreeTargets, redactPrivatePaths, resolveCliEntry, resolveCliInvocation, resolveDataHome, signalPosixTargets, unwrapWindowsCmdShim } from "./cli-process.ts";
+import { asString, asStringArray, errorMessage, expandHome, isFile, isRecord, readLooseConfig, readManifest } from "./bridge-fs.ts";
+import { coreVersion, posixTreeTargets, resolveCliEntry, resolveCliInvocation, resolveDataHome, signalPosixTargets, unwrapWindowsCmdShim } from "./cli-process.ts";
 import { belongsToRegisteredCore, managedInstallRegistration } from "./install-registration.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
@@ -378,7 +378,6 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
         variants.add(withoutAuth.href);
       } catch { /* The literal source is still redacted. */ }
     } else if (!SCP_SOURCE.test(source)) {
-      if (path.isAbsolute(source)) variants.add(pathToFileURL(source).href);
       if (IS_WINDOWS) {
         variants.add(source.replaceAll("/", "\\"));
         variants.add(source.replaceAll("\\", "/"));
@@ -387,16 +386,16 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   }
   const pattern = [...variants].sort((a, b) => b.length - a.length).map((source) => source.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&")).join("|");
   const known = pattern ? new RegExp(pattern, IS_WINDOWS ? "gi" : "g") : null;
-  // G3-133-AE-02: after source/credential redaction, also mask generic private home
-  // paths / OS usernames so install/uninstall/sync/config exits never leak them.
-  // AE-F3 (dispatch 137-C): forward the configured sources to the unified sanitizer
-  // as well, so private prefixes (cliPath / a custom non-OS-home evolverHome) get
-  // boundary-aware <HOME> masking even in variants the literal source pass misses.
-  return capText(redactPrivatePaths(value.split(/\r?\n/).map((line) => {
+  // Dispatch 144 (AE-Z2-02/03): URL normalization and the spawn-line filter classify the
+  // raw error BEFORE redaction; then the shared master masks every absolute path (including
+  // quoted home/source spans whole, so literal known-source replacement can never expose a
+  // suffix) and generic credentials (Bearer/Basic, key/value assignments, token prefixes).
+  // Remaining literal sources (SCP remotes / normalized URLs) keep the legacy [来源地址] label.
+  const prepared = value.split(/\r?\n/).map((line) => {
     if (/command failed:|\bspawn(?:sync)?(?:\s+|\s*\()/i.test(line)) return "子进程执行失败";
     // R3: the cap marker "…" terminates a URL token; credential-less addresses are kept
     // verbatim (no href normalization) so re-redacting a capped fragment is idempotent.
-    const safe = line.replace(/\b(?:https?|ssh|git|file):\/\/(?:(?!(?:https?|ssh|git|file):\/\/)[^\s"<>\u2026])+/gi, (address: string, offset: number) => {
+    return line.replace(/\b(?:https?|ssh|git|file):\/\/(?:(?!(?:https?|ssh|git|file):\/\/)[^\s"<>\u2026])+/gi, (address: string, offset: number) => {
       const closingQuote = line[offset - 1] === "'" ? address.lastIndexOf("'") : -1;
       const suffix = closingQuote >= 0 && /^[,;:.)\]]*$/.test(address.slice(closingQuote + 1))
         ? address.slice(closingQuote) : /[,;:.)\]]+$/.exec(address)?.[0] ?? "";
@@ -407,9 +406,64 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
         return url.href + suffix;
       } catch { return "[来源地址]" + suffix; }
     });
-    return (known ? safe.replace(known, "[来源地址]") : safe)
-      .replace(/[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi, "[来源地址]");
-  }).join("\n"), sources, true), 800);
+  }).join("\n");
+  // Shared path scanner first (whole spans, never a prefix-then-suffix leak). Markers let us
+  // preserve the repo's legacy "[来源地址]" label for configured local sources while other
+  // generic homes keep "<HOME>" and foreign absolute paths keep "<PATH>".
+  const HOME_MARK = "\uE100";
+  const OTHER_MARK = "\uE101";
+  const pathSources = sources.filter((source): source is string =>
+    Boolean(source && source.trim().length >= 3 && !REMOTE_URL.test(source) && !SCP_SOURCE.test(source)));
+  const marked = redactPaths(prepared, {
+    mode: "all",
+    homeDirs: pathSources,
+    placeholder: OTHER_MARK,
+    homePlaceholder: HOME_MARK,
+  });
+  const flat = (text: string) => text.replace(/[\\/]+/g, "/").replace(/\/+$/, "").toLowerCase();
+  const normalizedSources = pathSources.map(flat).filter((source) => source.length >= 3);
+  let out = "";
+  let oi = 0;
+  let mi = 0;
+  while (mi < marked.length) {
+    const mc = marked[mi]!;
+    if (mc === HOME_MARK || mc === OTHER_MARK) {
+      let next = mi + 1;
+      while (next < marked.length && marked[next] !== HOME_MARK && marked[next] !== OTHER_MARK) next += 1;
+      const literal = marked.slice(mi + 1, next);
+      const found = literal.length === 0 ? -1 : prepared.indexOf(literal, oi);
+      const end = found >= 0 ? found : prepared.length;
+      const span = prepared.slice(oi, end);
+      if (mc === HOME_MARK) {
+        const spanFlat = flat(span);
+        const isConfiguredSource = normalizedSources.some((source) => {
+          if (!spanFlat.startsWith(source)) return false;
+          const rest = spanFlat.slice(source.length);
+          return rest.length === 0 || /^[/\\\s"'()[\]{},;:]/.test(rest);
+        });
+        out += isConfiguredSource ? "[来源地址]" : "<HOME>";
+      } else {
+        out += "<PATH>";
+      }
+      if (found >= 0) {
+        out += literal;
+        oi = found + literal.length;
+        mi = next;
+      } else {
+        oi = prepared.length;
+        mi = marked.length;
+      }
+    } else {
+      out += mc;
+      oi += 1;
+      mi += 1;
+    }
+  }
+  out = redactCredentialText(out, { credentialPlaceholder: "[REDACTED]" });
+  if (known) out = out.replace(known, "[来源地址]");
+  out = out.replace(/[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi, "[来源地址]");
+  // Shared strict cap: the truncation marker is counted inside the 800-char limit.
+  return redactPrivateText(out, { mode: "all", homeDirs: [], maxLength: 800, truncationMarker: "…" }).trim();
 }
 
 /**
@@ -432,7 +486,14 @@ export function cleanBridgeDetail(value: string, opts?: Pick<EvolverBridgeOption
  * Per-field redaction only; never truncates.
  */
 export function cleanBridgeContent(value: string, opts?: Pick<EvolverBridgeOptions, "cliPath" | "evolverHome"> | null): string {
-  return redactPrivatePaths(value, [resolveDataHome(opts?.evolverHome), opts?.cliPath]);
+  const homeDirs = [resolveDataHome(opts?.evolverHome), opts?.cliPath]
+    .filter((source): source is string => Boolean(source && source.trim().length >= 3));
+  return redactPrivateText(value, {
+    mode: "home",
+    homeDirs,
+    placeholder: "<PATH>",
+    homePlaceholder: "<HOME>",
+  });
 }
 
 function runSourceGit(args: string[], opts: EvolverCoreLifecycleOptions): Promise<void> {

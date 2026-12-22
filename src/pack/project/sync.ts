@@ -21,6 +21,7 @@ import {
   writeJsonAtomic,
 } from "../../utils/fs.js";
 import { compareSemverStrings } from "../../utils/git.js";
+import { redactCliErrorText } from "../../utils/safe-error-text.js";
 import {
   assertRealSkillsDirectory,
   managedSkillsLedgerPath,
@@ -454,7 +455,8 @@ export function syncProjectArtifacts(
       host: os.hostname(), version, deployedAt: new Date().toISOString(), targets: ["project"],
     });
   } catch (error) {
-    process.stderr.write("Warning: Failed to record project deployment: " + (error as Error).message + "\n");
+    const detail = redactCliErrorText(error);
+    process.stderr.write("Warning: Failed to record project deployment: " + detail + "\n");
   }
 
   return { version, updatedFiles, snapshotDir };

@@ -21,6 +21,10 @@ export function asStringArray(value: unknown): string[] {
 }
 
 export function capText(text: string, max: number): string {
+  // Truncation-only helper (not a standalone sanitizer): require the explicit bound so a
+  // missing limit can never silently return unredacted text. The shared master performs
+  // private-text redaction before any cap at the exit funnels.
+  if (!Number.isFinite(max) || max < 0) throw new TypeError("capText requires a finite non-negative max length");
   const trimmed = text.trim();
   return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max)}…`;
 }

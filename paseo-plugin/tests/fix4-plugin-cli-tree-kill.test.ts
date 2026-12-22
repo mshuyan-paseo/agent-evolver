@@ -220,11 +220,12 @@ test("PL-F1: cli-process.ts keeps zero third-party runtime imports (isolation si
   const runtimeImports = [...source.matchAll(/^import\s(?!type\b)([^;]+?)\sfrom\s["']([^"']+)["'];/gm)].map((m) => m[2]!);
   assert.ok(runtimeImports.length > 0);
   for (const specifier of runtimeImports) {
-    assert.ok(specifier.startsWith("node:") || specifier.startsWith("./"), "unexpected runtime import: " + specifier);
+    assert.ok(specifier.startsWith("node:") || specifier.startsWith("."), "unexpected runtime import: " + specifier);
   }
-  // The tree kill must be self-contained: no new runtime sibling beyond bridge-fs.
-  const siblings = runtimeImports.filter((specifier) => specifier.startsWith("./"));
-  assert.deepEqual(siblings, ["./bridge-fs.ts"]);
+  // The tree kill stays self-contained: only bridge-fs plus the zero-dependency shared
+  // private-text master (dispatch 144) may be imported at runtime.
+  const siblings = runtimeImports.filter((specifier) => specifier.startsWith("."));
+  assert.deepEqual(siblings, ["./bridge-fs.ts", "../shared/private-text-redaction.ts"]);
   assert.doesNotMatch(source, /\bexecFile\b/);
   assert.match(source, /taskkill/);
 });
