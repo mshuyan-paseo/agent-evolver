@@ -163,6 +163,8 @@ controls.coreMarkdownTail = '【全文末尾标记】';
 // (hasEvolver:false backflow). Built with the REAL zod contract; toggle/delete
 // mutate the in-memory state so real clicks reach a changed UI.
 // ---------------------------------------------------------------------------
+const LONG_TOOL_SCRIPT_ID = 'playwright-cli-launch-persistent-context';
+controls.longToolScriptId = LONG_TOOL_SCRIPT_ID;
 const makeToolLibraryState = () => ({
   tools: [
     {
@@ -182,6 +184,15 @@ const makeToolLibraryState = () => ({
           id: 'capture-screen', title: '截图', file: 'capture-screen.mjs', runtime: 'node',
           platforms: ['windows'], sideEffect: 'write', requiresAuth: true, verified: true,
           status: 'active', summary: '截取当前页面', parameters: [], usage: 'node capture-screen.mjs <url> <out>',
+        },
+        {
+          // fix-154 AE-01: legal 40-character kebab-case id (pinned to the baseline evidence).
+          // It must survive the real RPC sanitizer and round-trip through the UI as scriptId.
+          id: LONG_TOOL_SCRIPT_ID, title: '启动持久化浏览器上下文', file: 'launch-persistent-context.mjs', runtime: 'node',
+          platforms: ['windows'], sideEffect: 'read-only', requiresAuth: false, verified: true,
+          status: 'active', summary: '启动持久化浏览器会话并保留登录状态',
+          parameters: [{ name: 'profile', description: '配置目录标识', required: true }],
+          usage: 'node launch-persistent-context.mjs <profile>',
         },
       ],
       updatedAt: '2026-12-21T00:00:00Z',

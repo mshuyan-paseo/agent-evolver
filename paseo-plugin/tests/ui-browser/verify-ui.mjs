@@ -18,6 +18,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchHeadlessChromium } from './launch-chromium.mjs';
+import { sanitizeForRpc } from '../../server/result-sanitize.ts';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const hostFile = join(repoRoot, 'tests', 'ui-browser', 'browser-host.jsx');
@@ -43,6 +44,10 @@ const pageErrors = [];
 const consoleErrors = [];
 page.on('pageerror', (error) => pageErrors.push(error.stack ?? error.message));
 page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()); });
+// fix-154 AE-01: the browser fixture is a stand-in host, but its evolver.tool-library
+// responses cross the REAL server sanitizer in this Node process before reaching the modal.
+await page.exposeFunction('__evolverSanitizeToolLibrary', (raw) =>
+  sanitizeForRpc('evolver.tool-library', raw, { cliPath: 'C:/Users/demo/.agent-evolver/bin/evolver.js', evolverHome: 'C:/Users/demo/.agent-evolver' }));
 await page.goto(`http://127.0.0.1:${server.address().port}`);
 
 after(async () => {
@@ -470,6 +475,70 @@ test('R33 real clicks disable and enable a script, and delete one behind a Confi
   });
   const text = await dialogText(dialog);
   assert.ok(text.includes('截取当前页面'), 'the other script must stay');
+  assertNoRawToolEnums(text);
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
+  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(consoleErrors, []);
+});
+
+test('fix-154 AE-01 real browser clicks on a 40-char script send its original scriptId for disable, enable and delete', async () => {
+  await resetAndMount();
+  assert.equal(await fx(() => typeof window.__evolverSanitizeToolLibrary), 'function', 'the real server sanitizer bridge must be active');
+  const longId = await fx(() => window.fixture.longToolScriptId);
+  assert.equal(longId, 'playwright-cli-launch-persistent-context');
+  assert.equal(longId.length, 40);
+  const dialog = await openToolLibrary();
+  await dialog.getByRole('button', { name: '展开详情', exact: true }).first().click();
+  const longSummary = '启动持久化浏览器会话并保留登录状态';
+  await dialog.getByText(longSummary, { exact: false }).first().waitFor({ state: 'visible' });
+  // open-page, capture-screen, then the appended long-id script: all start active.
+  const disableButtons = dialog.getByRole('button', { name: '停用脚本', exact: true });
+  await disableButtons.nth(2).waitFor({ state: 'visible' });
+  assert.equal(await disableButtons.count(), 3);
+  await disableButtons.nth(2).click();
+  await dialog.getByText('已停用', { exact: true }).first().waitFor({ state: 'visible' });
+  const toggleCalls = () => fx(() => window.fixture.rpcCalls
+    .filter((call) => call.name === 'evolver.tool-library' && call.input?.action === 'toggle')
+    .map((call) => ({ toolId: call.input.toolId, scriptId: call.input.scriptId, status: call.input.status })));
+  let toggles = await toggleCalls();
+  assert.equal(toggles.length, 1);
+  assert.deepEqual(toggles[0], { toolId: 'headless-browser', scriptId: longId, status: 'disabled' });
+
+  // Enabling the same row must also carry the original id.
+  await dialog.getByRole('button', { name: '启用脚本', exact: true }).first().click();
+  await page.waitForFunction(() => {
+    const dialogEl = document.querySelector('[role="dialog"][aria-label="工具经验库"]');
+    return dialogEl && !dialogEl.innerText.includes('已停用');
+  });
+  toggles = await toggleCalls();
+  assert.equal(toggles.length, 2);
+  assert.deepEqual(toggles[1], { toolId: 'headless-browser', scriptId: longId, status: 'active' });
+
+  // Delete that same long-id script behind the real Confirm dialog.
+  const deleteButtons = dialog.getByRole('button', { name: '删除脚本', exact: true });
+  assert.equal(await deleteButtons.count(), 3);
+  await deleteButtons.nth(2).click();
+  const confirm = page.locator('[role="dialog"][aria-label="删除脚本"]');
+  await confirm.waitFor({ state: 'visible' });
+  await confirm.getByRole('button', { name: '确认删除', exact: true }).click();
+  await confirm.waitFor({ state: 'detached' });
+  await page.waitForFunction((summary) => {
+    const dialogEl = document.querySelector('[role="dialog"][aria-label="工具经验库"]');
+    return dialogEl && !dialogEl.innerText.includes(summary);
+  }, longSummary);
+  const deleteCalls = await fx(() => window.fixture.rpcCalls
+    .filter((call) => call.name === 'evolver.tool-library' && call.input?.action === 'delete' && call.input.scriptId)
+    .map((call) => ({ toolId: call.input.toolId, scriptId: call.input.scriptId })));
+  assert.deepEqual(deleteCalls, [{ toolId: 'headless-browser', scriptId: longId }]);
+  const emittedIds = await fx(() => window.fixture.rpcCalls
+    .filter((call) => call.name === 'evolver.tool-library' && call.input && Object.prototype.hasOwnProperty.call(call.input, 'scriptId'))
+    .map((call) => call.input.scriptId));
+  assert.deepEqual(emittedIds, [longId, longId, longId], 'disable, enable and delete must all emit the original id');
+  console.log('fix-154 AE-01 emitted scriptId calls:', JSON.stringify({ toggles, deleteCalls }));
+  const text = await dialogText(dialog);
+  assert.ok(text.includes('打开指定地址并输出页面标题') && text.includes('截取当前页面'), 'the two short-id scripts must remain');
+  assert.ok(!text.includes(longSummary), 'only the long-id script is deleted');
   assertNoRawToolEnums(text);
   await dialog.getByRole('button', { name: '关闭', exact: true }).click();
   await page.locator('[role="dialog"]').waitFor({ state: 'detached' });

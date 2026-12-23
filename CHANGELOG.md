@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- fix-154（终审三处修复：AE-01 长脚本 id 回传、AE-02 待审批规则正文、AE-03 SCP 主机可见性）：
+  - AE-01：`paseo-plugin/server/result-sanitize.ts` 新增单一 `SCRIPT_FIELD_POLICY`，由 `tool.scripts[]` 与顶层 `scripts[]` 两个前缀共同生成功能字段（id/file/runtime/platforms[]/sideEffect/requiresAuth/verified/status/parameters[].name）与内容字段（usage）分类，彻底消除同一脚本记录两个出口不同结果。核心真实 `detailResult` 的顶层 `scripts[].id` 是管理视图停用/启用/删除回传的 `scriptId`；长度 ≥32 的合法 kebab-case id 曾被共享长密钥规则变成 `[REDACTED]`，现两个出口均原样保留，标题/摘要/授权说明与用法内容仍按各自策略脱敏。
+  - 同类横扫：逐 RPC 对照真实核心返回、客户端读取及回传字段，`evolver.project` 的 `data.snapshots[]`（界面直接回传为回滚/恢复标签）与旧核心 `data.pendingReviews[]` 字符串评审路径补入功能字段；其余回传字段均有既有分类或本轮实测保留，展示专用文本不上调为功能数据。
+  - AE-02：`evolver.inspect.pendingReviews[]` 的 `summary`、`principleChanges[]` 的 `title/playbook/trigger/actionText/antiPattern/selfCheck/demotedGuidance`、`proposal.changelogBullets[]`、`proposal.reportHighlights[]`，以及 `evolver.project` 的 `data.pendingReviews[]`/`data.reviewSummaries[]` 下 `summary` 与 `principles[].title` 归入 `content`；仍遮蔽令牌、密码、私有路径，但不再被 800 字错误上限截断，也不再因含 `spawn(`/`command failed` 被替换成“子进程执行失败”。1068 字审批正文与 `spawn(` 动作/触发文案完整可读。
+  - AE-03：根 `src/pack/push-check.ts` 调用处对 SCP 形 `user@host:path` 仅保留主机，传输用户名统一显示 `***`，路径单独经共享脱敏（仍遮蔽路径内嵌邮箱、令牌、查询串、私钥与私有路径）；普通邮箱、URL 的令牌/密码处理不变。`extractHost` 与认证/超时/主机指纹指导从真实传输端点取主机，`git@github.com:org/repo.git` 展示为 `***@github.com:org/repo.git`，指导明确显示 `github.com`。未修改冻结共享母版或生成副本。
+  - 测试与验证：新增 `paseo-plugin/tests/fix154-ae-result-sanitize.test.ts` 5 条（真实 `sanitizeForRpc` 两套脚本路径与功能字段、1068 字/`spawn(` 审批正文正向与令牌/密码/私有路径反向、项目审批正文、快照/旧评审路径回传、push-check 插件再脱敏）；扩展根 `test/push-check.test.ts` 3 条（SCP 主机、URL/邮箱/路径反向、真实 `checkPackPushReadiness` 指导文案）；扩展现有契约白名单与真实无头浏览器 `verify:ui`（替身宿主经真实 server sanitizer，40 字长 id 脚本停用/启用/删除三次调用 `scriptId` 均为原值）。先红后绿证据在 `artifacts/self-check-133/fix-154/evidence-ae/`（不入 Git）；同步 `paseo-plugin/REQUIREMENTS.md` REQ-11 验收 11、REQ-14 验收 6 与测试绑定。
+
 - 派单 152-A（SDK 精确对齐 Paseo 0.22.3，仅推 dev 不发版）：插件子包 `paseo-plugin/package.json` 的 devDependency `@getpaseo/plugin` 由精确 `0.22.2` 升精确 `0.22.3` 并同步 `paseo-plugin/package-lock.json`；`paseo-plugin/paseo-plugin.json` 的 `requirements.paseo` 保持 `>=0.22.2`（无新接口依赖，0.22.3 与 0.22.2 的 plugin/client/protocol/relay 包除各自 package.json 外逐字节相同）。根 `package.json` / 根 `package-lock.json` 无任何 `@getpaseo/*` 依赖，保持不动；插件 OVERVIEW 现时态 SDK 叙述同步为 0.22.3，历史记录保留；未改运行时业务代码、版本号或母版脚本。
 
 - 派单 146（146-E，采集器凭据键名判定统一到共享母版，仅推 dev 不发版）：

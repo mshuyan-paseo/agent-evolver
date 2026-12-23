@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runDoctor } from "../dist/commands/doctor.js";
 import { createDefaultConfig, saveConfig } from "../dist/config.js";
-import { checkPackPushReadiness } from "../dist/pack/push-check.js";
+import { checkPackPushReadiness, redactRemoteText } from "../dist/pack/push-check.js";
 import { resolvePaths } from "../dist/paths.js";
 import { runGit } from "../dist/utils/git.js";
 
@@ -193,6 +193,58 @@ test("push errors are classified across transports without returning credentials
     assert.doesNotMatch(JSON.stringify(result), /fixture-user|fixture-pass|fixturePathSecret|secret-query|secret-bearer|raw-secret-from-helper/);
     assert.doesNotMatch(result.detail + (result.guidance ?? ""), forbiddenCli);
   }
+});
+
+test("AE-03 redactRemoteText keeps an SCP host visible while hiding its transport username", () => {
+  assert.equal(redactRemoteText("git@github.com:org/repo.git"), "***@github.com:org/repo.git");
+  assert.equal(redactRemoteText("deploy@gitlab.internal:team/rules.git"), "***@gitlab.internal:team/rules.git");
+  // A user-less SCP remote was already host-visible and stays byte-identical.
+  assert.equal(redactRemoteText("git.example.invalid:team/rules.git"), "git.example.invalid:team/rules.git");
+  // URL forms and ordinary e-mail addresses are not SCP remotes.
+  assert.equal(redactRemoteText("ssh://git@github.com/org/repo.git"), "ssh://***@github.com/org/repo.git");
+  assert.equal(redactRemoteText("alice@example.com"), "***");
+  assert.equal(redactRemoteText("联系 alice@example.com 处理"), "联系 *** 处理");
+  assert.equal(redactRemoteText("alice@example.com: note"), "***: note");
+  // Idempotent when the already-redacted display value is processed again.
+  const once = redactRemoteText("git@github.com:org/repo.git");
+  assert.equal(redactRemoteText(once), once);
+});
+
+test("AE-03 redactRemoteText still masks URL tokens/passwords, token usernames, query secrets, private paths and embedded e-mails", () => {
+  assert.equal(redactRemoteText("https://token@github.com/org/repo.git"), "https://***@github.com/org/repo.git");
+  assert.equal(
+    redactRemoteText("https://fixture-user:fixture-pass@github.com/org/repo.git?access_token=fixtureQuerySecret"),
+    "https://***@github.com/org/repo.git",
+  );
+  const tokenUser = redactRemoteText("ghp_fixtureTokenSecret1234567890@github.com:org/repo.git");
+  assert.equal(tokenUser, "***@github.com:org/repo.git");
+  assert.doesNotMatch(tokenUser, /fixtureTokenSecret/);
+  const query = redactRemoteText("git@github.com:org/repo.git?token=fixtureQuerySecret");
+  assert.ok(query.includes("github.com:org/repo.git"));
+  assert.doesNotMatch(query, /fixtureQuerySecret/);
+  const pathToken = redactRemoteText("git@github.com:org/private/ghp_fixturePathSecret1234567890/repo.git");
+  assert.ok(pathToken.startsWith("***@github.com:org/private/"));
+  assert.doesNotMatch(pathToken, /fixturePathSecret/);
+  const embeddedEmail = redactRemoteText("git@github.com:org/ops@example.com/repo.git");
+  assert.ok(embeddedEmail.includes("github.com:org/"));
+  assert.doesNotMatch(embeddedEmail, /ops@example\.com/);
+});
+
+test("AE-03 push-check guidance names the real SCP host and display keeps it for common Git hosts", (t) => {
+  const { config, paths, initRepo } = fixture(t);
+  initRepo();
+  config.pack.remoteUrl = "git@github.com:org/rules.git";
+  const result = checkPackPushReadiness(config, paths, {
+    runPushDryRun: () => {
+      throw Object.assign(new Error("Permission denied (publickey)"), { stderr: "git@github.com: Permission denied (publickey)." });
+    },
+  });
+  assert.equal(result.code, "auth_required");
+  assert.equal(result.protocol, "ssh");
+  assert.equal(result.remoteDisplay, "***@github.com:org/rules.git");
+  assert.ok(result.detail.includes("***@github.com:org/rules.git"), "detail must show the real host");
+  assert.ok(result.guidance?.includes("请在 github.com 配置本机 SSH 公钥"), "guidance must name github.com instead of a masked placeholder: " + result.guidance);
+  assert.ok(!result.detail.includes("git@github.com"), "the transport username must not be printed verbatim");
 });
 
 test("origin push endpoint and early repository failures have accurate sanitized results", (t) => {

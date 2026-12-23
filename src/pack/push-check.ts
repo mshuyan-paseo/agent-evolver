@@ -63,6 +63,31 @@ export function redactRemoteText(text: string): string {
   // masking is delegated to the shared master with the legacy "***" placeholder.
   const display = text.replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)[?#]\S*/gi, "$1");
   const prepared = display.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "***");
+  // AE-03 (fix-154): SCP remotes use `user@host:path` transport syntax, not an e-mail
+  // address. The shared master's e-mail rule cannot tell them apart and masks the whole
+  // user@host, losing the diagnostic host. At this call site only, never surface the
+  // transport username (it may itself be a token) and keep only the host; redact the
+  // path separately with the same shared rules so embedded e-mails, credentials and
+  // private paths are still removed. URL forms and ordinary e-mail text fall through.
+  const scp = scpRemote.exec(prepared);
+  if (scp) {
+    const separator = "@" + scp[1] + ":";
+    const userEnd = prepared.indexOf(separator);
+    const pathPart = userEnd > 0 ? prepared.slice(userEnd + separator.length) : "";
+    // SCP paths never start with whitespace; this keeps prose such as
+    // "alice@example.com: note" on the shared e-mail-masking path.
+    if (userEnd > 0 && pathPart.length > 0 && !/^\s/.test(pathPart)) {
+      const safePath = redactPrivateText(pathPart, {
+        mode: "all",
+        placeholder: "***",
+        homePlaceholder: "***",
+        credentialPlaceholder: "***",
+        redactEmails: true,
+        emailPlaceholder: "***",
+      });
+      return "***@" + scp[1] + ":" + safePath;
+    }
+  }
   return redactPrivateText(prepared, {
     mode: "all",
     placeholder: "***",
@@ -305,7 +330,10 @@ export function checkPackPushReadiness(
   const remoteTarget = remoteDisplayUrl(packDir, destination);
   const protocol = detectRemoteProtocol(remoteTarget);
   const remoteDisplay = redactRemoteText(remoteTarget);
-  const host = protocol === "https" || protocol === "ssh" ? extractHost(remoteDisplay) : null;
+  // AE-03: derive the diagnostic host from the transport endpoint itself. remoteDisplay
+  // is already redacted (and old cores may return only "***:path"); guidance still names
+  // the real host, while extractHost returns only the host and never URL userinfo/tokens.
+  const host = protocol === "https" || protocol === "ssh" ? extractHost(remoteTarget) : null;
 
   const srcRef = refExists(packDir, `refs/heads/${branch}`)
     ? `refs/heads/${branch}`

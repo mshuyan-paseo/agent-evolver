@@ -38,6 +38,37 @@ interface Rules {
 
 const F_RUN = ["runId"];
 
+/**
+ * Single authority for tool-script field classification. The real core detailResult
+ * returns the same script records twice: nested under tool.scripts[] and directly
+ * under scripts[] (the list the management UI reads and sends back as scriptId).
+ * Generate both path families from this one policy so the two exits cannot drift.
+ */
+const SCRIPT_FIELD_POLICY = {
+  functional: ["id", "file", "runtime", "platforms[]", "sideEffect", "requiresAuth", "verified", "status", "parameters[].name"],
+  content: ["usage"],
+} as const;
+const TOOL_SCRIPT_PREFIXES = ["tool.scripts[]", "scripts[]"] as const;
+const forScriptPrefixes = (fields: readonly string[]) =>
+  TOOL_SCRIPT_PREFIXES.flatMap(prefix => fields.map(field => `${prefix}.${field}`));
+const TOOL_SCRIPT_FUNCTIONAL = forScriptPrefixes(SCRIPT_FIELD_POLICY.functional);
+const TOOL_SCRIPT_CONTENT = forScriptPrefixes(SCRIPT_FIELD_POLICY.content);
+
+/**
+ * Approval prose is long-form display content, never an error detail: redact private
+ * values without the 800-char error cap or the spawn/command-failed line replacement.
+ * Identifiers, digests, fingerprints and paths used by apply stay functional above.
+ */
+const REVIEW_CHANGE_CONTENT_FIELDS = ["title", "playbook", "trigger", "actionText", "antiPattern", "selfCheck", "demotedGuidance"];
+const GLOBAL_REVIEW_CONTENT = [
+  "pendingReviews[].summary",
+  ...REVIEW_CHANGE_CONTENT_FIELDS.map(field => `pendingReviews[].proposal.principleChanges[].${field}`),
+  "pendingReviews[].proposal.changelogBullets[]",
+  "pendingReviews[].proposal.reportHighlights[]",
+];
+const PROJECT_REVIEW_CONTENT = ["data.pendingReviews[]", "data.reviewSummaries[]"]
+  .flatMap(prefix => ["summary", "principles[].title"].map(field => `${prefix}.${field}`));
+
 const RULES: Record<string, Rules> = {
   "evolver.status": {
     functional: [...F_RUN, "cliPath", "evolverHome", "managedCorePath", "coreVersion", "packVersion",
@@ -63,7 +94,6 @@ const RULES: Record<string, Rules> = {
       "pendingReviews[].proposal.principleChanges[].id", "pendingReviews[].proposal.principleChanges[].action",
       "pendingReviews[].proposal.principleChanges[].replacesIds[]", "pendingReviews[].proposal.principleChanges[].demoteToSkill",
       "pendingReviews[].proposal.principleChanges[].domain", "pendingReviews[].proposal.principleChanges[].targetMistakeClass",
-      "pendingReviews[].proposal.principleChanges[].playbook",
       "pendingReviews[].failedSources[].source",
       "candidates[].mistakeClass", "candidates[].severity", "candidates[].status", "candidates[].proposedDomain",
       "candidates[].firstSeen", "candidates[].lastSeen", "candidates[].sessionIds[]",
@@ -76,7 +106,7 @@ const RULES: Record<string, Rules> = {
       "manifest.principles[].targetMistakeClass", "manifest.principles[].playbook",
       "manifest.skills[].name", "manifest.skills[].path",
       "manifest.revertedVersionRanges[].after", "manifest.revertedVersionRanges[].before"],
-    content: ["coreMarkdown", "changelogMarkdown", "skills[].content", "recentRetros[].markdown"],
+    content: ["coreMarkdown", "changelogMarkdown", "skills[].content", "recentRetros[].markdown", ...GLOBAL_REVIEW_CONTENT],
   },
   "evolver.review-apply": { functional: [...F_RUN, "appliedVersion", "reviewArtifactPath"] },
   // evolve raw is display-only diagnostic evidence: the client reads raw.action /
@@ -106,13 +136,16 @@ const RULES: Record<string, Rules> = {
     // uninstall), and the projectDetails object for status — cover all three shapes.
     functional: [...F_RUN, "data[].id", "data[].rootPath", "data[].packVersion",
       "data.id", "data.rootPath", "data.packVersion", "data.project.*",
+      // snapshots[] is sent straight back as rollback/restore tags; legacy pendingReviews[]
+      // are review artifact paths, and reviewSummaries[].path is the modern equivalent.
+      "data.snapshots[]", "data.pendingReviews[]",
       "data.reviewSummaries[].path", "data.reviewSummaries[].version", "data.reviewSummaries[].contentSha256",
       "data.reviewSummaries[].baseVersion", "data.reviewSummaries[].principles[].id", "data.reviewSummaries[].principles[].action",
       "data.reviewSummaries[].failedSources[].source",
       "data.pendingReviews[].reviewArtifactPath", "data.pendingReviews[].version", "data.pendingReviews[].contentSha256",
       "data.pendingReviews[].baseVersion", "data.pendingReviews[].createdAt",
       "data.pendingReviews[].principles[].id", "data.pendingReviews[].principles[].action", "data.pendingReviews[].failedSources[].source"],
-    content: ["data.charter"],
+    content: ["data.charter", ...PROJECT_REVIEW_CONTENT],
   },
   "evolver.account-marks": {
     functional: ["marks[].accountId", "marks[].email", "marks[].reason", "marks[].markedAt", "marks[].runId",
@@ -131,14 +164,13 @@ const RULES: Record<string, Rules> = {
       "tools[].activeScriptCount", "tools[].hostStatus",
       "hosts[].hostId", "hosts[].os", "hosts[].hasEvolver", "hosts[].toolCount", "hosts[].updatedAt",
       "tool.id", "tool.schemaVersion", "tool.category", "tool.status", "tool.platforms[]", "tool.updatedAt", "tool.fingerprints.*",
-      "tool.scripts[].id", "tool.scripts[].file", "tool.scripts[].runtime", "tool.scripts[].platforms[]", "tool.scripts[].sideEffect",
-      "tool.scripts[].requiresAuth", "tool.scripts[].verified", "tool.scripts[].status", "tool.scripts[].parameters[].name",
+      ...TOOL_SCRIPT_FUNCTIONAL,
       "hostStatuses[].hostId", "hostStatuses[].status", "hostStatuses[].hasEvolver",
       "candidates[].id", "candidates[].category", "candidates[].platforms[]", "candidates[].activeScriptCount",
       "candidates[].fingerprints.*", "candidates[].hostStatus[].hostId", "candidates[].hostStatus[].status",
       "host.hostId", "host.serverId", "host.os", "host.hasEvolver", "host.schemaVersion", "host.updatedAt",
       "host.tools[].toolId", "host.tools[].status", "host.tools[].recordedByHost", "host.tools[].verifiedAt"],
-    content: ["playbook", "tool.scripts[].usage", "scripts[].usage"],
+    content: ["playbook", ...TOOL_SCRIPT_CONTENT],
   },
   // Agent tool surfaces reuse the RPC classification of their underlying bridge call.
   "tool:lookup": { functional: ["query", "matches[].id", "matches[].kind", "matches[].path", "matches[].scope"] },

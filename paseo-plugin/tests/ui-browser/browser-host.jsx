@@ -323,7 +323,13 @@ export function useRpc(contract) {
     controls.rpcCalls.push({ name: contract.name, input });
     const impl = controls.rpcImpls[contract.name];
     if (!impl) throw new Error(`[verify:ui] no fixture impl for rpc ${contract.name}`);
-    return impl(input ?? {});
+    const result = await impl(input ?? {});
+    // fix-154 AE-01: verify-ui binds the REAL server sanitizeForRpc here so the
+    // stand-in host returns exactly what the plugin boundary emits to the modal.
+    if (contract.name === 'evolver.tool-library' && typeof window.__evolverSanitizeToolLibrary === 'function') {
+      return window.__evolverSanitizeToolLibrary(result);
+    }
+    return result;
   }, [contract.name]);
 }
 export async function openExternalUrl(url) { controls.externalUrls.push(url); }
