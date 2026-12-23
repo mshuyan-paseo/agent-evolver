@@ -1,6 +1,6 @@
 # 更新日志
 
-## Unreleased
+## v0.14.2（2026-12-23）
 
 - fix-154（终审三处修复：AE-01 长脚本 id 回传、AE-02 待审批规则正文、AE-03 SCP 主机可见性）：
   - AE-01：`paseo-plugin/server/result-sanitize.ts` 新增单一 `SCRIPT_FIELD_POLICY`，由 `tool.scripts[]` 与顶层 `scripts[]` 两个前缀共同生成功能字段（id/file/runtime/platforms[]/sideEffect/requiresAuth/verified/status/parameters[].name）与内容字段（usage）分类，彻底消除同一脚本记录两个出口不同结果。核心真实 `detailResult` 的顶层 `scripts[].id` 是管理视图停用/启用/删除回传的 `scriptId`；长度 ≥32 的合法 kebab-case id 曾被共享长密钥规则变成 `[REDACTED]`，现两个出口均原样保留，标题/摘要/授权说明与用法内容仍按各自策略脱敏。
