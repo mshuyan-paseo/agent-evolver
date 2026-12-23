@@ -7,16 +7,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   HIGH_ENTROPY_TOKEN_RE,
-  SECRET_KEY_RE,
-  SECRET_KEY_VALUE_RE,
   SECRET_TOKEN_PATTERNS,
   URL_USERINFO_RE,
   containsSecretToken,
   redactSecretTokens,
   secretRedactRegexes,
 } from "../dist/utils/secret-patterns.js";
+import { isSensitiveKeyName } from "../dist/generated/private-text-redaction.js";
+import { redactText } from "../dist/collect/redactor.js";
 
-test("secret key vocabulary covers camelCase/snake_case/kebab-case credential compounds", () => {
+test("secret key decision is delegated to shared isSensitiveKeyName (dispatch 146)", () => {
   for (const key of [
     "accessToken", "access_token", "access-token",
     "clientSecret", "client_secret", "client-secret",
@@ -26,27 +26,34 @@ test("secret key vocabulary covers camelCase/snake_case/kebab-case credential co
     "credential", "credentials", "password", "passwd", "secret", "token",
     "privateKey", "private_key", "idToken", "authToken",
     "personalAccessToken", "personal_access_token", "secretAccessKey", "secret_access_key",
+    // Dispatch 146 contract change: the shared word-suffix decision treats prefixed
+    // sensitive words (including underscore/kebab lookalikes) as credentials (mask more).
+    "PASEO_TOKEN", "OPENAI_API_KEY", "DB_PASSWORD", "PGPASSWORD", "X-Auth-Token", "my-api-key",
+    "AWS_SECRET_ACCESS_KEY", "sub_secret", "non-token",
   ]) {
-    assert.equal(SECRET_KEY_RE.test(key), true, key);
+    assert.equal(isSensitiveKeyName(key), true, key);
   }
-  // Lookalikes that are NOT credentials must stay untouched (v070 contract).
-  for (const key of ["sub_secret", "non-token", "tokenizer", "tokenCount", "secretName", "maxTokens", "passwordless"]) {
-    assert.equal(SECRET_KEY_RE.test(key), false, key);
+  // Exclusions that must stay untouched (dispatch 146 explicitly lists these).
+  for (const key of ["tokenizer", "tokenCount", "secretName", "maxTokens", "passwordless"]) {
+    assert.equal(isSensitiveKeyName(key), false, key);
   }
 });
 
-test("assignment matcher catches underscore-prefixed known compounds but not arbitrary lookalikes", () => {
-  const matches = (input: string) => {
-    SECRET_KEY_VALUE_RE.lastIndex = 0;
-    return SECRET_KEY_VALUE_RE.test(input);
-  };
-  assert.equal(matches("client_secret=abcdef123456"), true);
-  assert.equal(matches("accessToken: abcdef123456"), true);
-  assert.equal(matches("--client-secret=abcdef123456"), true);
-  assert.equal(matches("refresh_token='abcdef123456'"), true);
-  assert.equal(matches("sub_secret=notasecret"), false);
-  assert.equal(matches("non-token=notasecret"), false);
-  assert.equal(matches("Report a token count (then continue)"), false);
+test("collector assignment mapping uses the shared key decision for JSON, flags and Chinese labels (dispatch 146)", () => {
+  const out = redactText(
+    "client_secret=abcdef123456 accessToken: abcdef123456 --client-secret=abcdef123456 refresh_token='abcdef123456' " +
+    "PASEO_TOKEN=abcdef123456 DB_PASSWORD=\"abcdef123456\" {\"OPENAI_API_KEY\":\"abcdef123456\"} " +
+    "密码：abcdef123456 tokenizer=cl100k_base tokenCount=12345678 secretName=visible maxTokens=4096 passwordless=1 " +
+    "Report a token count (then continue)",
+    { homeDir: "/nonexistent-home" },
+  );
+  assert.equal(out.includes("abcdef123456"), false, out);
+  for (const kept of ["tokenizer=cl100k_base", "tokenCount=12345678", "secretName=visible", "maxTokens=4096", "passwordless=1", "Report a token count (then continue)"]) {
+    assert.ok(out.includes(kept), `unexpectedly masked ${kept}: ${out}`);
+  }
+  assert.ok(out.includes("<REDACTED:SECRET_"), out);
+  assert.ok(out.includes("密码：<REDACTED:SECRET_"), out);
+  assert.equal(redactText(out, { homeDir: "/nonexistent-home" }), out, "idempotent");
 });
 
 test("lint token patterns cover GitLab/GitHub fine-grained PATs, Slack app, Basic auth and URL passwords", () => {

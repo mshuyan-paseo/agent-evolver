@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 派单 146（146-E，采集器凭据键名判定统一到共享母版，仅推 dev 不发版）：
+  - 共享母版 `private-text-redaction.ts`（新 SHA-256 `58e29410…`）导出既有 `isSensitiveKeyName`（并入 `credential/credentials` 保持采集器既有契约），键值规则新增中文标签 `密码/口令/密钥/令牌` + `：:=＝` + 至少 4 个连续可打印 ASCII 非空白值；`密码：未修改`、`密钥：见文档`、短值不遮；母版自测新增红例并 10/10 通过。
+  - 采集器 `src/collect/redactor.ts` 删除本地词表第二份事实：`utils/secret-patterns.ts` 移除 `SECRET_KEY_VOCAB/SECRET_KEY_RE/SECRET_KEY_VALUE_RE`，JSON 键、纯文本赋值、`--flag 值`、中文标签全部只调用共享 `isSensitiveKeyName`；保留 `SECRET_n` 动态编号、JSON 结构/数组映射、PEM/Bearer/Basic 令牌处理与短值/数字兼容。`sub_secret=…`、`non-token=…` 改为按敏感键遮罩（已授权契约变更）；`tokenizer/tokenCount/secretName/maxTokens/passwordless` 仍不遮。`probe-ae.mjs` 112 条合成样例由 67 漏降为 2 条约定例外（`mysql -p值`、`offer#offer=`）。
+  - 新增 `test/d146-collector-credential-redaction.test.ts` 2 条回归；同步改写 `test/fix4-collect-redact.test.ts`、`test/v070-unattended-safety.test.ts`、`test/secret-patterns.test.ts` 中旧词表/旧 lookalike 断言并注明派单 146；仅同步 agent-evolver 的共享副本，其余 9 仓等待主控通知。
 - 派单 144（144-E，接入共享脱敏模块并清掉收紧门禁后的真实违规，仅推 dev 不发版）：
   - 插件 `server/cli-process.ts` 与 `server/core-lifecycle.ts` 改走冻结母版 `shared/private-text-redaction.ts`（SHA-256 `fccfe22a…`），清除本地路径正则；`cleanDetail` 先按原文做 URL 归一化/spawn 行过滤，再经共享漏斗（mode all、`<PATH>`/`<HOME>`、`[REDACTED]`、严格 800 字 `…`）脱敏后才做剩余 known-source `[来源地址]` 替换。关闭 AE-Z2-01（撇号/双引号/括号/纯词尾/含空格路径整段遮罩）、AE-Z2-02（引号内私有来源整段 `<HOME>`，无下级目录/文件名残留）、AE-Z2-03（Bearer/Basic、token/key=value、PGPASSWORD/OPENAI_API_KEY 等通用凭据）。`cleanBridgeContent` 保持 mode home、不截断、保留非家目录示例路径；未加引号 ASCII 空格尾串按共享强语义宁多遮，全角标点后的中文指引保留。
   - 根 CLI 新增 `scripts/sync-shared-redaction.mjs`：从插件同步副本生成 `src/generated/private-text-redaction.ts`（一行生成头 + 正文逐字节一致，build/typecheck 自动校验 SHA-256），不手抄第二份规则；launchd 错误与 `src/evolve/global/review.ts`/`src/pack/project/sync.ts` 两处裸 stderr 告警统一走 `src/utils/safe-error-text.ts`，顶层 CLI 报错继续经 `redactText`（路径改走共享扫描器，保留短连字符参数的校验提示可读性）；push-check 展示层与公开回滚原因委托共享模块（保留 PEM 整块掩码、URL 查询/片段剥离、内网 IP/主机名标签）；collector 路径遮罩改走共享扫描器，凭据编号/结构化 JSON 保留原标签器并修复 `Authorization: Bearer` 方案词吞掉凭据令牌的泄漏。

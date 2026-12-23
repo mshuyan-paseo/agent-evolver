@@ -66,11 +66,17 @@ test("shared contract masks glpat-, github_pat_, xapp-, Basic and URL-embedded p
   assert.ok(out.includes("<REDACTED:SECRET_1>"));
 });
 
-test("lookalike keys and numeric values stay untouched (v070 compatibility)", () => {
+test("prefixed sensitive keys are masked while non-sensitive lookalikes and numeric values stay untouched (dispatch 146)", () => {
   const input = "sub_secret=notasecret non-token=notasecret tokenCount=12345678 count: 42";
   const out = redactText(input, opts);
-  assert.ok(out.includes("sub_secret=notasecret"));
-  assert.ok(out.includes("non-token=notasecret"));
+  // Dispatch 146 contract change: sub_secret / non-token are sensitive keys under the shared
+  // word-suffix rule (mask more); tokenCount / count / numeric values remain untouched.
+  assert.ok(out.includes("sub_secret=<REDACTED:SECRET_1>"), out);
+  // Identical secret values reuse the same deterministic per-call number.
+  assert.ok(out.includes("non-token=<REDACTED:SECRET_1>"), out);
+  assert.equal(out.includes("notasecret"), false, out);
+  assert.ok(out.includes("tokenCount=12345678"));
+  assert.ok(out.includes("count: 42"));
   assert.ok(out.includes("12345678"));
   const numericJson = '{"token":[123456,7],"note":"non-secret structure"}';
   assert.equal(redactText(numericJson, opts), numericJson);

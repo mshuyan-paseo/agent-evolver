@@ -582,7 +582,9 @@ test("secret redaction handles parentheses and brackets without damaging quoted 
   assert.equal(containsUnmaskedSecretAssignment(flags), true);
   const maskedFlags = redactText(flags, options);
   assert.match(maskedFlags, /--token=<REDACTED:SECRET_1> --api-key=<REDACTED:SECRET_2>/);
-  assert.match(maskedFlags, /--passwd=<REDACTED:SECRET_6> non-token=notasecret sub_secret=notasecret/);
+  // Dispatch 146 contract change: non-token / sub_secret now follow the shared sensitive-key
+  // decision and are masked (same suffix rule as shared private-text-redaction).
+  assert.match(maskedFlags, /--passwd=<REDACTED:SECRET_6> non-token=<REDACTED:SECRET_7> sub_secret=<REDACTED:SECRET_7>/);
   assert.equal(containsUnmaskedSecretAssignment(maskedFlags), false);
   const array = JSON.stringify({ token: ["sampleToken", "sampleSecond", 123456, "short"], nested: { passwd: "sampleToken" } });
   assert.equal(containsUnmaskedSecretAssignment(array), true);

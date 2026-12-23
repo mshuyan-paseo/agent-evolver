@@ -1,10 +1,6 @@
 import { isCaseInsensitivePath } from "../utils/platform.js";
-import { redactPaths } from "../generated/private-text-redaction.js";
-import {
-  SECRET_KEY_RE,
-  SECRET_KEY_VALUE_RE,
-  redactSecretTokens,
-} from "../utils/secret-patterns.js";
+import { isSensitiveKeyName, redactPaths } from "../generated/private-text-redaction.js";
+import { redactSecretTokens } from "../utils/secret-patterns.js";
 
 export interface RedactOptions {
   homeDir: string;
@@ -107,43 +103,170 @@ function parseJsonContainer(input: string): object | null {
 
 const isUnmasked = (value: string): boolean => value.length >= 6 && !/^<REDACTED:[^>]+>$/.test(value);
 const unquoteSecret = (value: string): string => /^["']/.test(value) ? value.slice(1, -1) : value;
+const isSecretPlaceholder = (value: string): boolean => /^<REDACTED:[^>]+>$/.test(value);
 
 function mapJsonStrings(value: unknown, map: (value: string, secret: boolean) => string, secret = false): unknown {
   if (typeof value === "string") return map(value, secret);
   if (Array.isArray(value)) return value.map((item) => mapJsonStrings(item, map, secret));
   if (value && typeof value === "object") {
     return Object.fromEntries(Object.entries(value).map(([key, item]) =>
-      [key, mapJsonStrings(item, map, SECRET_KEY_RE.test(key))]));
+      [key, mapJsonStrings(item, map, isSensitiveKeyName(key))]));
   }
   return value;
 }
 
 const EMBEDDED_ARRAY_ITEM_RE = /"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'/g;
 
-function mapPlainAssignments(input: string, map: (value: string) => string): string {
-  return input.replace(SECRET_KEY_VALUE_RE,
-    (full, prefix: string | undefined, quote: string, key: string, separator: string, rawValue: string) => {
-      if (rawValue.startsWith("[")) {
-        let changed = false;
-        const nextArray = rawValue.replace(EMBEDDED_ARRAY_ITEM_RE, (item) => {
-          const itemQuote = item[0]!;
-          const inner = unquoteSecret(item);
-          if (!isUnmasked(inner)) return item;
-          const masked = map(inner);
-          if (masked === inner) return item;
-          changed = true;
-          return itemQuote === '"' ? JSON.stringify(masked) : `'${masked}'`;
-        });
-        return changed ? (prefix ?? "") + quote + key + quote + separator + nextArray : full;
+interface PendingEdit {
+  start: number;
+  end: number;
+  render: () => string;
+}
+
+// Dispatch 146: no local credential-key vocabulary. Any identifier token may be a key;
+// the shared master's isSensitiveKeyName decides sensitivity. The regex only locates
+// assignment syntax (key + separator + value), including quoted keys, `--flag value` and
+// values in single/double quotes or embedded arrays.
+const ASSIGNMENT_KEY_TOKEN = String.raw`[A-Za-z0-9_.-]+`;
+const ASSIGNMENT_VALUE_PATTERN = String.raw`(\[[^\]\r\n]*\]|"(?:\\[^\r\n]|[^"\\\r\n]){6,}"|'[^'\r\n]{6,}'|(?!\[)[^\s'"<>,;{}]{6,})`;
+const SECRET_ASSIGNMENT_RE = new RegExp(
+  String.raw`(?<![\w"'-])(--)?(["']?)(${ASSIGNMENT_KEY_TOKEN})\2([ \t]*[:=：＝][ \t]*)` + ASSIGNMENT_VALUE_PATTERN,
+  "g",
+);
+// `--flag value`: whitespace is a separator only for long CLI options, and only the option
+// token itself consumes it (a rejected prose candidate must not swallow a later real key).
+const CLI_ASSIGNMENT_RE = new RegExp(
+  String.raw`(?<![\w"'-])(--)([A-Za-z0-9_.-]+)([ \t]+)` + ASSIGNMENT_VALUE_PATTERN,
+  "g",
+);
+const CHINESE_LABEL_RE = /密码|口令|密钥|令牌/g;
+
+function collectAsciiEdits(input: string, map: (value: string) => string): PendingEdit[] {
+  const edits: PendingEdit[] = [];
+  const collect = (
+    re: RegExp,
+    pick: (m: RegExpExecArray) => { start: number; full: string; prefix: string; quote: string; key: string; separator: string; rawValue: string },
+  ) => {
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(input)) !== null) {
+      const { start, full, prefix, quote, key, separator, rawValue } = pick(m);
+      // Key-name sensitivity is owned by the shared master.
+      if (!isSensitiveKeyName(key)) {
+        // A non-sensitive key such as `output:` may be followed by a real assignment in its
+        // apparent bare value (`output: accessToken=...`); rewind so nested candidates are
+        // still visited instead of being swallowed by the rejected match.
+        re.lastIndex = start + full.length - rawValue.length;
+        continue;
       }
-      const value = unquoteSecret(rawValue);
-      if (!isUnmasked(value)) return full;
-      // Dispatch 144: leave the authentication scheme word for redactSecretTokens so
-      // "Authorization: Bearer <token>" masks the credential instead of only "Bearer".
-      if (/^(?:Bearer|Basic)$/i.test(value)) return full;
-      const masked = map(value);
-      return masked === value ? full : (prefix ?? "") + quote + key + quote + (quote || prefix ? separator : "=") + masked;
-    });
+      const end = start + full.length;
+      if (rawValue.startsWith("[")) {
+        edits.push({
+          start, end,
+          render: () => {
+            let changed = false;
+            const nextArray = rawValue.replace(EMBEDDED_ARRAY_ITEM_RE, (item) => {
+              const itemQuote = item[0]!;
+              const inner = unquoteSecret(item);
+              if (!isUnmasked(inner)) return item;
+              const masked = map(inner);
+              if (masked === inner) return item;
+              changed = true;
+              return itemQuote === '"' ? JSON.stringify(masked) : `'${masked}'`;
+            });
+            return changed ? prefix + quote + key + quote + separator + nextArray : full;
+          },
+        });
+        continue;
+      }
+      edits.push({
+        start, end,
+        render: () => {
+          const value = unquoteSecret(rawValue);
+          if (!isUnmasked(value)) return full;
+          // Leave the authentication scheme word for redactSecretTokens so
+          // "Authorization: Bearer <token>" masks the credential instead of only "Bearer".
+          if (/^(?:Bearer|Basic)$/i.test(value)) return full;
+          const masked = map(value);
+          return masked === value ? full : prefix + quote + key + quote + (quote || prefix ? separator : "=") + masked;
+        },
+      });
+    }
+  };
+  collect(SECRET_ASSIGNMENT_RE, (m) => ({
+    start: m.index, full: m[0], prefix: m[1] ?? "", quote: m[2] ?? "", key: m[3]!, separator: m[4]!, rawValue: m[5]!,
+  }));
+  collect(CLI_ASSIGNMENT_RE, (m) => ({
+    start: m.index, full: m[0], prefix: m[1]!, quote: "", key: m[2]!, separator: m[3]!, rawValue: m[4]!,
+  }));
+  return edits;
+}
+
+function collectChineseEdits(input: string, map: (value: string) => string): PendingEdit[] {
+  const edits: PendingEdit[] = [];
+  const n = input.length;
+  CHINESE_LABEL_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = CHINESE_LABEL_RE.exec(input)) !== null) {
+    const start = m.index;
+    const label = m[0];
+    let p = start + label.length;
+    while (p < n && (input[p] === " " || input[p] === "\t")) p += 1;
+    if (input[p] !== "：" && input[p] !== ":" && input[p] !== "=" && input[p] !== "＝") continue;
+    p += 1;
+    while (p < n && (input[p] === " " || input[p] === "\t")) p += 1;
+    if (p >= n || input[p] === "\n" || input[p] === "\r") continue;
+    const prefixText = input.slice(start, p);
+    const quote = input[p];
+    if (quote === "'" || quote === '"') {
+      let j = p + 1;
+      let inner = "";
+      let closed = false;
+      while (j < n) {
+        const ch = input[j]!;
+        if (ch === "\\") {
+          inner += ch + (input[j + 1] ?? "");
+          j += 2;
+          continue;
+        }
+        if (ch === quote) { closed = true; break; }
+        if (ch === "\n" || ch === "\r") break;
+        inner += ch;
+        j += 1;
+      }
+      if (!closed || !/[\x21-\x7E]{4,}/.test(inner) || isSecretPlaceholder(inner)) continue;
+      const end = j + 1;
+      edits.push({ start, end, render: () => prefixText + quote + map(inner) + quote });
+      continue;
+    }
+    let end = p;
+    while (end < n) {
+      const code = input.charCodeAt(end);
+      if (code < 0x21 || code > 0x7E) break;
+      const ch = input[end]!;
+      if (ch === "<" || ch === ">" || ch === '"' || ch === "'" || ch === "," || ch === ";" || ch === "{" || ch === "}") break;
+      end += 1;
+    }
+    if (end - p < 4) continue;
+    const raw = input.slice(p, end);
+    if (isSecretPlaceholder(raw)) continue;
+    edits.push({ start, end, render: () => prefixText + map(raw) });
+  }
+  return edits;
+}
+
+function mapPlainAssignments(input: string, map: (value: string) => string): string {
+  const edits = [...collectAsciiEdits(input, map), ...collectChineseEdits(input, map)]
+    .sort((a, b) => a.start - b.start);
+  let out = "";
+  let cursor = 0;
+  for (const edit of edits) {
+    if (edit.start < cursor) continue;
+    const rendered = edit.render();
+    out += input.slice(cursor, edit.start) + rendered;
+    cursor = edit.end;
+  }
+  return out + input.slice(cursor);
 }
 
 function mapSecretAssignments(input: string, map: (value: string) => string): string {

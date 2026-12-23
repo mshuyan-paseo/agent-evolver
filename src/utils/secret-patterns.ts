@@ -13,56 +13,12 @@
  *   - src/pack/push-check.ts         (redactRemoteText display layer)
  *   - src/pack/project/sync.ts       (project rollback reason, via publish)
  *
- * Hard contract: ZERO external dependencies (node builtins only, and this file
- * uses none). Key-name coverage includes camelCase / snake_case / kebab-case
- * credential compounds (accessToken, client_secret, session-token, ...). The
- * assignment lookbehind is deliberately kept: arbitrary underscore-prefixed
- * lookalikes such as `sub_secret` or `non-token` are NOT credentials and must
- * stay untouched (guarded by test/v070-unattended-safety.test.ts); known
- * compounds like `client_secret` match from their first character instead.
+ * Dispatch 146: key-name sensitivity is no longer defined here. The collector
+ * asks the shared master (`isSensitiveKeyName` in the generated copy of
+ * `private-text-redaction.ts`); this module keeps only the token-shaped lint
+ * patterns and deterministic token redaction (PEM, provider tokens, Bearer/Basic,
+ * URL userinfo, high-entropy runs). ZERO external dependencies.
  */
-
-/**
- * Credential key-name vocabulary (case-insensitive; `[_-]?` joins cover
- * camelCase, snake_case and kebab-case). Longest compounds first so the
- * alternation prefers the full compound over a bare stem.
- */
-export const SECRET_KEY_VOCAB = [
-  "personal[_-]?access[_-]?token",
-  "secret[_-]?access[_-]?key",
-  "access[_-]?token",
-  "refresh[_-]?token",
-  "session[_-]?token",
-  "client[_-]?secret",
-  "auth[_-]?token",
-  "id[_-]?token",
-  "secret[_-]?key",
-  "private[_-]?key",
-  "api[_-]?key",
-  "access[_-]?key",
-  "password",
-  "passwd",
-  "pwd",
-  "secret",
-  "token",
-  "authorization",
-  "cookie",
-  "credentials",
-  "credential",
-].join("|");
-
-/** Full-key matcher for structured (JSON) keys: `accessToken`, `client_secret`, ... */
-export const SECRET_KEY_RE = new RegExp("^(?:" + SECRET_KEY_VOCAB + ")$", "i");
-
-/**
- * Plain-text assignment matcher (`key=value`, `key: value`, `--key=value`,
- * quoted keys/values, embedded arrays). The lookbehind prevents mid-word
- * matches (`non-token`, `sub_secret`); known compounds match from word start.
- */
-export const SECRET_KEY_VALUE_RE = new RegExp(
-  String.raw`(?<![\w"'-])(--)?(["']?)(${SECRET_KEY_VOCAB})\2([ \t]*[:=][ \t]*)(\[[^\]\r\n]*\]|"(?:\\[^\r\n]|[^"\\\r\n]){6,}"|'[^'\r\n]{6,}'|(?!\[)[^\s'"<>,;{}]{6,})`,
-  "gi",
-);
 
 export interface SecretTokenPattern {
   code: string;
