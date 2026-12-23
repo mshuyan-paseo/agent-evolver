@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 派单 152-A（SDK 精确对齐 Paseo 0.22.3，仅推 dev 不发版）：插件子包 `paseo-plugin/package.json` 的 devDependency `@getpaseo/plugin` 由精确 `0.22.2` 升精确 `0.22.3` 并同步 `paseo-plugin/package-lock.json`；`paseo-plugin/paseo-plugin.json` 的 `requirements.paseo` 保持 `>=0.22.2`（无新接口依赖，0.22.3 与 0.22.2 的 plugin/client/protocol/relay 包除各自 package.json 外逐字节相同）。根 `package.json` / 根 `package-lock.json` 无任何 `@getpaseo/*` 依赖，保持不动；插件 OVERVIEW 现时态 SDK 叙述同步为 0.22.3，历史记录保留；未改运行时业务代码、版本号或母版脚本。
+
 - 派单 146（146-E，采集器凭据键名判定统一到共享母版，仅推 dev 不发版）：
   - 共享母版 `private-text-redaction.ts`（新 SHA-256 `58e29410…`）导出既有 `isSensitiveKeyName`（并入 `credential/credentials` 保持采集器既有契约），键值规则新增中文标签 `密码/口令/密钥/令牌` + `：:=＝` + 至少 4 个连续可打印 ASCII 非空白值；`密码：未修改`、`密钥：见文档`、短值不遮；母版自测新增红例并 10/10 通过。
   - 采集器 `src/collect/redactor.ts` 删除本地词表第二份事实：`utils/secret-patterns.ts` 移除 `SECRET_KEY_VOCAB/SECRET_KEY_RE/SECRET_KEY_VALUE_RE`，JSON 键、纯文本赋值、`--flag 值`、中文标签全部只调用共享 `isSensitiveKeyName`；保留 `SECRET_n` 动态编号、JSON 结构/数组映射、PEM/Bearer/Basic 令牌处理与短值/数字兼容。`sub_secret=…`、`non-token=…` 改为按敏感键遮罩（已授权契约变更）；`tokenizer/tokenCount/secretName/maxTokens/passwordless` 仍不遮。`probe-ae.mjs` 112 条合成样例由 67 漏降为 2 条约定例外（`mysql -p值`、`offer#offer=`）。

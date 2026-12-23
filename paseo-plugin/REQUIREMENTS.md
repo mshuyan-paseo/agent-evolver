@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-22`（派单 137-C 验收返工 R3：路径遮罩扫描器统一修——引号整段/UNC/全角边界，20 条主控样例夹具契约）
+- 最后更新：`2026-12-23`（派单 152-A：插件子包 SDK `@getpaseo/plugin` 精确对齐 `0.22.3`，`requirements.paseo` 保持 `>=0.22.2`；前次 137-C 验收返工 R3）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -386,6 +386,8 @@
 - 本次 51-D 仅推 dev，不发版、不改版本号/清单版本前缀、不动 main、不打 tag、不安装/重载插件或重启 Paseo。
 
 ## 需求变更记录
+
+- `2026-12-23`（派单 152-A 前置分批对齐，基线 dev `e9c9c10` / 插件 v0.14.1，仅推 dev 不发版）：本仓为双包结构，根 `package.json`/`package-lock.json` 仅 CLI 自身依赖（@types/node、typescript）无 `@getpaseo/*`，不动；`paseo-plugin/package.json` 的 devDependency `@getpaseo/plugin` 由精确 `0.22.2` 升精确 `0.22.3`，`paseo-plugin/package-lock.json` 同步；`paseo-plugin/paseo-plugin.json` 的 `requirements.paseo` 保持 `>=0.22.2`；插件 OVERVIEW 现时态 SDK 叙述同步、历史记录保留，根 CHANGELOG Unreleased 追加。未改业务代码/版本号/母版；本阶段只跑根与插件 typecheck、插件 build:check(本机 0.22.3)/check-docs/check-requirements，完整套件待主控安排。
 
 - `2026-12-23`（派单 146，146-E）：仅推 dev 不发版。共享母版导出 `isSensitiveKeyName`（补入 `credential/credentials` 以保留采集器既有掩码契约）并新增中文凭据标签规则（≥4 连续 ASCII 非空白值）；采集器 `redactText` 删除本地 `SECRET_KEY_VOCAB/SECRET_KEY_RE/SECRET_KEY_VALUE_RE`，JSON/纯文本/`--flag 值`/中文标签统一走共享键名判定，保留 `SECRET_n` 编号、JSON/数组、PEM/Bearer；`sub_secret`/`non-token` 改为敏感键遮罩，`tokenizer/tokenCount/secretName/maxTokens/passwordless` 保持不遮；probe-ae 112→2（仅约定例外）；新增 D146 根回归并同步 REQUIREMENTS。
 - `2026-12-23`（派单 144，144-E）：仅推 dev 不发版。共享脱敏接入 agent-evolver：插件 `cli-process.ts`/`core-lifecycle.ts` 委托冻结母版，新增 237 向量/撇号引号路径/known-source 顺序/通用凭据/RPC 端到端 7 条测试；根 CLI 生成同源副本并接入顶层报错、launchd、两处裸 stderr 告警、push-check 展示层、公开回滚原因与 collector 路径遮罩，新增根行为/端到端 6 条测试；根 release 拒绝 --skip-checks、本地日期、自测改拒绝断言；日志门禁 6 项全部 PASS（直接执行或真实行为测试声明），sync-gates --check 0 违规。
