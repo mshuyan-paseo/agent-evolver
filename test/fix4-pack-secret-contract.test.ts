@@ -113,7 +113,7 @@ test("lintPack blocks every shared credential shape including glpat/github_pat/U
   }
 });
 
-test("sanitizePublicRollbackReason masks shared credentials and keeps email/path/IP handling", () => {
+test("sanitizePublicRollbackReason masks shared credentials and email/path/private-network data in one shared call", () => {
   for (const sample of [GLPAT, GITHUB_PAT, BASIC, XAPP, SK, AKIA, XOX, BEARER_LONG]) {
     const out = sanitizePublicRollbackReason(`rollback because ${sample} failed`);
     assert.ok(!out.includes(sample), `sanitizer leaked ${sample}: ${out}`);
@@ -128,11 +128,15 @@ test("sanitizePublicRollbackReason masks shared credentials and keeps email/path
   assert.ok(pem.includes("<redacted>"));
   const mixed = sanitizePublicRollbackReason(
     "contact alice@example.com about C:\\Users\\bob\\secret and /home/alice/x and 10.1.2.3 and db.prod.internal");
-  assert.ok(mixed.includes("<email>"), mixed);
-  assert.ok(mixed.includes("<path>"), mixed);
-  assert.ok(mixed.includes("<ip>"), mixed);
-  assert.ok(mixed.includes("<host>"), mixed);
-  assert.ok(!mixed.includes("alice@example.com"));
+  // 229-1 master stage order: the shared path span is greedy across this mixed prose and masks
+  // everything from the Windows path through the trailing private IP/host as ONE <path>. That is
+  // more masking, not less: retain the exact fixed point and explicitly forbid every raw fragment
+  // (the old assertions demanded separate <ip>/<host> placeholders after a repo-local pre/post pass).
+  assert.equal(mixed, "contact <email> about <path>");
+  assert.equal(sanitizePublicRollbackReason(mixed), mixed, "mixed rollback output is idempotent");
+  for (const rawSecret of ["alice@example.com", "alice", "C:\\Users\\bob", "bob", "/home/alice/x", "10.1.2.3", "db.prod.internal", "prod.internal"]) {
+    assert.ok(!mixed.includes(rawSecret), `public rollback reason leaked ${rawSecret}: ${mixed}`);
+  }
   assert.equal(sanitizePublicRollbackReason("   "), "Automated rollback");
   assert.equal(sanitizePublicRollbackReason("plain reason"), "plain reason");
 });

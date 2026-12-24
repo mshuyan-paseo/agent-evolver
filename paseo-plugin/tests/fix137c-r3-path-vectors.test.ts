@@ -25,7 +25,7 @@ const windows = process.platform === "win32";
 const FILLER = "上下文填充段落，用于把路径推过截断边界。".repeat(39); // ~780 chars
 
 test("R3: 20 unified vectors — plain redaction satisfies mustNotContain/mustContain/idempotence", () => {
-  assert.equal(vectors.length, 487, "fixture must carry all 487 synced 228-M master vectors");
+  assert.equal(vectors.length, 560, "fixture must carry all 560 synced 229-1 master vectors");
   for (const v of vectors.slice(0, 20)) {
     const out = cleanBridgeDetail(v.input, {});
     for (const marker of v.mustNotContain) {

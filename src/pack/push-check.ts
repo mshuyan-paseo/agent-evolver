@@ -58,37 +58,25 @@ export interface PushReadinessOptions {
  * PEM/github_pat/glpat coverage on top so no gate can drift from the others.
  */
 export function redactRemoteText(text: string): string {
-  // Dispatch 144: keep only the display-layer URL query/fragment strip (credential-less
-  // addresses stay verbatim; userinfo/query/hash are removed). Credential, path and email
-  // masking is delegated to the shared master with the legacy "***" placeholder.
+  // Dispatch 229-1: keep only the display-layer URL query/fragment strip. PEM, credential,
+  // path, e-mail and residual masking are delegated in ONE call to the shared master with
+  // the legacy "***" placeholder; there is no repo-local PEM pre-pass.
   const display = text.replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)[?#]\S*/gi, "$1");
-  const prepared = display.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "***");
-  // AE-03 (fix-154): SCP remotes use `user@host:path` transport syntax, not an e-mail
-  // address. The shared master's e-mail rule cannot tell them apart and masks the whole
-  // user@host, losing the diagnostic host. At this call site only, never surface the
-  // transport username (it may itself be a token) and keep only the host; redact the
-  // path separately with the same shared rules so embedded e-mails, credentials and
-  // private paths are still removed. URL forms and ordinary e-mail text fall through.
-  const scp = scpRemote.exec(prepared);
+  // U7 (dispatch 229-1): SCP remotes use structured `user@host:path` transport syntax, not an
+  // e-mail address. Format only the host token and return it directly (never through the general
+  // redactor). Neither the transport username nor any path/query bytes are surfaced.
+  // URL forms, no-user `host:path` candidates and prose such as "alice@example.com: note"
+  // fall through to the shared general redactor.
+  const scp = scpRemote.exec(display);
   if (scp) {
     const separator = "@" + scp[1] + ":";
-    const userEnd = prepared.indexOf(separator);
-    const pathPart = userEnd > 0 ? prepared.slice(userEnd + separator.length) : "";
+    const userEnd = display.indexOf(separator);
+    const pathPart = userEnd > 0 ? display.slice(userEnd + separator.length) : "";
     // SCP paths never start with whitespace; this keeps prose such as
     // "alice@example.com: note" on the shared e-mail-masking path.
-    if (userEnd > 0 && pathPart.length > 0 && !/^\s/.test(pathPart)) {
-      const safePath = redactPrivateText(pathPart, {
-        mode: "all",
-        placeholder: "***",
-        homePlaceholder: "***",
-        credentialPlaceholder: "***",
-        redactEmails: true,
-        emailPlaceholder: "***",
-      });
-      return "***@" + scp[1] + ":" + safePath;
-    }
+    if (userEnd > 0 && pathPart.length > 0 && !/^\s/.test(pathPart)) return scp[1]!;
   }
-  return redactPrivateText(prepared, {
+  return redactPrivateText(display, {
     mode: "all",
     placeholder: "***",
     homePlaceholder: "***",

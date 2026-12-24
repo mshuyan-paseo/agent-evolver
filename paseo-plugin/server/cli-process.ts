@@ -1,11 +1,11 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { asString, readManifest } from "./bridge-fs.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 import { redactPaths } from "../shared/private-text-redaction.ts";
+import { terminateAsync, type Outcome as TerminationOutcome, type StopReason } from "../shared/tree-termination.ts";
 
 const JS = /\.[cm]?js$/i;
 const BATCH = /\.(cmd|bat)$/i;
@@ -271,194 +271,6 @@ export function runCliQuiet(args: string[], opts: EvolverBridgeOptions = {}): Pr
 const IS_WINDOWS = process.platform === "win32";
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 
-function pidAlive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
-}
-
-function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
-  try { return process.kill(-pid, signal); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-    throw error;
-  }
-}
-
-/** fix-51d G4-01 (Layer A): one row of `ps -eo pid=,ppid=,pgid=`. */
-export interface PosixProcRow { pid: number; ppid: number; pgid: number; }
-
-/**
- * Pure parser for `ps -eo pid=,ppid=,pgid=` output. Skips blank/malformed lines
- * and non-positive PIDs. Exported for host-independent unit tests.
- */
-export function parsePosixPsTable(text: string): PosixProcRow[] {
-  const rows: PosixProcRow[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    const parts = line.trim().split(/\s+/).filter(Boolean);
-    if (parts.length < 3) continue;
-    const pid = Number(parts[0]);
-    const ppid = Number(parts[1]);
-    const pgid = Number(parts[2]);
-    if (!Number.isInteger(pid) || !Number.isInteger(ppid) || !Number.isInteger(pgid)) continue;
-    if (pid <= 0) continue;
-    rows.push({ pid, ppid, pgid });
-  }
-  return rows;
-}
-
-/** Distinct kill targets: PGIDs (descendant groups first, root group last) + fallback PIDs. */
-export interface PosixTreeTargets { pgids: number[]; pids: number[]; }
-
-/**
- * Union of two snapshots, deduped independently per PID/PGID list (first snapshot order first).
- * fix 220-A / AE-Z2-01-R1: a live-root rescan may only add targets; it can never drop the first
- * captured snapshot (a detached grandchild can be re-parented after SIGTERM kills its parent).
- */
-export function mergePosixTreeTargets(first: PosixTreeTargets | null, second: PosixTreeTargets | null): PosixTreeTargets | null {
-  if (!first && !second) return null;
-  const pgids: number[] = [];
-  const pids: number[] = [];
-  for (const targets of [first, second]) {
-    if (!targets) continue;
-    for (const pgid of targets.pgids) if (!pgids.includes(pgid)) pgids.push(pgid);
-    for (const pid of targets.pids) if (!pids.includes(pid)) pids.push(pid);
-  }
-  return { pgids, pids };
-}
-
-/**
- * Pure SIGKILL target choice: first captured snapshot ∪ live-root rescan. A dead root uses the
- * captured snapshot (its re-parented descendants are no longer reachable by ppid BFS).
- */
-export function resolvePosixEscalationTargets(
-  rootAlive: boolean,
-  rescan: PosixTreeTargets | null,
-  captured: PosixTreeTargets | null,
-): PosixTreeTargets | null {
-  if (rootAlive && rescan) return mergePosixTreeTargets(captured, rescan);
-  return captured ?? rescan;
-}
-
-/**
- * Pure BFS over the ppid chain: collect rootPid and ALL descendants, including
- * detached grandchildren that lead their OWN process groups (reachable only via
- * the parent->child ppid link, never via -rootPid). Safety: never target pid <= 1,
- * selfPid, or selfPgid (the caller's own group), so a tree kill can never signal
- * the plugin process itself. Exported for host-independent unit tests.
- */
-export function collectPosixTree(rows: PosixProcRow[], rootPid: number, selfPid: number, selfPgid: number): PosixTreeTargets {
-  const rowByPid = new Map<number, PosixProcRow>();
-  const childrenByParent = new Map<number, number[]>();
-  for (const row of rows) {
-    rowByPid.set(row.pid, row);
-    const siblings = childrenByParent.get(row.ppid) ?? [];
-    siblings.push(row.pid);
-    childrenByParent.set(row.ppid, siblings);
-  }
-  const descendants: number[] = [];
-  const seen = new Set<number>([rootPid]);
-  const queue: number[] = [rootPid];
-  while (queue.length) {
-    const current = queue.shift()!;
-    for (const child of childrenByParent.get(current) ?? []) {
-      if (seen.has(child)) continue;
-      seen.add(child);
-      descendants.push(child);
-      queue.push(child);
-    }
-  }
-  const pgids: number[] = [];
-  const addPgid = (pgid: number) => {
-    if (pgid <= 1 || pgid === selfPgid || pgids.includes(pgid)) return;
-    pgids.push(pgid);
-  };
-  // Descendant groups first (so detached grandchildren are signalled before the
-  // root group), then the root's own group.
-  for (const pid of descendants) {
-    const row = rowByPid.get(pid);
-    if (row) addPgid(row.pgid);
-  }
-  const rootRow = rowByPid.get(rootPid);
-  if (rootRow) addPgid(rootRow.pgid);
-  const pids = [rootPid, ...descendants].filter((pid) => pid > 1 && pid !== selfPid);
-  return { pgids, pids };
-}
-
-/**
- * Snapshot the live descendant tree of `pid` via a short-timeout `ps` BEFORE any
- * signal is sent (while the ppid chain is still intact). Returns null on any ps
- * failure so the caller falls back to the plain -pid group kill. Zero third-party
- * deps: node:child_process spawnSync only.
- */
-export function posixTreeTargets(pid: number): PosixTreeTargets | null {
-  let text: string;
-  try {
-    const result = spawnSync("ps", ["-eo", "pid=,ppid=,pgid="], { encoding: "utf8", timeout: 2_000, windowsHide: true });
-    if (result.status !== 0 || typeof result.stdout !== "string") return null;
-    text = result.stdout;
-  } catch {
-    return null;
-  }
-  const rows = parsePosixPsTable(text);
-  const selfRow = rows.find((row) => row.pid === process.pid);
-  // Without our own row we cannot exclude our own group safely: fall back.
-  if (!selfRow) return null;
-  return collectPosixTree(rows, pid, process.pid, selfRow.pgid);
-}
-
-/** Signal every collected PGID (descendant groups first) and fallback PID, then the root group. */
-export function signalPosixTargets(targets: PosixTreeTargets | null, pid: number, signal: NodeJS.Signals): void {
-  if (targets) {
-    for (const pgid of targets.pgids) { try { process.kill(-pgid, signal); } catch { /* gone / not a leader */ } }
-    for (const target of targets.pids) { try { process.kill(target, signal); } catch { /* already gone */ } }
-  }
-  try { signalGroup(pid, signal); } catch { /* already gone */ }
-}
-
-/** Whole-process-tree kill (the stopTree pattern from core-lifecycle.ts).
- *  Kept inline so this module stays standalone: its runtime imports must remain
- *  node:* and relative siblings only (account-marks isolation contract). */
-async function killTree(pid: number): Promise<void> {
-  if (IS_WINDOWS) {
-    const systemRoot = process.env.SystemRoot;
-    const taskkill = systemRoot ? path.join(systemRoot, "System32", "taskkill.exe") : "taskkill.exe";
-    await new Promise<void>((resolve) => {
-      const killer = spawn(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-      const timer = setTimeout(() => {
-        try { killer.kill(); } catch { /* The direct-child fallback below still runs. */ }
-        killer.unref();
-        resolve();
-      }, 5_000);
-      killer.once("error", () => { clearTimeout(timer); resolve(); });
-      killer.once("close", () => { clearTimeout(timer); resolve(); });
-    });
-    const deadline = Date.now() + 1_000;
-    while (pidAlive(pid) && Date.now() < deadline) await delay(40);
-    if (pidAlive(pid)) { try { process.kill(pid, "SIGKILL"); } catch { /* Already gone. */ } }
-    return;
-  }
-  try {
-    // fix-51d G4-01: the child leads its own process group, but a runner it spawns
-    // may itself be detached (its OWN group) — signalling -pid alone would NOT reach
-    // that grandchild. Snapshot the full descendant tree via ps while the ppid chain
-    // is intact, then signal every collected PGID (descendant groups first) + PID.
-    const targets = posixTreeTargets(pid);
-    signalPosixTargets(targets, pid, "SIGTERM");
-    let deadline = Date.now() + 1_500;
-    while (pidAlive(pid) && Date.now() < deadline) await delay(40);
-    // If the root is still alive, rescan to catch descendants spawned during the
-    // grace window; escalate the UNION with the first snapshot to SIGKILL so a
-    // detached grandchild lost to re-parenting is never dropped.
-    const rootAlive = pidAlive(pid);
-    const rescan = rootAlive ? posixTreeTargets(pid) : null;
-    signalPosixTargets(resolvePosixEscalationTargets(rootAlive, rescan, targets), pid, "SIGKILL");
-    deadline = Date.now() + 1_000;
-    while (pidAlive(pid) && Date.now() < deadline) await delay(40);
-  } catch {
-    try { process.kill(pid, "SIGKILL"); } catch { /* Already gone. */ }
-  }
-}
-
 async function runCli<T>(args: string[], opts: EvolverBridgeOptions, decode: (stdout: string) => T): Promise<T> {
   const { command, argv, windowsVerbatimArguments } = resolveCliInvocation(args, opts);
   if (windowsVerbatimArguments) {
@@ -483,7 +295,7 @@ async function runCli<T>(args: string[], opts: EvolverBridgeOptions, decode: (st
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let stopped: "timeout" | "abort" | "overflow" | undefined;
-    let stopping: Promise<void> | undefined;
+    let termination: Promise<TerminationOutcome> | undefined;
     let spawnError: NodeJS.ErrnoException | undefined;
     let exitCode: number | null = null;
     let exitSignal: NodeJS.Signals | null = null;
@@ -509,10 +321,20 @@ async function runCli<T>(args: string[], opts: EvolverBridgeOptions, decode: (st
     const stop = (reason: NonNullable<typeof stopped>) => {
       if (stopped) return;
       stopped = reason;
-      // PL-F1: timeout/abort must terminate the WHOLE tree, not just the direct
-      // child — an orphaned LLM runner grandchild could keep writing/publishing.
-      if (child.pid !== undefined) stopping ??= killTree(child.pid);
-      else { try { child.kill(); } catch { /* Spawn already failed. */ } }
+      // Dispatch 229-2: plugin paths MUST use the non-blocking async driver (never terminateSync).
+      // It is the only termination implementation; wait for its terminal Outcome before rejecting.
+      if (child.pid !== undefined) {
+        const terminal = (outcome: TerminationOutcome): TerminationOutcome => {
+          try { child.stdout.destroy(); } catch { /* pipes may already be closed */ }
+          try { child.stderr.destroy(); } catch { /* pipes may already be closed */ }
+          void finalize();
+          return outcome;
+        };
+        termination = terminateAsync(child.pid, { reason: reason as StopReason })
+          .then(terminal, () => terminal({ ok: false, reason: "ps_unavailable" }));
+      } else {
+        try { child.kill(); } catch { /* Spawn already failed. */ }
+      }
       guardPipeDrain();
     };
     const onAbort = () => stop("abort");
@@ -524,9 +346,8 @@ async function runCli<T>(args: string[], opts: EvolverBridgeOptions, decode: (st
       if (settled) return;
       settled = true;
       cleanup();
-      // Report only after the tree kill settles, so callers can rely on the
-      // descendants being gone when the failure surfaces.
-      await stopping?.catch(() => { /* The original failure still owns the result. */ });
+      // Report only after the single async termination driver reaches a terminal Outcome.
+      const outcome = termination ? await termination : undefined;
       const stdout = Buffer.concat(stdoutChunks, stdoutBytes).toString("utf8");
       const stderr = Buffer.concat(stderrChunks, stderrBytes).toString("utf8");
       const failure: { code: number | string | null; signal: string | null; killed: boolean } | null =
@@ -556,6 +377,13 @@ async function runCli<T>(args: string[], opts: EvolverBridgeOptions, decode: (st
       // R1-2 (dispatch 137-C rework): resolve unconditionally so an AGENT_EVOLVER_HOME-only
       // data home (opts.evolverHome empty) is redacted too, not passed as undefined.
       const detail = redactPrivatePaths(rawDetail, [opts.cliPath, resolveDataHome(opts.evolverHome)]);
+      if (outcome && !outcome.ok) {
+        // 未确认绝不吞：即使原失败是超时/取消，也必须带出显式未确认原因。
+        const error = new Error("agent-evolver " + (args[0] ?? "") + " 执行失败：" + detail + "（未能确认进程树已终止：" + outcome.reason + "）");
+        Object.assign(error, { terminationUnconfirmed: true, terminationReason: outcome.reason });
+        reject(error);
+        return;
+      }
       reject(new Error("agent-evolver " + (args[0] ?? "") + " 执行失败：" + detail));
     };
 

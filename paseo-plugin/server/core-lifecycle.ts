@@ -10,10 +10,10 @@ import {
   type EvolverCoreUninstallInput, type EvolverCoreUninstallResult,
 } from "../shared/contracts.ts";
 import { redactPaths, redactPrivateText } from "../shared/private-text-redaction.ts";
-import { maskPrivateNetworkIdentifiers } from "../shared/private-network.ts";
 import { compareSemver, pluginVersion } from "../shared/version.ts";
 import { asString, asStringArray, errorMessage, expandHome, isFile, isRecord, readLooseConfig, readManifest } from "./bridge-fs.ts";
-import { coreVersion, posixTreeTargets, resolveCliEntry, resolveCliInvocation, resolveDataHome, resolvePosixEscalationTargets, signalPosixTargets, unwrapWindowsCmdShim, type PosixTreeTargets } from "./cli-process.ts";
+import { coreVersion, resolveCliEntry, resolveCliInvocation, resolveDataHome, unwrapWindowsCmdShim } from "./cli-process.ts";
+import { terminateAsync, type Outcome as TerminationOutcome, type StopReason } from "../shared/tree-termination.ts";
 import { belongsToRegisteredCore, managedInstallRegistration } from "./install-registration.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
@@ -59,36 +59,10 @@ function siblingScript(action: "install" | "uninstall", directories: readonly st
   }
 }
 
-function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
-  try { return process.kill(-pid, signal); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-    throw error;
-  }
-}
-
+/** 锁回收等非终止用途的轻量存活检查；终止裁决一律由 shared/tree-termination.ts 纯引擎负责。 */
 function pidAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
-}
-
-function processGroupAlive(pgid: number): boolean {
-  try { return signalGroup(pgid, 0); }
-  catch { return true; }
-}
-
-/**
- * fix 224-A / AE-01: liveness of the WHOLE tracked tree. The root often exits immediately
- * on SIGTERM while a detached grandchild (its own PGID) ignores SIGTERM and keeps running,
- * so the root PID/group alone proves nothing. Every PID and PGID from the snapshot is
- * probed; the root PID/group are always included for the ps-unavailable fallback.
- */
-function posixTreeAlive(pid: number, targets: PosixTreeTargets | null): boolean {
-  if (pidAlive(pid) || processGroupAlive(pid)) return true;
-  if (!targets) return false;
-  for (const pgid of targets.pgids) if (pgid !== pid && processGroupAlive(pgid)) return true;
-  for (const target of targets.pids) if (target !== pid && pidAlive(target)) return true;
-  return false;
 }
 
 type LockOwner = { pid: number; token: string; createdAt: number };
@@ -209,75 +183,12 @@ async function withLifecycleFileLock<T>(evolverHome: string, work: () => Promise
   }
 }
 
-async function stopTree(pid: number): Promise<void> {
-  if (IS_WINDOWS) {
-    const systemRoot = process.env.SystemRoot;
-    const taskkill = systemRoot ? path.join(systemRoot, "System32", "taskkill.exe") : "taskkill.exe";
-    let startError: NodeJS.ErrnoException | undefined;
-    let timedOut = false;
-    const taskkillFailure = await new Promise<string | undefined>((resolve) => {
-      const killer = spawn(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-      const timer = setTimeout(() => {
-        timedOut = true;
-        try { killer.kill(); }
-        catch { /* The fallback checks the original process independently. */ }
-        killer.unref();
-        resolve("超时");
-      }, 5_000);
-      killer.once("error", (error) => { startError = error; });
-      killer.once("close", (code) => {
-        clearTimeout(timer);
-        if (timedOut) return;
-        resolve(startError ? (startError.code ?? "无法启动") : code === 0 ? undefined : String(code));
-      });
-    });
-    const unverifiedTree = timedOut || Boolean(startError);
-    const waitForExit = async (ms: number) => {
-      const deadline = Date.now() + ms;
-      while (pidAlive(pid) && Date.now() < deadline) await delay(40);
-      return !pidAlive(pid);
-    };
-    if (await waitForExit(250)) {
-      if (unverifiedTree) {
-        throw new LifecycleStopError("无法确认核心操作进程树 " + pid + " 已终止（taskkill " + taskkillFailure + "）");
-      }
-      return;
-    }
-    try { process.kill(pid, "SIGKILL"); }
-    catch { /* Confirm liveness independently, including access denied. */ }
-    if (!await waitForExit(1000) || unverifiedTree) {
-      throw new LifecycleStopError("无法终止核心操作进程 " + pid + "（taskkill " + (taskkillFailure ?? "退出后进程仍存活") + "）");
-    }
-    return;
-  }
-  // fix-51d G4-01 (Layer A): the core operation child leads its own group, but a
-  // detached grandchild leads a SEPARATE group that -pid alone cannot reach. Sweep
-  // the full descendant tree via ps BFS (shared with cli-process) before signalling.
-  const targets = posixTreeTargets(pid);
-  signalPosixTargets(targets, pid, "SIGTERM");
-  // fix 224-A / AE-01: never treat "root group gone" as "tree gone". A fast-exiting root
-  // empties its own group at once while a detached grandchild (own PGID, first snapshot)
-  // may ignore SIGTERM. Wait for every tracked PID/PGID, escalate to SIGKILL on survivors,
-  // then confirm every target of the escalation set is gone. Timely exits return at once.
-  const waitForTargetsExit = async (tracked: PosixTreeTargets | null, ms: number) => {
-    const deadline = Date.now() + ms;
-    while (posixTreeAlive(pid, tracked) && Date.now() < deadline) await delay(40);
-    return !posixTreeAlive(pid, tracked);
-  };
-  if (await waitForTargetsExit(targets, 1500)) return;
-  // fix 220-A / AE-Z2-01-R1: escalation is the first snapshot ∪ live-root rescan, never a
-  // rescan-only replacement (a re-parented detached grandchild may be missing from rescan).
-  const rootAlive = pidAlive(pid);
-  const rescan = rootAlive ? posixTreeTargets(pid) : null;
-  const escalation = resolvePosixEscalationTargets(rootAlive, rescan, targets);
-  signalPosixTargets(escalation, pid, "SIGKILL");
-  // The resolver returns the first snapshot (∪ rescan while the root was alive), so this
-  // confirmation covers both the original targets and descendants only the rescan saw.
-  if (!await waitForTargetsExit(escalation, 1000)) {
-    throw new LifecycleStopError("无法确认核心操作进程树 " + pid + " 已终止");
-  }
-}
-
+/**
+ * Dispatch 229-2: core lifecycle child runner. Termination is delegated to the single shared
+ * async driver terminateAsync (never terminateSync, never an inline ps BFS / taskkill).
+ * Normal exit keeps its existing behaviour: only if a POSIX root process group is still alive
+ * does close trigger the same termination engine to reap leftovers.
+ */
 function childOutput(
   command: string, args: string[], opts: EvolverCoreLifecycleOptions, label: string, readJson: boolean,
   windowsVerbatimArguments = false,
@@ -301,19 +212,29 @@ function childOutput(
     let stderr = Buffer.alloc(0);
     let bytes = 0;
     let stopped: "abort" | "timeout" | "overflow" | undefined;
-    let stopping: Promise<void> | undefined;
+    let termination: Promise<TerminationOutcome> | undefined;
     let stopError: unknown;
-    let exited = false;
-    let drainTimer: ReturnType<typeof setTimeout> | undefined;
     let spawnError: NodeJS.ErrnoException | undefined;
+    let settled = false;
     const destroyPipes = () => {
-      child.stdout.destroy();
-      child.stderr.destroy();
+      try { child.stdout.destroy(); } catch { /* pipes may already be closed */ }
+      try { child.stderr.destroy(); } catch { /* pipes may already be closed */ }
     };
     const cleanup = () => {
       clearTimeout(timer);
-      clearTimeout(drainTimer);
       opts.signal?.removeEventListener("abort", onAbort);
+    };
+    const succeed = (value: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
     };
     const stoppedError = () => {
       if (stopError) return stopError;
@@ -321,33 +242,29 @@ function childOutput(
       if (stopped === "timeout") return new Error(label + "超时，请刷新状态确认实际结果");
       if (stopped === "overflow") return new Error(label + "输出超出限制，请刷新状态确认实际结果");
     };
-    const reap = () => {
-      if (child.pid !== undefined) stopping ??= stopTree(child.pid).catch((error) => {
-        stopError = error;
-        // A surviving process might never emit close. Surface the stop failure
-        // instead of hanging the lifecycle queue indefinitely.
-        cleanup();
-        destroyPipes();
-        child.unref();
-        reject(error);
-      });
-    };
-    const guardPipeDrain = () => {
-      if (!exited || !stopped || drainTimer) return;
-      // Descendants may retain the inherited handles even after the child exits.
-      drainTimer = setTimeout(() => {
-        destroyPipes();
-        void Promise.resolve(stopping).then(() => {
-          cleanup();
-          reject(stoppedError() ?? new Error(label + "未能确认输出流已关闭"));
+    const reap = (reason: StopReason) => {
+      if (child.pid === undefined || termination) return;
+      const pid = child.pid;
+      termination = terminateAsync(pid, { reason })
+        .then((outcome) => outcome, (): TerminationOutcome => ({ ok: false, reason: "ps_unavailable" }))
+        .then((outcome) => {
+          if (!outcome.ok && !stopError) {
+            stopError = new LifecycleStopError("无法确认核心操作进程树 " + pid + " 已终止（" + outcome.reason + "）");
+          }
+          // On timeout/abort/overflow reject only after the termination driver has a terminal Outcome.
+          // Unconfirmed is surfaced explicitly even if the child never emits close.
+          if (stopped) {
+            destroyPipes();
+            try { child.unref(); } catch { /* already closed */ }
+            fail(stoppedError() ?? new Error(label + "未能确认输出流已关闭"));
+          }
+          return outcome;
         });
-      }, 500);
     };
     const stop = (reason: NonNullable<typeof stopped>) => {
       if (stopped) return;
       stopped = reason;
-      reap();
-      guardPipeDrain();
+      reap(reason);
     };
     const onAbort = () => stop("abort");
     const timer = setTimeout(() => stop("timeout"), opts.timeoutMs ?? TIMEOUT_MS);
@@ -363,18 +280,18 @@ function childOutput(
       stderr = Buffer.concat([stderr, chunk.subarray(-MAX_GIT_STDERR_BYTES)]).subarray(-MAX_GIT_STDERR_BYTES);
     });
     child.once("error", (error: NodeJS.ErrnoException) => { spawnError = error; });
-    child.once("exit", () => {
-      exited = true;
-      guardPipeDrain();
-    });
     child.once("close", (code, signal) => {
       void (async () => {
-        clearTimeout(timer);
-        clearTimeout(drainTimer);
-        if (!IS_WINDOWS && child.pid !== undefined && signalGroup(child.pid, 0)) reap();
-        // On Windows wait for taskkill as well as close. On POSIX close alone
-        // does not prove that a descendant which closed its pipes has stopped.
-        await stopping;
+        // Preserve existing core-lifecycle behaviour: a normal POSIX close whose root group still has
+        // members triggers the same termination engine to reap leftovers; Windows/empty group do not.
+        if (!IS_WINDOWS && stopped === undefined && child.pid !== undefined) {
+          let groupAlive = false;
+          try { process.kill(-child.pid, 0); groupAlive = true; }
+          catch (error) { groupAlive = (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+          if (groupAlive) reap("unknown");
+        }
+        if (termination) await termination;
+        if (settled) return;
         const error = stoppedError();
         if (error) throw error;
         if (readJson && !spawnError && !signal && code !== null) {
@@ -391,11 +308,10 @@ function childOutput(
         throw Object.assign(new Error(label + "未完成（退出状态 " + String(spawnError?.code ?? code ?? signal ?? "未知") + "）" +
           (detail ? "：" + detail : "")),
           { exitCode: spawnError ? undefined : code });
-      })().finally(cleanup).then(resolve, reject);
+      })().then(succeed, fail);
     });
   });
 }
-
 export function cleanDetail(value: string, sources: (string | undefined)[] = []): string {
   const variants = new Set<string>();
   for (const source of sources) {
@@ -498,28 +414,25 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   }
   if (known) out = out.replace(known, "[来源地址]");
   out = out.replace(/[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi, "[来源地址]");
-  // Dispatch 207-D (AE-01): every production error/warning/log/notification funnel ends here,
-  // so ordinary e-mails are masked with the same shared linear scanner and placeholder as the
-  // root CLI. Redaction stays before the strict 800-char cap (marker counted inside the limit).
-  // Dispatch 215-A (EMAIL-01): the 213-M shared master trims trailing `.`/`-` before TLD
-  // validation, so the former narrow sentence-end dot workaround and the credential-first
-  // pre-pass are gone: one pass orders structured credentials -> whole e-mails (including long
-  // local parts / domain labels) -> broad long-secret runs, exactly like the root CLI.
+  // Dispatch 229-1: the single shared funnel owns the final redaction and cap. AE declares its
+  // internal/private network policy explicitly; there is no repo-local post pass or manual slice.
+  // The cap runs last with its marker counted inside the 800-char limit.
   out = redactPrivateText(out, {
     mode: "all",
     homeDirs: [],
     redactEmails: true,
     emailPlaceholder: EMAIL_PLACEHOLDER,
+    network: {
+      internalHosts: true,
+      ipv4: "private",
+      ipv6: "private",
+      internalHostPlaceholder: "<INTERNAL_HOST>",
+      ipv4Placeholder: "<IP>",
+      ipv6Placeholder: "<INTERNAL_HOST>",
+    },
+    maxLength: 800,
+    truncationMarker: "…",
   });
-  // AE-R1 (dispatch 228-A): after the shared master has masked whole e-mails, append the
-  // private/internal network pass; the strict 800-char cap runs LAST so a hostname/IP that
-  // straddles the boundary can never leak a raw prefix into bridge details.
-  out = maskPrivateNetworkIdentifiers(out, {
-    hostPlaceholder: "<INTERNAL_HOST>",
-    ipPlaceholder: "<IP>",
-    ipv6Placeholder: "<INTERNAL_HOST>",
-  });
-  if (out.length > 800) out = out.slice(0, 799) + "…";
   return out.trim();
 }
 

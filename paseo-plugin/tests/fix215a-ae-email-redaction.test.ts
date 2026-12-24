@@ -1,11 +1,10 @@
 /**
- * Dispatch 215-A (EMAIL-01) — AE plugin email coverage after syncing the 213-M
- * shared master. Every production exit below is imported as-is; assertions are
- * synthetic addresses only and lock: trailing `.`/`-`/ellipsis, Markdown,
- * backticks, CJK adjacency, long local parts / domain labels mask whole while
- * preserving punctuation; the 800-char cap never leaks a fragment; asset
- * multipliers and semver coordinates stay readable; functional marks[].email
- * business data stays untouched.
+ * Dispatch 215-A (EMAIL-01) — AE plugin coverage under the 229-1 560-vector master.
+ * Every production exit below is imported as-is; assertions are synthetic only and lock:
+ * U1 fixed closed boundary (`.`/`-`/ellipsis/Markdown/backticks/glued Han swallowed with the
+ * whole address), long local parts/labels, 800-char cap, and U2/P2 (asset multipliers mask
+ * whole; only the sole allowed package-coordinate form stays readable). Functional
+ * marks[].email business data stays untouched; privacy no-leak assertions are preserved.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -17,26 +16,28 @@ const BOB = "bob@example.org";
 const PLACEHOLDER = "[邮箱已隐藏]";
 const OPTIONS = { evolverHome: "D:\\Evolver Data\\合成 测试目录", cliPath: "D:\\Evolver Data\\合成 测试目录\\bin\\evolver.js" };
 
-test("EMAIL-01 (215-A): AE cleanBridgeDetail masks sentence-final/dash/ellipsis/Markdown/CJK-adjacent and long-label emails completely", () => {
+test("EMAIL-01 (215-A) under 229-1 U1: AE cleanBridgeDetail masks sentence-final/dash/ellipsis/Markdown/CJK-adjacent and long-label emails completely", () => {
   const longLocal = `${"a".repeat(36)}@example.com`;
   const longLocal64 = `${"a".repeat(64)}@example.com`;
   const longLabel = `${ALICE.slice(0, 5)}@${"d".repeat(40)}.example.com`;
   const cases: Array<[string, string]> = [
-    [`SMTP rejected ${ALICE}.`, `SMTP rejected ${PLACEHOLDER}.`],
-    [`SMTP rejected ${ALICE}-`, `SMTP rejected ${PLACEHOLDER}-`],
-    [`SMTP rejected ${ALICE}...`, `SMTP rejected ${PLACEHOLDER}...`],
-    [`**${ALICE}.**`, `**${PLACEHOLDER}.**`],
-    ["`" + ALICE + ".`", "`" + PLACEHOLDER + ".`"],
-    [`联系 ${ALICE}.谢谢`, `联系 ${PLACEHOLDER}.谢谢`],
-    [`“${ALICE}.”`, `“${PLACEHOLDER}.”`],
-    [`${ALICE}.— next`, `${PLACEHOLDER}.— next`],
-    [`first ${ALICE}. second ${BOB}- done`, `first ${PLACEHOLDER}. second ${PLACEHOLDER}- done`],
-    [`o'brien@example.com.`, `${PLACEHOLDER}.`],
-    [`alice!@example.com.`, `${PLACEHOLDER}.`],
-    [`contact ${longLocal}.`, `contact ${PLACEHOLDER}.`],
-    [`contact ${longLocal64}.`, `contact ${PLACEHOLDER}.`],
-    [`contact ${longLabel}.`, `contact ${PLACEHOLDER}.`],
-    [`user@163.com.`, `${PLACEHOLDER}.`],
+    // 229-1 U1: these dots/dashes/asterisks/single-quote/backtick-left/glued Han are outside
+    // the fixed closed boundary and are swallowed with the address (old kept punctuation invalid).
+    [`SMTP rejected ${ALICE}.`, `SMTP rejected ${PLACEHOLDER}`],
+    [`SMTP rejected ${ALICE}-`, `SMTP rejected ${PLACEHOLDER}`],
+    [`SMTP rejected ${ALICE}...`, `SMTP rejected ${PLACEHOLDER}`],
+    [`**${ALICE}.**`, PLACEHOLDER],
+    ["`" + ALICE + ".`", PLACEHOLDER + "`"],
+    [`联系 ${ALICE}.谢谢`, `联系 ${PLACEHOLDER}`],
+    [`“${ALICE}.”`, `“${PLACEHOLDER}”`],
+    [`${ALICE}.— next`, `${PLACEHOLDER} next`],
+    [`first ${ALICE}. second ${BOB}- done`, `first ${PLACEHOLDER} second ${PLACEHOLDER} done`],
+    [`o'brien@example.com.`, PLACEHOLDER],
+    [`alice!@example.com.`, PLACEHOLDER],
+    [`contact ${longLocal}.`, `contact ${PLACEHOLDER}`],
+    [`contact ${longLocal64}.`, `contact ${PLACEHOLDER}`],
+    [`contact ${longLabel}.`, `contact ${PLACEHOLDER}`],
+    [`user@163.com.`, PLACEHOLDER],
   ];
   for (const [raw, expected] of cases) {
     const out = cleanBridgeDetail(raw, OPTIONS);
@@ -63,16 +64,23 @@ test("EMAIL-01 (215-A): AE cleanBridgeDetail masks before the strict 800-char ca
   }
 });
 
-test("EMAIL-01 (215-A): AE cleanBridgeDetail keeps asset multipliers and semver package coordinates readable", () => {
-  for (const raw of [
-    "Cannot decode icon@2x.webp or sprite@3x.png",
-    "Cannot decode assets/icon@2x.png",
-    "Cannot resolve package left-pad@1.3.0-rc from registry",
-    "mypkg@1.2.3-rc.1",
-  ]) {
+test("EMAIL-01 (215-A) under 229-1 U2/P2: non-package @ tokens mask whole while only allowed P2 coordinates stay readable", () => {
+  const masked: Array<[string, string]> = [
+    ["Cannot decode icon@2x.webp or sprite@3x.png", `Cannot decode ${PLACEHOLDER} or ${PLACEHOLDER}`],
+    ["Cannot decode assets/icon@2x.png", `Cannot decode ${PLACEHOLDER}`],
+    ["clip@2x.mov", PLACEHOLDER],
+  ];
+  for (const [raw, expected] of masked) {
+    const out = cleanBridgeDetail(raw, OPTIONS);
+    assert.equal(out, expected, `229-1 U2 whole mask for ${raw}`);
+    assert.ok(!out.includes("@") && !/[a-z0-9]{2,}\.(?:webp|png|mov)/i.test(out), `no asset fragment survives: ${out}`);
+    assert.equal(cleanBridgeDetail(out, OPTIONS), out, `idempotent: ${raw}`);
+  }
+  for (const raw of ["Cannot resolve package left-pad@1.3.0-rc from registry", "mypkg@1.2.3-rc.1"]) {
     const out = cleanBridgeDetail(raw, OPTIONS);
     assert.equal(out, raw);
     assert.ok(!out.includes(PLACEHOLDER));
+    assert.equal(cleanBridgeDetail(out, OPTIONS), out);
   }
 });
 
@@ -96,9 +104,10 @@ test("EMAIL-01 (215-A): AE marks[].email stays functional business data while di
   assert.equal(kept.marks[0]!.reason, "eligibility");
   assert.equal(kept.marks[0]!.markedAt, "2026-12-24T00:00:00.000Z");
   assert.equal(kept.marks[0]!.runId, "run-215a");
-  assert.equal(kept.marks[0]!.detail, `marked after quota failure for ${PLACEHOLDER}.`);
+  // 229-1 U1: the sentence-final dot is outside the closed boundary and is swallowed with the address.
+  assert.equal(kept.marks[0]!.detail, `marked after quota failure for ${PLACEHOLDER}`);
   assert.equal(kept.provider.reason, "fixture provider ready");
-  assert.equal(kept.error, `provider note for ${PLACEHOLDER}.`);
+  assert.equal(kept.error, `provider note for ${PLACEHOLDER}`);
   for (const fragment of ["bob@", "bob", "example.org"]) {
     assert.ok(!kept.marks[0]!.detail.includes(fragment), `mark detail leaked ${fragment}`);
   }

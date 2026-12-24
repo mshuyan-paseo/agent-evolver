@@ -38,7 +38,6 @@ import {
 import { fingerprintPackTree, fingerprintReviewBundle, reviewArtifactStem, sha256 } from "./review-content.js";
 import { ForwardRevertValidationError, reversePackTree, singleRevertedVersion, type InverseChoices } from "./forward-revert.js";
 import { redactPrivateText } from "../generated/private-text-redaction.js";
-import { maskPrivateNetworkIdentifiers } from "../utils/private-network.js";
 export { fingerprintPackTree } from "./review-content.js";
 
 export function assertPublishBranch(packDir: string, branch?: string): void {
@@ -319,38 +318,26 @@ export function publishStagedPack(packDir: string, stagingDir: string, opts: Pub
  * exact same sanitizer before writing `.evolver/manifest.json` (PK-F7).
  */
 export function sanitizePublicRollbackReason(reason: string): string {
-  // Dispatch 144: path/credential/email recognition is delegated to the shared master.
-  // PEM blocks are not covered by the shared credential rules yet, so keep the existing
-  // whole-block mask as a repo-specific pre-step (same placeholder).
-  // Dispatch 228-A (AE-R2): e-mail addresses on internal domains/IP literals must reach the
-  // shared funnel intact so the WHOLE address becomes <email>; pre-masking their domain used to
-  // leave `alice@<host>` / `alice@[<ip>]` in public manifests. The shared path scanner is
-  // greedy across spaces, so non-e-mail network tokens are boundary-guarded first (identical
-  // placeholders terminate the scan, and e-mail-adjacent tokens are skipped), then the shared
-  // funnel masks paths/credentials/whole e-mails, and finally the post pass masks whatever
-  // network identifiers remain.
-  const prepared = reason
-    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "<redacted>");
-  const guarded = maskPrivateNetworkIdentifiers(prepared, {
-    hostPlaceholder: "<host>",
-    ipPlaceholder: "<ip>",
-    ipv6Placeholder: "<ip>",
-    skipEmailAdjacent: true,
-  });
-  const cleaned = redactPrivateText(guarded, {
+  // Dispatch 229-1: no repo-local PEM pre-pass, network guard or post pass. The shared master
+  // receives AE's declarative network policy and the legacy public placeholder vocabulary in
+  // one call (PEM -> paths -> credentials -> whole e-mails -> network -> heuristics -> trim).
+  const cleaned = redactPrivateText(reason, {
     mode: "all",
     placeholder: "<path>",
     homePlaceholder: "<path>",
     credentialPlaceholder: "<redacted>",
     redactEmails: true,
     emailPlaceholder: "<email>",
+    network: {
+      internalHosts: true,
+      ipv4: "private",
+      ipv6: "private",
+      internalHostPlaceholder: "<host>",
+      ipv4Placeholder: "<ip>",
+      ipv6Placeholder: "<ip>",
+    },
   }).trim();
-  const masked = maskPrivateNetworkIdentifiers(cleaned, {
-    hostPlaceholder: "<host>",
-    ipPlaceholder: "<ip>",
-    ipv6Placeholder: "<ip>",
-  });
-  return masked || "Automated rollback";
+  return cleaned || "Automated rollback";
 }
 
 export function rollbackPack(

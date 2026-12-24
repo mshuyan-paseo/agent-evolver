@@ -195,9 +195,16 @@ test("push errors are classified across transports without returning credentials
   }
 });
 
-test("AE-03 redactRemoteText keeps an SCP host visible while hiding its transport username", () => {
-  assert.equal(redactRemoteText("git@github.com:org/repo.git"), "***@github.com:org/repo.git");
-  assert.equal(redactRemoteText("deploy@gitlab.internal:team/rules.git"), "***@gitlab.internal:team/rules.git");
+test("229-1 U7 redactRemoteText formats SCP remotes as structured host-only and never surfaces username or path", () => {
+  assert.equal(redactRemoteText("git@github.com:org/repo.git"), "github.com");
+  assert.equal(redactRemoteText("deploy@gitlab.internal:team/rules.git"), "gitlab.internal");
+  for (const raw of ["git@github.com:org/repo.git", "deploy@gitlab.internal:team/rules.git"]) {
+    const out = redactRemoteText(raw);
+    assert.ok(!out.includes("@") && !out.includes(":") && !out.includes("/"), `host-only token: ${out}`);
+    for (const secret of ["git@", "deploy@", "org/repo", "team/rules", "***"]) {
+      assert.ok(!out.includes(secret), `structured SCP formatter leaked ${secret}: ${out}`);
+    }
+  }
   // A user-less SCP remote was already host-visible and stays byte-identical.
   assert.equal(redactRemoteText("git.example.invalid:team/rules.git"), "git.example.invalid:team/rules.git");
   // URL forms and ordinary e-mail addresses are not SCP remotes.
@@ -217,22 +224,20 @@ test("AE-03 redactRemoteText still masks URL tokens/passwords, token usernames, 
     "https://***@github.com/org/repo.git",
   );
   const tokenUser = redactRemoteText("ghp_fixtureTokenSecret1234567890@github.com:org/repo.git");
-  assert.equal(tokenUser, "***@github.com:org/repo.git");
-  assert.doesNotMatch(tokenUser, /fixtureTokenSecret/);
+  assert.equal(tokenUser, "github.com", "structured SCP path returns only the host token");
+  assert.doesNotMatch(tokenUser, /fixtureTokenSecret|ghp_|@|org\/repo/);
   const query = redactRemoteText("git@github.com:org/repo.git?token=fixtureQuerySecret");
-  assert.ok(query.includes("github.com:org/repo.git"));
-  assert.doesNotMatch(query, /fixtureQuerySecret/);
+  assert.equal(query, "github.com");
+  assert.doesNotMatch(query, /fixtureQuerySecret|org\/repo|token=|\?/);
   const pathToken = redactRemoteText("git@github.com:org/private/ghp_fixturePathSecret1234567890/repo.git");
-  assert.ok(pathToken.startsWith("***@github.com:org/private/"));
-  assert.doesNotMatch(pathToken, /fixturePathSecret/);
+  assert.equal(pathToken, "github.com");
+  assert.doesNotMatch(pathToken, /fixturePathSecret|ghp_|org\/private|repo\.git/);
   const embeddedEmail = redactRemoteText("git@github.com:org/ops@example.com/repo.git");
-  // 218-A / 217-M master (Z2-SHARED-03): RFC 5322 atext includes `/`, so an embedded email
-  // glued after a SCP-style path segment is scanned together with that segment and safely
-  // over-masks `org/ops@example.com` as a whole. The transport host prefix and repo suffix
-  // survive and no address fragment leaks; ordinary SCP remotes without `@` are unchanged.
-  assert.ok(embeddedEmail.startsWith("***@github.com:"), `host prefix stays: ${embeddedEmail}`);
-  assert.ok(embeddedEmail.endsWith("/repo.git"), `repo suffix stays: ${embeddedEmail}`);
-  assert.doesNotMatch(embeddedEmail, /ops@example\.com/);
+  // 229-1 U7: SCP formatting is structural (host only) and never passes through the general
+  // redactor. Token usernames, query secrets, path tokens and embedded e-mails in the path
+  // cannot survive because no path/query byte is emitted at all.
+  assert.equal(embeddedEmail, "github.com");
+  assert.doesNotMatch(embeddedEmail, /ops@example\.com|example\.com|org\/|repo\.git|@/);
 });
 
 test("AE-03 push-check guidance names the real SCP host and display keeps it for common Git hosts", (t) => {
@@ -246,10 +251,11 @@ test("AE-03 push-check guidance names the real SCP host and display keeps it for
   });
   assert.equal(result.code, "auth_required");
   assert.equal(result.protocol, "ssh");
-  assert.equal(result.remoteDisplay, "***@github.com:org/rules.git");
-  assert.ok(result.detail.includes("***@github.com:org/rules.git"), "detail must show the real host");
+  assert.equal(result.remoteDisplay, "github.com", "229-1 U7: structured SCP display exposes only the host");
+  assert.ok(result.detail.includes("github.com"), "detail must show the real host");
   assert.ok(result.guidance?.includes("请在 github.com 配置本机 SSH 公钥"), "guidance must name github.com instead of a masked placeholder: " + result.guidance);
   assert.ok(!result.detail.includes("git@github.com"), "the transport username must not be printed verbatim");
+  assert.doesNotMatch(result.detail, /org\/rules\.git|\*\*\*@github\.com/, "SCP path and old ***@host:path shape must not be emitted");
 });
 
 test("origin push endpoint and early repository failures have accurate sanitized results", (t) => {

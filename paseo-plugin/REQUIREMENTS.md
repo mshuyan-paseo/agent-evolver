@@ -1,7 +1,8 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-24`（派单 228-A 阶段二，两仓基线 dev `8a4dff1` / 根与插件 v0.14.2：阶段一 AE-R1/R2/R3/R4 已随本阶段提交推送 `origin dev`，不改版本号/不发版/不装插件。阶段二：`isEmailAdjacent` 边界正则改为 `/@(?:\[(?:IPv6:)?|(?:[A-Za-z0-9_-]+\.)*)$/i` 覆盖 `alice@[IPv6:fe80::1]` 等带标签 IPv6 域字面量（旧谓词红→新谓词绿，公开回滚输出整封 `<email>`）；执行 `node scripts/sync-gates.mjs --apply --repos agent-evolver,antigravity-accounts` 仅精准同步两仓 228-M 母版（SHA-256 `13a1fb26…`，487 条向量 `a494b1f3…`），根 `npm run build` 重建 `src/generated/private-text-redaction.ts`（`a50b0400…`）与 `dist/` 且 `sync-shared-redaction --check` PASS；真实 `dist/cli.js` 顶层 catch、`context.warn` 与插件 `cleanDetail` 对合成闭合 PEM（含 12 字 `<32` 末行）与未闭合截断 PEM 整块遮蔽、零头尾/末行泄漏；向量计数测试 475→487 并更新标题（逐条说明见 REQ-21）；阶段一关于 PEM 复验的暂留说明已全部清除。前次 224-A 阶段二，基线 dev `ff78e95` / 根与插件 v0.14.2：经 `sync-gates --apply --repos agent-evolver,antigravity-accounts` 精准同步 224-M 共享脱敏母版到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`（475 条向量，444→475）；根 `npm run build` 经 `scripts/sync-shared-redaction.mjs` 重建 `src/generated/private-text-redaction.ts` 并重编 `dist/`，插件/根现有脱敏与向量测试更新计数与标题后全部保持绿；仅提交并推送 `origin dev`，不改版本号（根与插件保持 `0.14.2`）。前次 224-A 阶段一：AE-01 `paseo-plugin/server/core-lifecycle.ts` `stopTree` 不再以“根进程组已退出”跳过 SIGKILL 升级，改为等待首次快照全部 PID/PGID 退出，宽限期后对“首次快照 ∪ 根存活时重扫”升级并再次确认全部退出，否则抛 `LifecycleStopError`；新增行为级 `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` 6 条先红后绿，并横扫根与插件其他终止入口确认无同类门控；仅改工作树不提交/不推送，真实 Linux 复测待主控；前次 220-A 阶段二：经 `sync-gates --apply` 同步 220-M 共享脱敏母版（SHA-256 `f165b1e5…`，444 条向量）到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`，根生成副本与 `dist/` 由 `npm run build` 重建；插件 `cleanBridgeDetail` 与根 CLI `redactCliErrorText` 经真实生产出口补齐 220-M 回归（引号内含 @ 整封、域字面量、`alice@example.网站优化` 保留“优化”、`alice@example.mov` 整封、`clip@2x.mov` 原样可读），旧 217-M 副本先红、同步后绿；向量计数断言/标题更新 444，全套门禁通过并推 `origin dev`；版本保持根/插件 `0.14.2`。前次 220-A 阶段一：AE-Z2-01-R1 并集树杀与 AE-CLI-01 init 告警漏斗；218-A：217-M 同步）
+- 最后更新：`2026-12-25`（派单 229-2 阶段二，基线 dev `18ba669` / 根与插件 `0.14.2`：R85 229-2 唯一进程树终止接入已审核通过；本阶段仅对 `agent-evolver` 执行 `node scripts/sync-gates.mjs --apply --repos agent-evolver` 精准同步最终 229-1 母版 `70c3f6ab…`（76,101 B）与 560 条向量 `dcb110af…`，删除根/插件两份 `private-network.ts`，根 `safe-error-text`、`publish.sanitizePublicRollbackReason` 与插件 `core-lifecycle.cleanDetail` 改为单次共享母版调用并显式声明 `network`（内网域名/私网 IPv4/IPv6 占位与严格 800 字母版 cap，不再有仓库 pre/post 或手切）；`push-check` SCP 改结构化只显示主机（U7）；旧 collector（U6）保留独立实现为待办；根 `npm run build` 重建 `src/generated/private-text-redaction.ts`/`tree-termination.ts` 与 `dist/`，两套同步 `--check` PASS；测试/计数/标题按 U1/U2 更新至 560 且不删减隐私断言；四类已知边界与 229-1 完整记录见 REQ-23。经正常提交推送 `origin/dev` 后，全量测试由主控分流到家-pc/笔记本执行，本阶段未跑旧 suite-lock/全量/发版/重载。）
+- 前次更新：`2026-12-24`（派单 228-A 阶段二，两仓基线 dev `8a4dff1` / 根与插件 v0.14.2：阶段一 AE-R1/R2/R3/R4 已随本阶段提交推送 `origin dev`，不改版本号/不发版/不装插件。阶段二：`isEmailAdjacent` 边界正则改为 `/@(?:\[(?:IPv6:)?|(?:[A-Za-z0-9_-]+\.)*)$/i` 覆盖 `alice@[IPv6:fe80::1]` 等带标签 IPv6 域字面量（旧谓词红→新谓词绿，公开回滚输出整封 `<email>`）；执行 `node scripts/sync-gates.mjs --apply --repos agent-evolver,antigravity-accounts` 仅精准同步两仓 228-M 母版（SHA-256 `13a1fb26…`，487 条向量 `a494b1f3…`），根 `npm run build` 重建 `src/generated/private-text-redaction.ts`（`a50b0400…`）与 `dist/` 且 `sync-shared-redaction --check` PASS；真实 `dist/cli.js` 顶层 catch、`context.warn` 与插件 `cleanDetail` 对合成闭合 PEM（含 12 字 `<32` 末行）与未闭合截断 PEM 整块遮蔽、零头尾/末行泄漏；向量计数测试 475→487 并更新标题（逐条说明见 REQ-21）；阶段一关于 PEM 复验的暂留说明已全部清除。前次 224-A 阶段二，基线 dev `ff78e95` / 根与插件 v0.14.2：经 `sync-gates --apply --repos agent-evolver,antigravity-accounts` 精准同步 224-M 共享脱敏母版到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`（475 条向量，444→475）；根 `npm run build` 经 `scripts/sync-shared-redaction.mjs` 重建 `src/generated/private-text-redaction.ts` 并重编 `dist/`，插件/根现有脱敏与向量测试更新计数与标题后全部保持绿；仅提交并推送 `origin dev`，不改版本号（根与插件保持 `0.14.2`）。前次 224-A 阶段一：AE-01 `paseo-plugin/server/core-lifecycle.ts` `stopTree` 不再以“根进程组已退出”跳过 SIGKILL 升级，改为等待首次快照全部 PID/PGID 退出，宽限期后对“首次快照 ∪ 根存活时重扫”升级并再次确认全部退出，否则抛 `LifecycleStopError`；新增行为级 `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` 6 条先红后绿，并横扫根与插件其他终止入口确认无同类门控；仅改工作树不提交/不推送，真实 Linux 复测待主控；前次 220-A 阶段二：经 `sync-gates --apply` 同步 220-M 共享脱敏母版（SHA-256 `f165b1e5…`，444 条向量）到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`，根生成副本与 `dist/` 由 `npm run build` 重建；插件 `cleanBridgeDetail` 与根 CLI `redactCliErrorText` 经真实生产出口补齐 220-M 回归（引号内含 @ 整封、域字面量、`alice@example.网站优化` 保留“优化”、`alice@example.mov` 整封、`clip@2x.mov` 原样可读），旧 217-M 副本先红、同步后绿；向量计数断言/标题更新 444，全套门禁通过并推 `origin dev`；版本保持根/插件 `0.14.2`。前次 220-A 阶段一：AE-Z2-01-R1 并集树杀与 AE-CLI-01 init 告警漏斗；218-A：217-M 同步）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -33,15 +34,15 @@
   5. Worker 在 spawn 后阻塞超过主线程 3s 兜底窗口（pid 尚未公布、spawning 标志置位）时，主线程不得直接 terminate Worker，须 grace 等待其公布 pid 后树杀或等其自杀至终态；已 spawn 的 detached 执行器绝不留孤儿（极端永久阻塞时 POSIX 兜底扫本进程后代，绝不误杀自身）。
 - 验证级别：`hybrid`
 - 自动化验证：
-  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: root exits on SIGTERM while a detached grandchild ignores it — SIGKILL still reaches the first snapshot and stopTree only resolves once it is gone`
-  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: waits for a slow-but-tracked grandchild instead of returning when the root group empties`
-  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: a target that survives SIGKILL makes stopTree reject after confirmation`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 (原 #1): root exits on SIGTERM while a detached grandchild ignores it — SIGKILL still reaches first snapshot and only resolves once it is gone`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 (原 #2): waits for a slow-but-tracked grandchild instead of returning when the root group empties`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 (原 #3): a target that survives SIGKILL makes outcome explicitly unconfirmed after confirmation`
   - `tests/fix4-plugin-evolution-cancel.test.ts` :: `an external abort cancels the running evolution`
   - `tests/fix4-plugin-cli-tree-kill.test.ts` :: `timeout kills the direct child AND the grandchild tree`
   - `tests/fix4-plugin-cli-tree-kill.test.ts` :: `timeout kills a DETACHED grandchild`
-  - `tests/fix51d-posix-tree.test.ts` :: `collectPosixTree collects a multi-level detached tree`
-  - `tests/fix51d-posix-tree.test.ts` :: `never targets self PID, self PGID`
-  - `../test/fix51d-proc-ppid.test.ts` :: `parentDeathDetected: POSIX re-parenting aborts`
+  - `tests/fix51d-posix-tree.test.ts` :: `G4-01 captureClosure collects a multi-level detached tree; signalPlan targets descendant groups and all fallback PIDs`
+  - `tests/fix51d-posix-tree.test.ts` :: `G4-01 captureClosure/signalPlan never target self PID, self PGID, or pid/pgid <= 1`
+  - `../test/fix51d-proc-ppid.test.ts` :: `G4-01B parentDeathDetected: POSIX re-parenting aborts, same ppid / init / Windows do not`
   - `../test/fix4-evolve-proc-tree.test.ts` :: `EN-E1 timeout kills the WHOLE tree: direct spawn`
   - `../test/fix4-evolve-proc-tree.test.ts` :: `parent death mid-run (ppid change) aborts and kills the runner`
   - `../test/fix4-evolve-proc-tree.test.ts` :: `parent death BEFORE spawn never leaves an orphan runner`
@@ -266,7 +267,7 @@
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: cleanBridgeContent masks quoted space paths in the home and configured private dirs`
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: cleanBridgeContent keeps non-home example paths (existing policy unchanged)`
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: text redaction keeps URLs, MIME words and commands (no over-mask regressions)`
-- `tests/d144-redaction.test.ts` :: `D144: all 487 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+- `tests/d144-redaction.test.ts` :: `D144: all 560 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-01: quoted apostrophe, bracket and multi-word paths are masked whole in errors`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-01 content: long display content masks quoted apostrophe home/source paths`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-02: known-source replacement happens after whole quoted path masking`
@@ -285,8 +286,8 @@
   - `tests/fix154-ae-result-sanitize.test.ts` :: `AE-02 evolver.inspect approval prose is redacted content without 800-char truncation or spawn replacement`
   - `tests/fix154-ae-result-sanitize.test.ts` :: `AE-02 evolver.project review summaries and titles are complete redacted content`
   - `tests/fix154-ae-result-sanitize.test.ts` :: `sweep: evolver.project keeps rollback snapshot tags and legacy review artifact paths for round trips`
-  - `tests/fix154-ae-result-sanitize.test.ts` :: `AE-03 SCP-shaped push-check output keeps its host through plugin re-redaction`
-  - `../test/push-check.test.ts` :: `AE-03 redactRemoteText keeps an SCP host visible while hiding its transport username`
+  - `tests/fix154-ae-result-sanitize.test.ts` :: `229-1 U7 SCP-shaped push-check host-only output keeps its host through plugin re-redaction`
+  - `../test/push-check.test.ts` :: `229-1 U7 redactRemoteText formats SCP remotes as structured host-only and never surfaces username or path`
   - `../test/push-check.test.ts` :: `AE-03 redactRemoteText still masks URL tokens/passwords, token usernames, query secrets, private paths and embedded e-mails`
   - `../test/push-check.test.ts` :: `AE-03 push-check guidance names the real SCP host and display keeps it for common Git hosts`
   - `tests/fix207d-ae-email-redaction.test.ts` :: `AE-01 cleanBridgeDetail masks ordinary, plus-tag, URL-embedded, colon-note and sentence-final e-mails`
@@ -297,13 +298,13 @@
   - `tests/fix207d-ae-email-redaction.test.ts` :: `AE-01 real CLI stderr failure through syncMethodology masks e-mails`
   - `tests/fix207d-ae-email-redaction.test.ts` :: `AE-01 autoUpgradeManagedCore failure result and failed state log mask e-mails`
   - `tests/fix207d-ae-email-redaction.test.ts` :: `AE-01 report watcher error logs and outgoing report notifications mask e-mails`
-  - `tests/fix215a-ae-email-redaction.test.ts` :: `EMAIL-01 (215-A): AE cleanBridgeDetail masks sentence-final/dash/ellipsis/Markdown/CJK-adjacent and long-label emails completely`
+  - `tests/fix215a-ae-email-redaction.test.ts` :: `EMAIL-01 (215-A) under 229-1 U1: AE cleanBridgeDetail masks sentence-final/dash/ellipsis/Markdown/CJK-adjacent and long-label emails completely`
   - `tests/fix215a-ae-email-redaction.test.ts` :: `EMAIL-01 (215-A): AE cleanBridgeDetail masks before the strict 800-char cap at every straddling boundary`
-  - `tests/fix215a-ae-email-redaction.test.ts` :: `EMAIL-01 (215-A): AE cleanBridgeDetail keeps asset multipliers and semver package coordinates readable`
+  - `tests/fix215a-ae-email-redaction.test.ts` :: `EMAIL-01 (215-A) under 229-1 U2/P2: non-package @ tokens mask whole while only allowed P2 coordinates stay readable`
   - `tests/fix215a-ae-email-redaction.test.ts` :: `EMAIL-01 (215-A): AE marks[].email stays functional business data while diagnostics around it are fully masked`
-  - `../test/fix215a-root-cli-email-redaction.test.ts` :: `EMAIL-01 (215-A): root CLI masks sentence-final/dash/ellipsis/Markdown/CJK-adjacent and long-label emails completely`
+  - `../test/fix215a-root-cli-email-redaction.test.ts` :: `EMAIL-01 (215-A) under 229-1 U1: root CLI masks sentence-final/dash/ellipsis/Markdown/CJK-adjacent and long-label emails completely`
   - `../test/fix215a-root-cli-email-redaction.test.ts` :: `EMAIL-01 (215-A): root CLI masks before the 800-char cap at every straddling boundary`
-  - `../test/fix215a-root-cli-email-redaction.test.ts` :: `EMAIL-01 (215-A): root CLI keeps asset multipliers and semver package coordinates readable`
+  - `../test/fix215a-root-cli-email-redaction.test.ts` :: `EMAIL-01 (215-A) under 229-1 U2/P2: non-package @ tokens mask whole while only allowed P2 package coordinates stay readable`
 
 ### REQ-12：长耗时操作后台化、状态轮询与卸载即取消
 - 状态：`active`
@@ -432,17 +433,17 @@
   4. **AE-Z2-03**：`src/cli.ts` 顶层 catch 改用 `redactCliErrorText`（不再使用旧 `redactText`）；`src/cli/context.ts` `warn` 与 `src/sync/syncer.ts` `emitWarnings` 及 raw warning 注入点统一经 `redactCliErrorText` 脱敏限长。真实 `spawnSync(dist/cli.js, …)` 顶层未知命令覆盖 `alice!@example.com.`、`alice@example.com-please`、`alice@example.中国`、`alice&bob@example.com`、`"alice ops"@example.com` 并保持 `icon@2x.webp` 可读；真实 warn 注入（run-log 持久化失败，错误含带邮箱的私有数据目录路径）确认 Warning 与 Error 均无路径/邮箱明文。长 token 形非法参数值经共享凭据启发式安全过遮为 `[REDACTED]`（`test/v011-phase4-runtime.test.ts` 不再要求 CLI 原样回显该值，仍断言不写入 run log）。
 - 验证级别：`auto`
 - 自动化验证：
-  - `tests/fix218a-ae-email-redaction.test.ts` :: `218-A (217-M master): AE cleanBridgeDetail masks hyphen-suffix, ASCII+IDN, atext and quoted-string emails whole`
-  - `tests/fix218a-ae-email-redaction.test.ts` :: `218-A (217-M master): AE keeps asset multipliers and semver coordinates readable`
+  - `tests/fix218a-ae-email-redaction.test.ts` :: `218-A (217-M master → 229-1 U1): AE cleanBridgeDetail masks hyphen-suffix, ASCII+IDN, atext and quoted-string emails whole`
+  - `tests/fix218a-ae-email-redaction.test.ts` :: `218-A (217-M master) under 229-1 U2/P2: asset multipliers mask whole while only allowed P2 coordinates stay readable`
   - `tests/fix218a-ae-watch-log-dedupe.test.ts` :: `AE-Z2-02 (no-notifications): two failed watch rebuilds with clean read scans log once; the third healthy rebuild re-arms logging`
   - `tests/fix218a-ae-watch-log-dedupe.test.ts` :: `AE-Z2-02 (no-reports): two failed watch rebuilds with clean read scans log once; the third healthy rebuild re-arms logging`
   - `tests/fix218a-ae-watch-log-dedupe.test.ts` :: `AE-Z2-02: a successful poll recovery clears only poll-source keys, never a persisting watch error`
-  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01-R1 pure helpers: escalation is captured ∪ live-root rescan (deduped per list), never less than captured`
-  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01 worker: a fast-exiting root no longer cancels SIGKILL escalation of captured detached grandchildren`
-  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01-R1 worker adversarial: live root + dead middle parent + rescan losing the detached grandchild still SIGKILLs the captured G PGID/PID`
-  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01 worker: a live root whose rescan is unavailable still escalates the first captured snapshot`
-  - `../test/fix218a-root-cli-redaction.test.ts` :: `218-A (217-M master): root redactCliErrorText masks hyphen-suffix, ASCII+IDN, atext and quoted-string emails`
-  - `../test/fix218a-root-cli-redaction.test.ts` :: `218-A (AE-Z2-03): real dist/cli.js top-level unknown command masks every email shape and keeps icon@2x.webp readable`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `229-2 worker source no longer embeds any kill/BFS/escalation implementation`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01 worker → 229-2: timeout calls terminateAsync(pid,{reason:'timeout',onAppend}); root close alone never finalizes`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `229-2 worker source no longer embeds any kill/BFS/escalation implementation`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01 worker → 229-2: Unconfirmed outcome is surfaced explicitly on the original timeout error`
+  - `../test/fix218a-root-cli-redaction.test.ts` :: `218-A (217-M master → 229-1 U1/U2): root redactCliErrorText masks hyphen-suffix, ASCII+IDN, atext and quoted-string emails`
+  - `../test/fix218a-root-cli-redaction.test.ts` :: `218-A (AE-Z2-03) under 229-1 U1/U2: real dist/cli.js top-level unknown command masks every email shape and asset multipliers whole`
   - `../test/fix218a-root-cli-redaction.test.ts` :: `218-A (AE-Z2-03): real dist/cli.js warn-injection path masks private path and email inside run-log failure warnings`
 
 ### REQ-16：派单 220-A 阶段一 进程树 SIGKILL 升级并集、根 CLI init 告警漏斗与同类出口审计
@@ -457,12 +458,12 @@
   5. 根 CLI 直写出口审计：`cli.ts` 顶层 catch、`context.warn`、`syncer.ts` `emitWarnings`、`review.ts`、`pack/project/sync.ts` 部署告警、`launchd-sync-entry.ts` 已走漏斗；`src/evolve/prompts.ts` 未知 signalType 告警（外部证据键）本轮纳入 `redactCliErrorText` 限长；`account-marks.ts` 仅计数摘要、`pack/project/sync.ts` 未托管文件路径与 `rule-credentials.ts` 明文凭据存储位置提示属显式功能/安全提示，不携外部错误原文，保持原样。
 - 验证级别：`auto`
 - 自动化验证：
-  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01-R1 pure helpers: escalation is captured ∪ live-root rescan (deduped per list), never less than captured`
-  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01-R1 worker adversarial: live root + dead middle parent + rescan losing the detached grandchild still SIGKILLs the captured G PGID/PID`
-  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01-R1 worker adversarial: a rescan that sees only the live root never shrinks SIGKILL below the first captured snapshot`
-  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01-R1 worker compatibility: the inline fallback (posix-tree without the resolver helper) also unions captured with a live-root rescan`
-  - `tests/fix220a-posix-escalation-union.test.ts` :: `AE-Z2-01-R1 plugin pure helper: escalation is captured ∪ live-root rescan, deduped, never less than captured`
-  - `tests/fix220a-posix-escalation-union.test.ts` :: `AE-Z2-01-R1 plugin wiring: killTree and stopTree both route SIGKILL through the shared union helper`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `229-2 worker source no longer embeds any kill/BFS/escalation implementation`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `229-2 worker source no longer embeds any kill/BFS/escalation implementation`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01 worker → 229-2: timeout calls terminateAsync(pid,{reason:'timeout',onAppend}); root close alone never finalizes`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `229-2 worker source no longer embeds any kill/BFS/escalation implementation`
+  - `tests/fix220a-posix-escalation-union.test.ts` :: `AE-Z2-01-R1 union behaviour: escalation keeps first-captured G, appends grace-born B, never replaces with rescan`
+  - `tests/fix220a-posix-escalation-union.test.ts` :: `AE-Z2-01-R1 plugin wiring: both adapters use only terminateAsync from the single shared implementation`
   - `../test/fix220a-ae-cli-init-warning.test.ts` :: `220-A (AE-CLI-01): real dist/cli.js init masks synthetic private paths and emails in scheduler warnings while keeping the diagnostic reason`
   - `../test/fix220a-ae-cli-init-warning.test.ts` :: `220-A (AE-CLI-01) sweep: the root CLI unknown-signalType stderr warning funnels external evidence keys through redaction`
 
@@ -477,9 +478,9 @@
   4. 先在旧 217-M `shared/private-text-redaction.ts` 副本上运行新增 220-M 用例：插件与根 CLI 各红（引号本地部只遮内层 `"[邮箱已隐藏]"@example.org` / `"<EMAIL>"@example.org` 等）；恢复 220-M 副本并重建 dist 后转绿。证据 `artifacts/self-check-204/fix-220a/stage2/`（不入 Git）。
 - 验证级别：`auto`
 - 自动化验证：
-  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M regressions under the 487-vector 228-M master: AE cleanBridgeDetail masks quoted-@, domain-literal, Chinese-suffix and .mov addresses exactly, keeps clip@2x.mov readable`
-  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 487-vector 228-M master: root CLI redactCliErrorText masks quoted-@, domain-literal, Chinese-suffix and .mov exactly and keeps clip@2x.mov readable`
-  - `tests/d144-redaction.test.ts` :: `D144: all 487 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M regressions under the 560-vector 229-1 master: AE cleanBridgeDetail masks quoted-@, domain-literal, glued Chinese-suffix and .mov exactly while allowed P2 coordinates stay readable`
+  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 560-vector 229-1 master: root CLI redactCliErrorText masks quoted-@, domain-literal, glued Chinese-suffix and .mov exactly while allowed P2 coordinates stay readable`
+  - `tests/d144-redaction.test.ts` :: `D144: all 560 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
 
 ### REQ-18：派单 224-A 阶段一 POSIX 核心操作树按首次快照全量确认退出（AE-01）
 - 状态：`active`
@@ -492,13 +493,13 @@
   4. 横扫：插件 `server/cli-process.ts` `killTree` 根存活轮询仅作重扫条件，之后无条件向并集发 SIGKILL；根 `src/utils/proc.ts` worker `killTree` 挂起升级定时器并在 `finish()` 持有结果，主线程 `killTreeFromMain` 仅作无响应兜底且直接对捕获 ∪ 重扫发 SIGKILL，`src/utils/posix-tree.ts` 纯目标选择；`server/status.ts` `execFile("git", …)` 与根同步 `execFileSync` 系统查询不保留可升级子进程树；其余 `spawn`（根 `src/sync/hooks.ts` 一次性后台同步、根 `launchd-sync-entry.ts` 子进程同步）无 `stopTree` 式“根组退出即跳过升级”门控，不属本缺陷入口，保持原样。
 - 验证级别：`auto`
 - 自动化验证：
-  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: root exits on SIGTERM while a detached grandchild ignores it — SIGKILL still reaches the first snapshot and stopTree only resolves once it is gone`
-  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: waits for a slow-but-tracked grandchild instead of returning when the root group empties`
-  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: all tracked targets exiting immediately returns without waiting or escalating`
-  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: a target that survives SIGKILL makes stopTree reject after confirmation`
-  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: ps unavailable falls back to the root PID/PGID and still escalates a root that ignores SIGTERM`
-  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: live root + detached grandchild lost from the rescan — escalation is first snapshot ∪ rescan and waits for the union`
-  - `tests/fix220a-posix-escalation-union.test.ts` :: `AE-Z2-01-R1 plugin wiring: killTree and stopTree both route SIGKILL through the shared union helper`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 (原 #1): root exits on SIGTERM while a detached grandchild ignores it — SIGKILL still reaches first snapshot and only resolves once it is gone`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 (原 #2): waits for a slow-but-tracked grandchild instead of returning when the root group empties`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 (原 #4): every tracked target already gone returns promptly without extra waiting or SIGKILL`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 (原 #3): a target that survives SIGKILL makes outcome explicitly unconfirmed after confirmation`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 (原 #6): ps unavailable degrades to root group only and is ALWAYS Unconfirmed (r3: old normal resolve changed)`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 (原 #5): live root + grace-born B + rescan losing first-captured G — final SIGKILL covers first snapshot ∪ rescan`
+  - `tests/fix220a-posix-escalation-union.test.ts` :: `AE-Z2-01-R1 plugin wiring: both adapters use only terminateAsync from the single shared implementation`
 
 ### REQ-19：派单 224-A 阶段二 224-M 共享脱敏母版精准同步（475 向量）与根生成副本重建
 - 状态：`active`
@@ -511,38 +512,38 @@
   4. `node scripts/sync-gates.mjs --check --repos agent-evolver,antigravity-accounts` 0 violations；两仓全套门禁（typecheck/build:check/check-host-compile managed-install 若有/全量 npm test/check-requirements/check-docs/check-log-sanitize）经 `artifacts/self-check-133/suite-lock.mjs` 排队全绿后提交推送，证据在 `artifacts/self-check-204/fix-224a/stage2/`（不入 Git）。
 - 验证级别：`auto`
 - 自动化验证：
-  - `tests/d144-redaction.test.ts` :: `D144: all 487 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+  - `tests/d144-redaction.test.ts` :: `D144: all 560 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: 20 unified vectors — plain redaction satisfies mustNotContain/mustContain/idempotence`
-  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M regressions under the 487-vector 228-M master: AE cleanBridgeDetail masks quoted-@, domain-literal, Chinese-suffix and .mov addresses exactly, keeps clip@2x.mov readable`
-  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 487-vector 228-M master: root CLI redactCliErrorText masks quoted-@, domain-literal, Chinese-suffix and .mov exactly and keeps clip@2x.mov readable`
+  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M regressions under the 560-vector 229-1 master: AE cleanBridgeDetail masks quoted-@, domain-literal, glued Chinese-suffix and .mov exactly while allowed P2 coordinates stay readable`
+  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 560-vector 229-1 master: root CLI redactCliErrorText masks quoted-@, domain-literal, glued Chinese-suffix and .mov exactly while allowed P2 coordinates stay readable`
 
 ### REQ-20：派单 228-A 阶段一 私有网络标识后置脱敏、报告轮询去重恢复与移动紧凑宿主验收
 - 状态：`active`
 - 来源：用户原始指令（2026-12-24 派单 228-A 阶段一，依据 `artifacts/self-check-204/final-zero-227-z2.md` AE-R1/R2/R3/R4）。**阶段一当时未发版、未提交、未推送**：仅改 `agent-evolver` 工作树（已随阶段二合并普通提交并推送 `origin dev`、仍保持 0.14.2，见 REQ-21），阶段一不改 `scripts/`/共享脱敏母版副本/向量夹具/local-daemon 连接器副本、不改版本号/main/tag、不安装或重载插件；PEM 整块脱敏核心由并行 228-M 在顶层母版根治，已由阶段二精准同步 228-M 后生效并在真实出口补齐端到端回归（见 REQ-21）。
 - 原始需求：根 CLI 顶层 catch、`context.warn`、同步/进化告警与插件统一错误详情 `cleanDetail` 在共享漏斗（路径/凭据/整封邮箱）之后必须继续遮蔽私有内网域名与私网/链路本地/ULA 地址，绝不能先改内网域名导致邮箱本地部泄露；公开回滚原因进入 pack manifest/项目公开文件前同样必须先整封遮邮箱再遮内网标识；报告监听 `poll` 失败后在无新报告/游标已追平的干净扫描恢复时重新武装同错日志，watch 与 `rate_limited` 口径不变；真实浏览器门禁忠实覆盖 Paseo 0.22.4 紧凑底抽屉/安全区/软键盘内边距与窄屏可用性。
 - 验收场景与真实宿主契约：
-  1. **AE-R1 根 CLI 与插件错误漏斗**：新增 `src/utils/private-network.ts` 与同内容的插件 `shared/private-network.ts` 纯后置 pass（`*.internal/.local/.corp/.lan` 多标签整域、RFC1918 + 169.254/16 + 127/8 IPv4、fe80::/10 + fc00::/7 + ::1 IPv6，保留 `v1.2.3.4` 版本样数字）。`redactCliErrorText` 先调用共享 `redactPrivateText`（整封邮箱→`<EMAIL>`，含 `alice@corp.internal`、`alice@sub.corp.internal`、`alice@[192.168.1.20]`、`alice@[10.0.0.7]`），再追加网络遮蔽（域名/IPv6→`<INTERNAL_HOST>`，IPv4→`<IP>`），长度上限最后应用，跨越 800/200 帽的标识不会泄露前缀。`src/cli.ts`、`src/cli/context.ts`、`src/sync/syncer.ts`、`src/evolve/prompts.ts` 均经该漏斗；插件 `cleanDetail`/`cleanBridgeDetail` 同一顺序（邮箱占位 `[邮箱已隐藏]`），800 字严格上限与 `…` 标记保持。PEM 整块在本阶段不修改母版副本，已由阶段二精准同步 228-M 母版并在真实 `dist/cli.js` 顶层 catch、`context.warn` 与插件 `cleanDetail` 补齐回归（见 REQ-21）。
+  1. **AE-R1 根 CLI 与插件错误漏斗（历史记录：其中两份 `private-network.ts` 后置 pass 已被 229-1/REQ-23 删除，现行声明式实现见 REQ-23，不得恢复旧实现）**：新增 `src/utils/private-network.ts` 与同内容的插件 `shared/private-network.ts` 纯后置 pass（`*.internal/.local/.corp/.lan` 多标签整域、RFC1918 + 169.254/16 + 127/8 IPv4、fe80::/10 + fc00::/7 + ::1 IPv6，保留 `v1.2.3.4` 版本样数字）。`redactCliErrorText` 先调用共享 `redactPrivateText`（整封邮箱→`<EMAIL>`，含 `alice@corp.internal`、`alice@sub.corp.internal`、`alice@[192.168.1.20]`、`alice@[10.0.0.7]`），再追加网络遮蔽（域名/IPv6→`<INTERNAL_HOST>`，IPv4→`<IP>`），长度上限最后应用，跨越 800/200 帽的标识不会泄露前缀。`src/cli.ts`、`src/cli/context.ts`、`src/sync/syncer.ts`、`src/evolve/prompts.ts` 均经该漏斗；插件 `cleanDetail`/`cleanBridgeDetail` 同一顺序（邮箱占位 `[邮箱已隐藏]`），800 字严格上限与 `…` 标记保持。PEM 整块在本阶段不修改母版副本，已由阶段二精准同步 228-M 母版并在真实 `dist/cli.js` 顶层 catch、`context.warn` 与插件 `cleanDetail` 补齐回归（见 REQ-21）。
   2. **AE-R2 公开回滚原因**：`sanitizePublicRollbackReason` 保持 PEM 整块 `<redacted>` 预遮蔽；共享路径扫描跨空格贪婪，故对非邮箱网络标识先做边界守卫（同占位符终止扫描），对邮箱相邻域/域字面量显式跳过交给共享漏斗整封遮为 `<email>`，最后再对剩余标识做网络遮蔽（`<host>`/`<ip>`）。`alice@corp.internal`、`alice@sub.corp.internal`、`bob.smith@mail.corp`、`alice@[192.168.1.20]`、`alice@[10.0.0.7]`、`alice@example.com` 全部整封遮且幂等；无邮箱场景仍输出 `<host>`/`<ip>`，旧混合向量中的 `<email>/<path>/<ip>/<host>` 断言保持。横扫根/插件生产源码仅 publish 存在“先遮内网域名/IP 再遮邮箱”顺序，`push-check.ts` 仅 PEM 预遮+共享凭据/邮箱无内网预替换、`lint-shared.ts` 为检测而非输出、`collect/redactor.ts` 为旧采集器且邮箱先于 IPv6/域名/IPv4，均无同类泄露。
   3. **AE-R3 报告监听 poll 去重**：`server/report-notifications.ts` 在无新报告或 `lastNotifiedReportId` 已不落后的干净扫描分支 `clearRetry()` 后仅追加 `logged.poll.clear()`；`logged.watch` 保持仅由健康 `bind()` 清空，`rate_limited` 分支不达该清除。真实 `startReportWatching` + 注入计时器/IO 复现“poll 失败记 1 → 另一实例追平游标后干净扫描恢复 → 新报告且同错复现应记第 2 条 → 持续同错重试仍去重”；旧代码稳定 1 条（红），修复后 2 条（绿）；`rate_limited` 期间同错保持去重、游标不前进，随后干净扫描再武装。
   4. **AE-R4 真浏览器移动验收**：`tests/ui-browser/browser-host.jsx` 按本机 Paseo 0.22.4 `app-dist` 模块 1508/1501 实测语义补齐 `compact` 自适应 Modal：`surface:"sheet"` 底抽屉（`snapPoints ["65%","90%"]` index 0、`enableDynamicSizing:false`、web `keyboardBehavior:"extend"`、圆角顶+把手、宿主头部、宿主拥有的 ScrollView 与内容安全区/键盘内边距容器），桌面 `dialog` 1200×900 的 85% 契约与全部原断言原样保留；`window.fixture.setSafeArea/setKeyboardInset` 驱动 CSS 变量模拟 0 默认的宿主 insets。`verify-ui.mjs` 在 390×844 与 320×667 真 Chromium 实测：4 个顶 Tab 文本不截断/不溢出且真实点击切换；规则长全文、展开技术细节的进化报告、注入长手册的工具经验库均在 65% 限高底抽屉内先溢出再滚动（规则/报告至模态底部尾行可见，手册末行可见且可继续滚至模态底部）；删除脚本确认弹窗按钮与标签无裁切；模拟键盘 300/260px 下“添加项目”名称输入聚焦可见可写、路径输入后添加按钮可用（390 宽真实点击到达 fixture RPC），安全区底部内边距在键盘可见时让位为 0。
   5. **先红后绿与边界**：旧代码/旧替身上新增用例均先失败留痕（根 4 败、插件 3 败、AG-1 另仓、`verify:ui` 旧替身缺移动宿主 API 2 败），修复后对应测试与既有相关回归全绿；证据目录 `artifacts/self-check-204/fix-228a/`（不入 Git）。阶段二已补齐 228-M PEM 整块端到端回归并清除 PEM 暂留项（见 REQ-21）；真机专属未验证项：真实 iOS/Android 物理软键盘、真机安全区像素、动态大字号属 hybrid/device-only。
 - 验证级别：`auto`
 - 自动化验证：
-  - `../test/fix228a-ae-redaction.test.ts` :: `228-A AE-R1: root redactCliErrorText masks internal domains and private/link-local/ULA addresses after e-mails`
-  - `../test/fix228a-ae-redaction.test.ts` :: `228-A AE-R1: e-mail addresses on internal domains and IP literals are masked whole, never half-masked as local@<host>`
-  - `../test/fix228a-ae-redaction.test.ts` :: `228-A AE-R1: network masking precedes the length cap so a straddling identifier never leaks a prefix`
-  - `../test/fix228a-ae-redaction.test.ts` :: `228-A AE-R2: sanitizePublicRollbackReason masks e-mails on internal domains/IP literals BEFORE private hosts/IPs`
-  - `../test/fix228a-ae-redaction.test.ts` :: `228-A AE-R2: private hosts and IPv4/IPv6 identifiers away from e-mails are still masked whole`
-  - `tests/fix228a-ae-redaction.test.ts` :: `228-A AE-R1 plugin: cleanBridgeDetail masks internal domains and private addresses after whole e-mails`
-  - `tests/fix228a-ae-redaction.test.ts` :: `228-A AE-R1 plugin: internal-domain and IP-literal e-mails stay whole e-mail placeholders`
-  - `tests/fix228a-ae-redaction.test.ts` :: `228-A AE-R1 plugin: network masking stays ahead of the 800-char detail cap`
+  - `../test/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R1): root redactCliErrorText masks internal domains and private/link-local/ULA addresses via the declared shared policy`
+  - `../test/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R1): e-mail addresses on internal domains and IP literals are masked whole, never half-masked as local@<host>`
+  - `../test/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R1): declared network masking precedes the shared length cap so a straddling identifier never leaks a prefix`
+  - `../test/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R2): sanitizePublicRollbackReason masks e-mails on internal domains/IP literals whole in one shared call`
+  - `../test/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R2): private hosts and IPv4/IPv6 identifiers away from e-mails are still masked whole`
+  - `tests/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R1 plugin): cleanBridgeDetail masks internal domains and private addresses via declared shared policy after whole e-mails`
+  - `tests/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R1 plugin): internal-domain and IP-literal e-mails stay whole e-mail placeholders`
+  - `tests/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R1 plugin): declared network masking stays ahead of the shared 800-char detail cap`
   - `tests/fix228a-ae-watch-poll-reset.test.ts` :: `228-A AE-R3: poll failure -> clean scan (cursor caught up elsewhere) -> new report with the same error logs again`
   - `tests/fix228a-ae-watch-poll-reset.test.ts` :: `228-A AE-R3: a clean no-report scan also clears poll-source dedupe without touching rate_limited retention`
   - `tests/ui-browser/verify-ui.mjs` :: `228-A AE-R4 mobile: top tabs fit without truncation or horizontal overflow at 390x844 and 320x667, and switch with real clicks`
   - `tests/ui-browser/verify-ui.mjs` :: `228-A AE-R4 mobile: bottom sheet caps at 65% and long rule text, report and tool manual scroll to bottom; dialog buttons stay unclipped`
   - `tests/ui-browser/verify-ui.mjs` :: `228-A AE-R4 mobile: simulated soft-keyboard inset shrinks the bottom sheet and keeps the focused Confirm input visible and operable`
 
-### REQ-21：派单 228-A 阶段二 228-M 母版精准同步（487 向量）、IPv6 域字面量邮箱边界与 PEM 整块端到端回归
+### REQ-21：派单 228-A 阶段二 228-M 母版精准同步（487 向量）、IPv6 域字面量邮箱边界与 PEM 整块端到端回归（历史记录；母版/向量与边界代码已由 229-1/REQ-23 取代）
 - 状态：`active`
 - 来源：用户原始指令（2026-12-24 派单 228-A 阶段二，承接主控阶段一审 diff 验收与边界补丁；228-M 已落盘并通过 8/8 套母版自测）。**未发版**：仅提交并推送 `origin dev`，不改版本号（根与插件保持 `0.14.2`）、不改 main/tag、不安装或重载插件、不改顶层 `scripts/` 或其他 8 仓。
 - 原始需求：补齐 `isEmailAdjacent` 对 RFC 风格带标签 IPv6 域字面量（`alice@[IPv6:fe80::1]`、`alice@[IPv6:fc00::1]` 等）的识别，杜绝 `publish.ts` 共享漏斗前的网络边界守卫改写邮箱域字面量导致整封遮蔽失效；仅精准同步 `agent-evolver`、`antigravity-accounts` 两仓的 228-M 共享母版（PEM 私钥整块脱敏 + 487 向量 + `local-daemon-connection` SDK 诊断日志默认 `pathMode:"all"`），重建各自生成件，并按 487 条更新硬编码计数与标题；补齐真实出口的合成 PEM 闭合（含 `<32` 字末行）/未闭合截断块端到端回归；两仓全量门禁与测试全绿后提交推送 `origin dev`。
@@ -555,15 +556,80 @@
   6. **受影响测试夹具同步**：阶段一新增插件运行时模块 `shared/private-network.ts` 被 `server/core-lifecycle.ts` 静态导入；全量实跑时 `tests/evolver-bridge.test.ts` 的 `standaloneLifecycle` 临时插件副本使用显式文件复制清单（不含 node_modules、用于模拟仅安装插件目录）漏列该新文件，导致 10 条真实桥接/卸载/升级用例报 `ERR_MODULE_NOT_FOUND … shared/private-network.ts`（非产品运行时缺失：`package.json.files` 已包含整个 `shared/`，`build:check`/`managed-install` 真实编译均通过）。修复：该夹具复制清单补入 `shared/private-network.ts`，不改任何产品逻辑或断言；`evolver-bridge.test.ts` 定向 **104/104 pass**（`stage2-directed-ae-plugin-evolver-bridge-r2.log`）。主控为解除阻塞调整节奏后，阶段二最终内容未重跑 AE 插件全量（含前端结构套件与完整真实浏览器套件），留待 229 重写/发版前必跑；定向真实浏览器移动/桌面套件仍 **18/18 pass**。
 - 验证级别：`auto`
 - 自动化验证：
-  - `../test/fix228a-ae-redaction.test.ts` :: `228-A stage2: isEmailAdjacent recognizes RFC-style tagged IPv6 domain literals so the publish pre-guard leaves whole e-mails to the shared funnel`
+  - `../test/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A stage2): shared master masks RFC-style tagged IPv6 domain literals, U1-glued suffixes and non-P2 @ coordinates without a repo-local guard`
   - `../test/fix228a-ae-pem-e2e.test.ts` :: `228-A stage2: real dist/cli.js top-level catch masks a whole closed PEM (short <32-char tail) and an unclosed truncated PEM`
   - `../test/fix228a-ae-pem-e2e.test.ts` :: `228-A stage2: real production context.warn closure masks closed (short tail) and unclosed PEM in every warning line`
   - `tests/fix228a-ae-pem-e2e.test.ts` :: `228-A stage2 plugin: cleanBridgeDetail masks a whole synthetic PEM block including the <32-char final line`
   - `tests/fix228a-ae-pem-e2e.test.ts` :: `228-A stage2 plugin: cleanBridgeDetail masks an unclosed/truncated synthetic PEM block fail-closed`
-  - `tests/d144-redaction.test.ts` :: `D144: all 487 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
-  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M regressions under the 487-vector 228-M master: AE cleanBridgeDetail masks quoted-@, domain-literal, Chinese-suffix and .mov addresses exactly, keeps clip@2x.mov readable`
-  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 487-vector 228-M master: root CLI redactCliErrorText masks quoted-@, domain-literal, Chinese-suffix and .mov exactly and keeps clip@2x.mov readable`
+  - `tests/d144-redaction.test.ts` :: `D144: all 560 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M regressions under the 560-vector 229-1 master: AE cleanBridgeDetail masks quoted-@, domain-literal, glued Chinese-suffix and .mov exactly while allowed P2 coordinates stay readable`
+  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 560-vector 229-1 master: root CLI redactCliErrorText masks quoted-@, domain-literal, glued Chinese-suffix and .mov exactly while allowed P2 coordinates stay readable`
   - `tests/evolver-bridge.test.ts` :: `production CLI lookup ignores plugin-adjacent dist but allows an explicit development source`
+
+### REQ-22：派单 229-2 子进程树终止整体重设计（唯一规范实现、只追加集合、未确认显式上报）
+- 状态：`active`
+- 来源：用户原始指令（2026-12-24 派单 229-2；审核 `redesign-229/review-229-2-and-5.md`、`review-229-2-r2.md`、`review-229-2-r3.md`）。**未发版**：仅改 dev 工作树，不提交、不推送、不重载插件，根/插件保持 `0.14.2`；新脱敏母版同步待主控另行通知。
+- 原始需求：取消、超时、溢出、父进程死亡或插件卸载必须终止本插件/核心 CLI 启动的整棵进程树；只有一份实现，目标集合只追加不替换，是否升级与是否成功只看集合内已核验目标是否全部消失（zombie 按已消失），根状态不参与裁决；未确认必须显式上报，不得吞成普通超时/取消或假成功。
+- 验收场景与真实宿主契约：
+  1. 唯一手写源 `paseo-plugin/shared/tree-termination.ts`；根 `src/generated/tree-termination.ts` 由 `scripts/sync-tree-termination.mjs` 生成并由 `--check`/build/typecheck 校验，根与插件不得手写第二份。
+  2. 纯引擎 `TreeTermination` 只吃进程表与时间；根 worker 线程、`runCli`、`childOutput` 必须调用异步非阻塞 `terminateAsync`（`ps`/`taskkill` 异步 `spawn`，上次 `ps` 未返回不启动下一次）；`terminateSync` 仅主线程失联兜底。轮询 150ms，宽限 1500ms、确认 1000ms，截止时刻当轮重读新表。
+  3. `ps` 列含 `stat`；`Z*` 行不算存活、不领信号、不阻确认。任一非空行无法解析则整表 `null` 按不可观测处理。身份比较 `|start差|<=2000ms`。强杀前用同一快照：身份不符不发个体信号，组仅在快照中存在已核验成员时发 `-pgid`。
+  4. 起始种子=根行（若有）+ 所有 `pgid===rootPid` 成员，向下 BFS；根已退但组仍有成员照常捕获，仅根与组均无才 `capture_missing`。`ps` 不可用仅根组 TERM/KILL 并永远 `Unconfirmed(ps_unavailable)`。
+  5. Windows 保留现有判定且参数构造/判定各一份，同步/异步驱动共用：任务工具启动失败/超时→未确认（即使根已消失）；工具完成且根消失时退出码非零也算完成；根仍活→未确认。不做 Job Object/原生宿主/PowerShell/SIGSTOP/落盘日志/正常退出新增清理。
+  6. 未确认出口：根 worker 结果 `error.terminationUnconfirmed=true` 且消息附原因；根主线程失联兜底抛显式未确认（SAB 中继溢出/残缺为 `relay_incomplete`，绝不按残缺子集报成功）；`runCli` 等终态后拒绝并附“未能确认进程树已终止：原因”；`childOutput` 映射 `LifecycleStopError`。
+- 验证级别：`hybrid`
+- 自动化验证：
+  - `tests/fix229b-tree-termination.test.ts` :: `229-2 规范源唯一：插件 shared/tree-termination.ts 与根 src/generated/tree-termination.ts（去生成头）逐字节一致`
+  - `tests/fix229b-tree-termination.test.ts` :: `229-2 runCli：异步驱动 Unconfirmed 显式上报且等终态后才拒绝，不吞成普通超时`
+  - `tests/fix229b-tree-termination.test.ts` :: `229-2 core-lifecycle childOutput：Unconfirmed 映射 LifecycleStopError 显式拒绝，不进入成功回执分支`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 (原 #1): root exits on SIGTERM while a detached grandchild ignores it — SIGKILL still reaches first snapshot and only resolves once it is gone`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 (原 #3): a target that survives SIGKILL makes outcome explicitly unconfirmed after confirmation`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 (原 #6): ps unavailable degrades to root group only and is ALWAYS Unconfirmed (r3: old normal resolve changed)`
+  - `tests/fix220a-posix-escalation-union.test.ts` :: `AE-Z2-01-R1 union behaviour: escalation keeps first-captured G, appends grace-born B, never replaces with rescan`
+  - `tests/fix220a-posix-escalation-union.test.ts` :: `AE-Z2-01-R1 plugin wiring: both adapters use only terminateAsync from the single shared implementation`
+  - `tests/fix51d-posix-tree.test.ts` :: `G4-01 empty table captures nothing (r3/capture_missing replaces old root-PID fallback); zombies are not live`
+  - `tests/fix4-plugin-cli-tree-kill.test.ts` :: `fix-51d G4-01: timeout kills a DETACHED grandchild (own process group) too`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01 worker → 229-2: timeout calls terminateAsync(pid,{reason:'timeout',onAppend}); root close alone never finalizes`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01 worker → 229-2: Unconfirmed outcome is surfaced explicitly on the original timeout error`
+  - `../test/fix51d-proc-ppid.test.ts` :: `G4-01B proc.ts wiring: worker uses shared generated module through terminateAsync (never terminateSync); only main fallback uses terminateSync`
+  - `../test/fix229b-tree-termination.test.ts` :: `229-2 SAB relay: append-only targets decode exact start ms; overflow flag makes relay explicitly incomplete`
+  - `../test/fix4-evolve-proc-tree.test.ts` :: `EN-E1 timeout kills the WHOLE tree through a Windows cmd.exe batch wrapper (3 levels)`
+  - `../test/fix4-evolve-proc-tree.test.ts` :: `EN-E1 timeout kills the WHOLE tree: direct spawn`
+  - `../test/fix65d-proc-spawn-grace.test.ts` :: `a worker stalled >3s after spawn must not orphan the runner on abandon`
+- 手动/真机验证范围与最近实测：2026-12-25 Windows 本机真实三层 `.bat`/cmd.exe 超时、直接子进程超时/取消、`runCli` detached 孙超时与 abort、`childOutput` 安装/卸载/取消/overflow 与 `dispose` 中止均已定向实测（证据 `redesign-229/impl-229-2/evidence/`，不入 Git）；真实 Linux A–D 四场景由主控在 cage 连跑 12/12，r3 后 8/8 且夹具启动失败零残留；最新仓库接入后的 Linux cage 命令待主控复跑。已知边界：POSIX 两次观察间 fork+setsid+父退+被收养不可恢复血缘；PID 快照到发信号微窗口及 ±2s 容差内复用；非 zombie 不可杀者报 `targets_alive`；Windows `/T` 仅枚举调用时活父子链，脱离者可能残留；正常退出不新增清理；进程硬杀/重启不恢复旧事务。
+
+### REQ-23：派单 229-1 最终脱敏母版（560 向量）与 AE 声明式网络脱敏接入
+- 状态：`active`
+- 来源：用户原始指令（2026-12-25 派单 229-2 阶段二放行；实施依据 `artifacts/self-check-204/redesign-229/impl-229-1/IMPLEMENTATION-229-1.md` §5、§7.2 及审核通过的 R85 229-2 接入）。**未发版**：仅普通提交并推送 `origin/dev`，根/插件保持 `0.14.2`，不改 `main`/tag、不安装或重载插件；新母版只经 `sync-gates --apply --repos agent-evolver` 精准写入本仓，顶层 `scripts/` 与其他仓库未触碰。
+- 原始需求：把最终 229-1 母版（`70c3f6ab…`、1,689 行/76,101 B）与 560 条共享向量（`dcb110af…`）同步进 AE，并删除 228-A 自建的内网 pre/post 实现，根 CLI 错误出口、根公开回滚原因与插件核心错误出口统一改用共享母版的声明式 `network` 策略；SCP 诊断改用结构化“只显示主机”格式化，旧的独立 collector 本轮保留为明确待办；重建根生成件与 `dist/`，更新受影响测试/计数/文档但不得删减或弱化隐私 `mustNotContain` 断言。
+- 验收场景与真实宿主契约：
+  1. **精准同步与重建**：仅运行 `node scripts/sync-gates.mjs --apply --repos agent-evolver`（exit 0，`1 repo(s)`）。插件 `shared/private-text-redaction.ts` SHA-256 `70c3f6abe7fc12ebbf4ea32269afcc7ed1c73404fdad4809de2a7cce48f0ba8f`；`tests/fixtures/path-redaction-vectors.json` SHA-256 `dcb110af748cc42c63794c2e4fc6e9cf71c2c0580aa26a21a2a2e4971685524d`、560 条；`npm run build` 重建 `src/generated/private-text-redaction.ts`（含生成头）与 `dist/`，`sync-shared-redaction --check` PASS `70c3f6ab…`；229-2 的 `tree-termination` 生成副本同时重建且 `sync-tree-termination --check` PASS `7765c057…`。
+  2. **AE 声明式网络策略**：根 `src/utils/safe-error-text.ts`、`paseo-plugin/server/core-lifecycle.ts` 与 `src/pack/publish.ts` 各以**单次**共享母版调用完成终止脱敏；传入 `network:{internalHosts:true,ipv4:"private",ipv6:"private",internalHostPlaceholder:"<INTERNAL_HOST>",ipv4Placeholder:"<IP>",ipv6Placeholder:"<INTERNAL_HOST>"}`（公开回滚沿用 `<host>`/`<ip>`/`<ip>` 与 `<redacted>/<email>/<path>`）；根/插件删除手工网络后处理、本地 PEM 正则与 `slice+…` 手工截断，长度帽由母版 `maxLength`+`truncationMarker:"…"` 内部最后执行（800 字，marker 计入，占位符/P2 边界安全回退）。228-A 新增的 `src/utils/private-network.ts`、`paseo-plugin/shared/private-network.ts` 及全部生产/夹具引用已删除。`cleanBridgeContent` 继续显式 `mode:"home"`（新母版默认仍遮邮箱）。
+  3. **SCP 结构化显示（U7）**：`src/pack/push-check.ts` `redactRemoteText` 对含路径的 `user@host:path` 直接返回结构化主机 token（如 `github.com`），不输出用户名、路径、query 或旧 `***@github.com:<path>`，也不把该返回值回流通用脱敏；无用户 `host:path`、URL、普通邮箱与 prose 仍走共享母版。插件 `evolver.push-check` 桥接再脱敏后 `remoteDisplay` 保持纯主机不变，同一详情内的密码/私密路径仍遮罩。
+  4. **语义更新不削弱隐私**：共享母版 U1 固定闭集使句点/连字符/破折号/星号/单引号/左反引号及紧贴中文随整段吞并；U2/P2 仅放行唯一合法 npm 包坐标形态，旧资源/倍率/文件名和非 P2 版本期望按批准决定反转为遮蔽。所有旧隐私 `mustNotContain` 保留（32 条与 U2 冲突的仅归档至 `supersededMustNotContain`，详见主控实现报告 §3）；AE 测试仅更新精确输出/标题并将原来“资源可读”的正向期望改为遮蔽且无残片，同时保留或加强原隐私/幂等断言。`d144-redaction` 与 `fix137c-r3-path-vectors` 计数/标题更新为 **560**。
+  5. **U6 旧 collector 保留独立实现（明确待办）**：`src/collect/redactor.ts`、`src/utils/secret-patterns.ts` 与 `redactText` 本轮不迁入母版，仍是独立实现；其既有测试（`d146-collector-credential-redaction`、`fix4-collect-redact`、`redactor-detectors`、`secret-patterns` 等）保持通过，不得把本次母版接入表述为 collector 已统一。
+  6. **四条已知边界（未扩改，不得作为已覆盖证明）**：`alice%40example.com`（百分号编码本地部）、全角 `＠`、`alice(comment)@example.com`（RFC 5322 CFWS 注释）、`alice@10.0.0`（非点分四段/非标准版本域尾）；新母版与既往版本均不保证遮这四类，后续如需扩展另开派单同步测试/文档。另有中文/标点随闭集吞并、反引号仅右停止、SCP 主机 token 单独显示等已批准取舍。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/d144-redaction.test.ts` :: `D144: all 560 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+  - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: 20 unified vectors — plain redaction satisfies mustNotContain/mustContain/idempotence`
+  - `tests/fix154-ae-result-sanitize.test.ts` :: `229-1 U7 SCP-shaped push-check host-only output keeps its host through plugin re-redaction`
+  - `tests/fix207d-ae-email-redaction.test.ts` :: `AE-01 cleanBridgeDetail masks ordinary, plus-tag, URL-embedded, colon-note and sentence-final e-mails`
+  - `tests/fix215a-ae-email-redaction.test.ts` :: `EMAIL-01 (215-A) under 229-1 U1: AE cleanBridgeDetail masks sentence-final/dash/ellipsis/Markdown/CJK-adjacent and long-label emails completely`
+  - `tests/fix215a-ae-email-redaction.test.ts` :: `EMAIL-01 (215-A) under 229-1 U2/P2: non-package @ tokens mask whole while only allowed P2 coordinates stay readable`
+  - `tests/fix215a-ae-email-redaction.test.ts` :: `EMAIL-01 (215-A): AE marks[].email stays functional business data while diagnostics around it are fully masked`
+  - `tests/fix218a-ae-email-redaction.test.ts` :: `218-A (217-M master → 229-1 U1): AE cleanBridgeDetail masks hyphen-suffix, ASCII+IDN, atext and quoted-string emails whole`
+  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M regressions under the 560-vector 229-1 master: AE cleanBridgeDetail masks quoted-@, domain-literal, glued Chinese-suffix and .mov exactly while allowed P2 coordinates stay readable`
+  - `tests/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R1 plugin): cleanBridgeDetail masks internal domains and private addresses via declared shared policy after whole e-mails`
+  - `tests/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R1 plugin): internal-domain and IP-literal e-mails stay whole e-mail placeholders`
+  - `tests/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R1 plugin): declared network masking stays ahead of the shared 800-char detail cap`
+  - `../test/fix215a-root-cli-email-redaction.test.ts` :: `EMAIL-01 (215-A) under 229-1 U1: root CLI masks sentence-final/dash/ellipsis/Markdown/CJK-adjacent and long-label emails completely`
+  - `../test/fix215a-root-cli-email-redaction.test.ts` :: `EMAIL-01 (215-A) under 229-1 U2/P2: non-package @ tokens mask whole while only allowed P2 package coordinates stay readable`
+  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 560-vector 229-1 master: root CLI redactCliErrorText masks quoted-@, domain-literal, glued Chinese-suffix and .mov exactly while allowed P2 coordinates stay readable`
+  - `../test/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A stage2): shared master masks RFC-style tagged IPv6 domain literals, U1-glued suffixes and non-P2 @ coordinates without a repo-local guard`
+  - `../test/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R2): private hosts and IPv4/IPv6 identifiers away from e-mails are still masked whole`
+  - `../test/fix4-pack-secret-contract.test.ts` :: `sanitizePublicRollbackReason masks shared credentials and email/path/private-network data in one shared call`
+  - `../test/push-check.test.ts` :: `229-1 U7 redactRemoteText formats SCP remotes as structured host-only and never surfaces username or path`
 
 ## 非目标与显式取舍
 

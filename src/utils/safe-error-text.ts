@@ -1,6 +1,5 @@
 import os from "node:os";
 import { redactPrivateText } from "../generated/private-text-redaction.js";
-import { maskPrivateNetworkIdentifiers } from "./private-network.js";
 
 export interface SafeCliErrorOptions {
   /** Extra private roots (for example an explicit --evolver-home override). */
@@ -21,11 +20,10 @@ export function redactCliErrorText(value: unknown, options: SafeCliErrorOptions 
   const raw = value instanceof Error ? value.message : typeof value === "string" ? value : String(value ?? "");
   if (!raw) return "";
   const homeDirs = [os.homedir(), ...(options.homeDirs ?? [])].filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
-  // AE-R1 (dispatch 228-A): the shared master runs first and masks paths, structured
-  // credentials and WHOLE e-mails (including alice@corp.internal / alice@[10.0.0.7]).
-  // Private internal domains and private addresses are appended AFTER it, then the strict
-  // length cap is applied last so a straddling hostname/IP can never leak a prefix.
-  const cleaned = redactPrivateText(raw, {
+  // Dispatch 229-1: one declarative call to the shared master owns PEM -> paths -> structured
+  // credentials -> whole e-mails -> declared network identifiers -> residual heuristics -> cap.
+  // AE opts into private/internal network masking explicitly; no repo-local pre/post pass exists.
+  return redactPrivateText(raw, {
     mode: "all",
     homeDirs,
     placeholder: options.placeholder ?? "<PATH>",
@@ -33,16 +31,15 @@ export function redactCliErrorText(value: unknown, options: SafeCliErrorOptions 
     credentialPlaceholder: "[REDACTED]",
     redactEmails: true,
     emailPlaceholder: "<EMAIL>",
+    network: {
+      internalHosts: true,
+      ipv4: "private",
+      ipv6: "private",
+      internalHostPlaceholder: "<INTERNAL_HOST>",
+      ipv4Placeholder: "<IP>",
+      ipv6Placeholder: "<INTERNAL_HOST>",
+    },
+    maxLength: options.maxLength ?? 800,
+    truncationMarker: "…",
   });
-  const masked = maskPrivateNetworkIdentifiers(cleaned, {
-    hostPlaceholder: "<INTERNAL_HOST>",
-    ipPlaceholder: "<IP>",
-    ipv6Placeholder: "<INTERNAL_HOST>",
-  });
-  const limit = Math.max(0, Math.floor(options.maxLength ?? 800));
-  if (masked.length <= limit) return masked;
-  if (limit === 0) return "";
-  const marker = "…";
-  if (marker.length >= limit) return marker.slice(0, limit);
-  return masked.slice(0, limit - marker.length) + marker;
 }

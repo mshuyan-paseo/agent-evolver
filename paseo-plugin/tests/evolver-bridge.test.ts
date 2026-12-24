@@ -510,7 +510,7 @@ async function standaloneLifecycle(root: string) {
   const plugin = path.resolve(import.meta.dirname, "..");
   const copy = path.join(root, "plugin only");
   for (const dir of ["server", "shared"]) await mkdir(path.join(copy, dir), { recursive: true });
-  for (const file of ["server/core-lifecycle.ts", "server/install-registration.ts", "server/account-marks.ts", "server/cli-process.ts", "server/bridge-fs.ts", "shared/contracts.ts", "shared/sync-model.ts", "shared/version.ts", "shared/private-text-redaction.ts", "shared/private-network.ts", "package.json"]) {
+  for (const file of ["server/core-lifecycle.ts", "server/install-registration.ts", "server/account-marks.ts", "server/cli-process.ts", "server/bridge-fs.ts", "shared/contracts.ts", "shared/sync-model.ts", "shared/version.ts", "shared/private-text-redaction.ts", "shared/tree-termination.ts", "package.json"]) {
     await copyFile(path.join(plugin, file), path.join(copy, file));
   }
   await symlink(path.join(plugin, "node_modules"), path.join(copy, "node_modules"), process.platform === "win32" ? "junction" : "dir");
@@ -3684,6 +3684,7 @@ test("P11 marks: account-marks.ts has zero third-party runtime imports and loads
     await copyFile(path.join(plugin, "server", file), path.join(isolated, "server", file));
   }
   await copyFile(path.join(plugin, "shared", "private-text-redaction.ts"), path.join(isolated, "shared", "private-text-redaction.ts"));
+  await copyFile(path.join(plugin, "shared", "tree-termination.ts"), path.join(isolated, "shared", "tree-termination.ts"));
   assert.equal(fs.existsSync(path.join(isolated, "node_modules")), false);
   const entry = path.join(isolated, "server", "account-marks.ts");
   const script = `const m = await import(${JSON.stringify(pathToFileURL(entry).href)}); if (typeof m.manageAccountMarks !== "function" || typeof m.parseAccountMarksResult !== "function") process.exit(3);`;

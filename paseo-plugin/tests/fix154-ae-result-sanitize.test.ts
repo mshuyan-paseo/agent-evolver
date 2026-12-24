@@ -194,8 +194,10 @@ test("sweep: evolver.project keeps rollback snapshot tags and legacy review arti
   assert.equal([...data.snapshots].reverse()[0], longTag);
 });
 
-test("AE-03 SCP-shaped push-check output keeps its host through plugin re-redaction", () => {
-  const remoteDisplay = "***@github.com:org/repo.git";
+test("229-1 U7 SCP-shaped push-check host-only output keeps its host through plugin re-redaction", () => {
+  // push-check now emits ONLY the structured host token; the old `***@github.com:org/repo.git`
+  // shape is gone. Re-redacting the real host-only display value must keep it byte-identical.
+  const remoteDisplay = "github.com";
   const guidance = "当前仓库缺少可用的非交互 SSH 认证。请在 github.com 配置本机 SSH 公钥（或为该仓库添加有写入权限的 Deploy Key）。";
   const result = {
     ok: false, code: "auth_required", protocol: "ssh", remoteDisplay, branch: "main",
@@ -206,6 +208,7 @@ test("AE-03 SCP-shaped push-check output keeps its host through plugin re-redact
   assert.equal(push.result!.remoteDisplay, remoteDisplay, "the SCP host must survive the plugin boundary");
   assert.equal(push.result!.guidance, guidance, "host-specific guidance must survive");
   assert.ok(push.result!.detail.includes("github.com"));
+  assert.ok(!push.result!.remoteDisplay!.includes("@") && !push.result!.remoteDisplay!.includes("org/repo"), "no username/path in SCP display");
   assert.ok(!push.result!.detail.includes("fixturePasswordSecret") && !push.result!.detail.includes(HOME), "other secrets in the same detail are still masked");
 
   const cred = sanitizeForRpc("evolver.credentials", { ok: false, pushCheck: result, error: result.detail }, OPTS);

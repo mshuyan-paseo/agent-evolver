@@ -223,9 +223,17 @@ test("PL-F1: cli-process.ts keeps zero third-party runtime imports (isolation si
     assert.ok(specifier.startsWith("node:") || specifier.startsWith("."), "unexpected runtime import: " + specifier);
   }
   // The tree kill stays self-contained: only bridge-fs plus the zero-dependency shared
-  // private-text master (dispatch 144) may be imported at runtime.
+  // private-text master (dispatch 144) and the single shared termination engine (dispatch 229-2)
+  // may be imported at runtime.
   const siblings = runtimeImports.filter((specifier) => specifier.startsWith("."));
-  assert.deepEqual(siblings, ["./bridge-fs.ts", "../shared/private-text-redaction.ts"]);
+  assert.deepEqual(siblings, ["./bridge-fs.ts", "../shared/private-text-redaction.ts", "../shared/tree-termination.ts"]);
   assert.doesNotMatch(source, /\bexecFile\b/);
-  assert.match(source, /taskkill/);
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  assert.doesNotMatch(code, /\bspawnSync\b|\btaskkill\b|\bposixTreeTargets\b|\bfunction killTree\b/);
+  assert.match(code, /terminateAsync\(child\.pid/);
+  assert.doesNotMatch(code, /\bterminateSync\b/, "插件 runCli 只能走异步驱动");
+  const canonical = await readFile(path.resolve(import.meta.dirname, "..", "shared", "tree-termination.ts"), "utf8");
+  assert.equal((canonical.match(/function windowsTaskkillArgs\(/g) ?? []).length, 1, "taskkill 参数构造只有一份");
+  assert.equal((canonical.match(/function decideWindowsOutcome\(/g) ?? []).length, 1, "Windows 判定只有一份");
+  assert.match(canonical, /taskkill\.exe/);
 });

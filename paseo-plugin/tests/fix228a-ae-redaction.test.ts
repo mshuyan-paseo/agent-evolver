@@ -1,8 +1,9 @@
 /**
- * Dispatch 228-A (AE-R1 plugin half): every plugin bridge error/warning/log line exits
- * through cleanDetail/cleanBridgeDetail. The shared master masks paths, credentials and
- * whole e-mails; private internal domains and private/link-local/ULA addresses must be
- * masked AFTER that funnel so an internal e-mail can never degrade to `local@<host>`.
+ * Dispatch 228-A (AE-R1 plugin half), updated by dispatch 229-1 for declarative AE adoption:
+ * every plugin bridge error/warning/log line exits through cleanDetail/cleanBridgeDetail.
+ * The former repo-local shared/private-network.ts is DELETED; one call to the 560-vector master
+ * declares AE's internal/private network policy. Inside the master, whole-address e-mail masking
+ * precedes network identifiers so an internal e-mail can never degrade to `local@<host>`.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -11,7 +12,7 @@ import { cleanBridgeDetail } from "../server/core-lifecycle.ts";
 const PLACEHOLDER = "[邮箱已隐藏]";
 const OPTIONS = { evolverHome: "D:\\Evolver Data\\合成 测试目录", cliPath: "D:\\Evolver Data\\合成 测试目录\\bin\\evolver.js" };
 
-test("228-A AE-R1 plugin: cleanBridgeDetail masks internal domains and private addresses after whole e-mails", () => {
+test("229-1 (原228-A AE-R1 plugin): cleanBridgeDetail masks internal domains and private addresses via declared shared policy after whole e-mails", () => {
   const raw = "connect db.corp.internal at 172.20.5.9 / fe80::1 failed for api.prod.lan";
   const out = cleanBridgeDetail(raw, OPTIONS);
   assert.equal(out, "connect <INTERNAL_HOST> at <IP> / <INTERNAL_HOST> failed for <INTERNAL_HOST>");
@@ -29,7 +30,7 @@ test("228-A AE-R1 plugin: cleanBridgeDetail masks internal domains and private a
   }
 });
 
-test("228-A AE-R1 plugin: internal-domain and IP-literal e-mails stay whole e-mail placeholders", () => {
+test("229-1 (原228-A AE-R1 plugin): internal-domain and IP-literal e-mails stay whole e-mail placeholders", () => {
   const raw = "mail alice@corp.internal or bob.smith@mail.corp or carol@sub.corp.internal or alice@[192.168.1.20] or alice@[10.0.0.7] or dave@[IPv6:fe80::1] or erin@[IPv6:fc00::1]";
   const out = cleanBridgeDetail(raw, OPTIONS);
   assert.equal(out, `mail ${PLACEHOLDER} or ${PLACEHOLDER} or ${PLACEHOLDER} or ${PLACEHOLDER} or ${PLACEHOLDER} or ${PLACEHOLDER} or ${PLACEHOLDER}`);
@@ -39,7 +40,7 @@ test("228-A AE-R1 plugin: internal-domain and IP-literal e-mails stay whole e-ma
   assert.equal(cleanBridgeDetail(out, OPTIONS), out);
 });
 
-test("228-A AE-R1 plugin: network masking stays ahead of the 800-char detail cap", () => {
+test("229-1 (原228-A AE-R1 plugin): declared network masking stays ahead of the shared 800-char detail cap", () => {
   const raw = `${"a".repeat(792)} db.corp.internal at 172.20.5.9 ${"b".repeat(100)}`;
   const out = cleanBridgeDetail(raw, OPTIONS);
   assert.ok(out.length <= 800, `cap respected: ${out.length}`);
