@@ -1,6 +1,6 @@
 # 更新日志
 
-## Unreleased
+## v0.14.3（2026-12-25）
 
 - 派单 258-A（R76+R85）终审权威共享脱敏母版同步、两处母版回归关闭与 v0.14.3 正式发版（仅 `agent-evolver`，根/插件统一升至 `0.14.3`；证据 `artifacts/self-check-204/redesign-229/release-ae-v0.14.3/`，不入 Git）：
   - **精准同步终审权威母版**：在 `paseo-plugins-repos` 仅执行 `node scripts/sync-gates.mjs --apply --repos agent-evolver` 与 `--check --repos agent-evolver`；`paseo-plugin/shared/private-text-redaction.ts` SHA-256 `8d87cd8229261e8ac6f418ca1302c677956d0cc1e108b0af4896ad2806face6a`（140,098 B / 2,980 行），共享向量仍 `dcb110af…`/560 条，仓级 check PASS / 0 violations。此前验证期中间母版 `f4a21091…` 未在 AE 发版，现由正式晋升的 `8d87cd82…` 取代；顶层 `scripts/` 模板/向量与其他 9 仓未触碰。
