@@ -38,6 +38,7 @@ import {
 import { fingerprintPackTree, fingerprintReviewBundle, reviewArtifactStem, sha256 } from "./review-content.js";
 import { ForwardRevertValidationError, reversePackTree, singleRevertedVersion, type InverseChoices } from "./forward-revert.js";
 import { redactPrivateText } from "../generated/private-text-redaction.js";
+import { maskPrivateNetworkIdentifiers } from "../utils/private-network.js";
 export { fingerprintPackTree } from "./review-content.js";
 
 export function assertPublishBranch(packDir: string, branch?: string): void {
@@ -321,13 +322,22 @@ export function sanitizePublicRollbackReason(reason: string): string {
   // Dispatch 144: path/credential/email recognition is delegated to the shared master.
   // PEM blocks are not covered by the shared credential rules yet, so keep the existing
   // whole-block mask as a repo-specific pre-step (same placeholder).
-  // Private-network identifiers and internal hostnames are outside the shared contract; mask
-  // them before the greedy path scanner so a following token cannot swallow their labels.
+  // Dispatch 228-A (AE-R2): e-mail addresses on internal domains/IP literals must reach the
+  // shared funnel intact so the WHOLE address becomes <email>; pre-masking their domain used to
+  // leave `alice@<host>` / `alice@[<ip>]` in public manifests. The shared path scanner is
+  // greedy across spaces, so non-e-mail network tokens are boundary-guarded first (identical
+  // placeholders terminate the scan, and e-mail-adjacent tokens are skipped), then the shared
+  // funnel masks paths/credentials/whole e-mails, and finally the post pass masks whatever
+  // network identifiers remain.
   const prepared = reason
-    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "<redacted>")
-    .replace(/\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/g, "<ip>")
-    .replace(/\b[A-Za-z0-9][A-Za-z0-9-]*\.(?:internal|local|corp|lan)\b/gi, "<host>");
-  const cleaned = redactPrivateText(prepared, {
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "<redacted>");
+  const guarded = maskPrivateNetworkIdentifiers(prepared, {
+    hostPlaceholder: "<host>",
+    ipPlaceholder: "<ip>",
+    ipv6Placeholder: "<ip>",
+    skipEmailAdjacent: true,
+  });
+  const cleaned = redactPrivateText(guarded, {
     mode: "all",
     placeholder: "<path>",
     homePlaceholder: "<path>",
@@ -335,7 +345,12 @@ export function sanitizePublicRollbackReason(reason: string): string {
     redactEmails: true,
     emailPlaceholder: "<email>",
   }).trim();
-  return cleaned || "Automated rollback";
+  const masked = maskPrivateNetworkIdentifiers(cleaned, {
+    hostPlaceholder: "<host>",
+    ipPlaceholder: "<ip>",
+    ipv6Placeholder: "<ip>",
+  });
+  return masked || "Automated rollback";
 }
 
 export function rollbackPack(

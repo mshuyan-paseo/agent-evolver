@@ -243,33 +243,87 @@ export function useToast() { return toastApi; }
 export async function copyText(text) { window.__copied = text; }
 
 // ---------------------------------------------------------------------------
-// Modal / Modal.Content — faithful 0.22.1 desktop card + host-owned scrolling
+// Modal / Modal.Content — faithful Paseo 0.22.4 adaptive presentation
+// (provenance: installed D:\software\Paseo\resources\app-dist web bundle, module 1508
+//  AdaptiveModalSheet + 1501 safe-area/keyboard helpers, read-only probe 2026-12-24):
+//  - getDialogPresentation(isCompact, hasDom): compact => surface "sheet" (stack host,
+//    back "dismiss"); non-compact web => surface "dialog" (portal, back "close").
+//  - Sheet (compact): BottomSheetModal with snapPoints ["65%","90%"], index 0,
+//    enableDynamicSizing false, keyboardBehavior getCompactSheetKeyboardBehavior =>
+//    "extend" on web, keyboardBlurBehavior "restore", surface0 with rounded top
+//    corners and a drag handle. The visible sheet therefore starts at the 65% snap
+//    point; with a soft keyboard the container is inset by the keyboard height and
+//    the sheet extends upward only within the remaining space above the keyboard.
+//  - Sheet content V(): header row (minHeight 64, padding 16/24) + scrollable body
+//    ScrollView {flexGrow:1, flexShrink:1, minHeight:0} whose content container is
+//    {flexGrow:1} plus useBottomSheetSafeAreaPaddingStyle(scrollable && !footer):
+//    paddingBottom = max(0, safeAreaBottom - effectiveKeyboardHeight); then a
+//    {flexGrow:1, padding:24, gap:16} content View. Scrolling belongs to the host.
+//  - Desktop (non-compact): desktopCard {maxWidth:520, maxHeight:"85%", flexShrink:1,
+//    minHeight:0} centered in a 24px-padded overlay; ScrollView content {flexGrow:1}
+//    with {padding:24, gap:16, flexGrow:1}; scroll track {flexShrink:1, minHeight:0}.
+//  - Insets are simulated for real-browser tests through CSS variables on <html>
+//    (window.fixture.setKeyboardInset / setSafeArea), default 0 like a desktop host.
 // ---------------------------------------------------------------------------
 export function Modal({ title, open, onOpenChange, children }) {
   const theme = useContext(ThemeContext);
+  const compact = useContext(CompactContext);
   if (!open) return null;
+  const closeButton = (
+    <Pressable accessibilityRole="button" accessibilityLabel="关闭" onPress={() => onOpenChange(false)}
+      style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: 8, flexShrink: 0 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 16 }}>✕</Text>
+    </Pressable>
+  );
+  const header = (
+    <div data-modal-header="true" style={{ borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: theme.colors.border, flexShrink: 0 }}>
+      <div style={{ minHeight: 64, paddingLeft: 24, paddingRight: 24, paddingTop: 16, paddingBottom: 16, display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8, boxSizing: 'border-box' }}>
+        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <span style={{ fontSize: 14, fontWeight: '500', color: theme.colors.foreground }}>{title}</span>
+        </div>
+        {closeButton}
+      </div>
+    </div>
+  );
+  if (compact) {
+    // Bottom sheet: anchored above the simulated soft-keyboard inset, height capped by
+    // both the initial 65% snap point and the space left above the keyboard.
+    return createPortal(
+      <div data-modal-overlay="true" data-modal-presentation="sheet" style={{
+        position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.45)', boxSizing: 'border-box',
+        display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', alignItems: 'stretch',
+        paddingTop: 'var(--paseo-safe-area-top, 0px)', paddingBottom: 'var(--paseo-keyboard-inset, 0px)', zIndex: 1000,
+      }}>
+        <div role="dialog" aria-modal="true" aria-label={title} data-modal-card="true" data-surface="sheet" style={{
+          overflow: 'hidden', width: '100%', flexShrink: 1, minHeight: 0,
+          height: 'min(65vh, calc(100vh - var(--paseo-keyboard-inset, 0px) - var(--paseo-safe-area-top, 0px)))',
+          maxHeight: '100%', backgroundColor: theme.colors.surface0,
+          borderTopLeftRadius: 16, borderTopRightRadius: 16, borderWidth: 1, borderBottomWidth: 0,
+          borderStyle: 'solid', borderColor: theme.colors.borderAccent,
+          display: 'flex', flexDirection: 'column', boxSizing: 'border-box',
+        }}>
+          <div data-sheet-handle="true" style={{ height: 24, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <div style={{ width: 36, height: 4, borderRadius: 9999, backgroundColor: theme.colors.borderAccent }} />
+          </div>
+          {header}
+          {children}
+        </div>
+      </div>,
+      document.body,
+    );
+  }
   return createPortal(
     <div data-modal-overlay="true" style={{
       position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.55)',
       display: 'flex', justifyContent: 'center', alignItems: 'center', padding: 24, zIndex: 1000,
     }}>
-      <div role="dialog" aria-modal="true" aria-label={title} data-modal-card="true" style={{
+      <div role="dialog" aria-modal="true" aria-label={title} data-modal-card="true" data-surface="dialog" style={{
         overflow: 'hidden', width: '100%', maxWidth: 520, maxHeight: '85%', flexShrink: 1,
         minHeight: 0, backgroundColor: theme.colors.surface0, borderRadius: 12,
         borderWidth: 1, borderStyle: 'solid', borderColor: theme.colors.borderAccent,
         display: 'flex', flexDirection: 'column', boxSizing: 'border-box',
       }}>
-        <div style={{ borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: theme.colors.border, flexShrink: 0 }}>
-          <div style={{ minHeight: 64, paddingHorizontal: 24, paddingVertical: 16, display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8, boxSizing: 'border-box' }}>
-            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 14, fontWeight: '500', color: theme.colors.foreground }}>{title}</span>
-            </div>
-            <Pressable accessibilityRole="button" accessibilityLabel="关闭" onPress={() => onOpenChange(false)}
-              style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: 8 }}>
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 16 }}>✕</Text>
-            </Pressable>
-          </div>
-        </div>
+        {header}
         {children}
       </div>
     </div>,
@@ -277,6 +331,32 @@ export function Modal({ title, open, onOpenChange, children }) {
   );
 }
 Modal.Content = function ModalContent({ children, style, contentContainerStyle, scrollable = true }) {
+  const compact = useContext(CompactContext);
+  if (compact) {
+    // Paseo 0.22.4 sheet content: host-owned ScrollView + safe-area/keyboard padding wrapper.
+    const safeAreaPaddingBottom = 'max(0px, calc(var(--paseo-safe-area-bottom, 0px) - var(--paseo-keyboard-inset, 0px)))';
+    if (!scrollable) {
+      return (
+        <div data-modal-static="true" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', boxSizing: 'border-box', ...toCss(style) }}>
+          <View data-sheet-safe-area="true" style={{ flexGrow: 1, flexShrink: 1, minHeight: 0, paddingBottom: safeAreaPaddingBottom, ...toCss(contentContainerStyle) }}>
+            {children}
+          </View>
+        </div>
+      );
+    }
+    return (
+      <div data-modal-scroll-container="true" style={{
+        flexGrow: 1, flexShrink: 1, minHeight: 0, position: 'relative',
+        display: 'flex', flexDirection: 'column', boxSizing: 'border-box', ...toCss(style),
+      }}>
+        <ScrollView style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }} contentContainerStyle={{ flexGrow: 1 }}>
+          <View data-sheet-safe-area="true" style={{ flexGrow: 1, paddingBottom: safeAreaPaddingBottom }}>
+            <View style={{ padding: 24, gap: 16, flexGrow: 1, ...toCss(contentContainerStyle) }}>{children}</View>
+          </View>
+        </ScrollView>
+      </div>
+    );
+  }
   if (!scrollable) {
     return (
       <View style={{ flexShrink: 1, minHeight: 0, ...toCss(style) }}>
@@ -410,3 +490,37 @@ export const controls = window.fixture = {
 window.__toastShows = [];
 window.__toastErrors = [];
 window.__copied = null;
+
+// ---------------------------------------------------------------------------
+// Simulated host insets for the compact bottom-sheet acceptance gate (228-A AE-R4).
+// Defaults are 0px (desktop host); tests drive them through window.fixture below.
+// ---------------------------------------------------------------------------
+const hostInsets = { keyboard: 0, safeAreaTop: 0, safeAreaBottom: 0 };
+function applyHostInsets() {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  root.style.setProperty('--paseo-keyboard-inset', `${hostInsets.keyboard}px`);
+  root.style.setProperty('--paseo-safe-area-top', `${hostInsets.safeAreaTop}px`);
+  root.style.setProperty('--paseo-safe-area-bottom', `${hostInsets.safeAreaBottom}px`);
+}
+applyHostInsets();
+Object.assign(controls, {
+  hostInsets,
+  setKeyboardInset(px) {
+    hostInsets.keyboard = Math.max(0, Math.round(Number(px) || 0));
+    applyHostInsets();
+  },
+  setSafeArea({ top = 0, bottom = 0 } = {}) {
+    hostInsets.safeAreaTop = Math.max(0, Math.round(Number(top) || 0));
+    hostInsets.safeAreaBottom = Math.max(0, Math.round(Number(bottom) || 0));
+    applyHostInsets();
+  },
+});
+const resetHostInsets = controls.reset.bind(controls);
+controls.reset = function resetWithHostInsets() {
+  resetHostInsets();
+  hostInsets.keyboard = 0;
+  hostInsets.safeAreaTop = 0;
+  hostInsets.safeAreaBottom = 0;
+  applyHostInsets();
+};

@@ -2,7 +2,7 @@
  * Dispatch 144 (144-E): shared private-text redaction integration on the Paseo plugin
  * boundary. Closes AE-Z2-01 (apostrophe/quote/bracket/space paths), AE-Z2-02 (known-source
  * replacement must not expose a quoted suffix) and AE-Z2-03 (generic credentials), and pins
- * the synced shared-vector fixture against the master (353 vectors at 217-M; 444 at 220-M; 475 at 224-M).
+ * the synced shared-vector fixture against the master (353 vectors at 217-M; 444 at 220-M; 475 at 224-M; 487 at 228-M).
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -26,8 +26,8 @@ const vectors: Vector[] = JSON.parse(
 ).vectors;
 const CUSTOM_HOME = "D:\\Evolver Data\\私有 目录";
 
-test("D144: all 475 synced shared vectors satisfy mustNotContain/mustContain/idempotence", () => {
-  assert.equal(vectors.length, 475, "fixture must equal the frozen 224-M master vector set");
+test("D144: all 487 synced shared vectors satisfy mustNotContain/mustContain/idempotence", () => {
+  assert.equal(vectors.length, 487, "fixture must equal the frozen 228-M master vector set");
   for (const v of vectors) {
     const out = redactPrivateText(v.input, v.options ?? {});
     for (const marker of v.mustNotContain) assert.ok(!out.includes(marker), `${v.id}: leaked ${marker} -> ${out}`);

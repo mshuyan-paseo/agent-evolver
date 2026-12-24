@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-24`（派单 224-A 阶段二，基线 dev `ff78e95` / 根与插件 v0.14.2：经 `sync-gates --apply --repos agent-evolver,antigravity-accounts` 精准同步 224-M 共享脱敏母版到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`（475 条向量，444→475）；根 `npm run build` 经 `scripts/sync-shared-redaction.mjs` 重建 `src/generated/private-text-redaction.ts` 并重编 `dist/`，插件/根现有脱敏与向量测试更新计数与标题后全部保持绿；仅提交并推送 `origin dev`，不改版本号（根与插件保持 `0.14.2`）。前次 224-A 阶段一：AE-01 `paseo-plugin/server/core-lifecycle.ts` `stopTree` 不再以“根进程组已退出”跳过 SIGKILL 升级，改为等待首次快照全部 PID/PGID 退出，宽限期后对“首次快照 ∪ 根存活时重扫”升级并再次确认全部退出，否则抛 `LifecycleStopError`；新增行为级 `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` 6 条先红后绿，并横扫根与插件其他终止入口确认无同类门控；仅改工作树不提交/不推送，真实 Linux 复测待主控；前次 220-A 阶段二：经 `sync-gates --apply` 同步 220-M 共享脱敏母版（SHA-256 `f165b1e5…`，444 条向量）到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`，根生成副本与 `dist/` 由 `npm run build` 重建；插件 `cleanBridgeDetail` 与根 CLI `redactCliErrorText` 经真实生产出口补齐 220-M 回归（引号内含 @ 整封、域字面量、`alice@example.网站优化` 保留“优化”、`alice@example.mov` 整封、`clip@2x.mov` 原样可读），旧 217-M 副本先红、同步后绿；向量计数断言/标题更新 444，全套门禁通过并推 `origin dev`；版本保持根/插件 `0.14.2`。前次 220-A 阶段一：AE-Z2-01-R1 并集树杀与 AE-CLI-01 init 告警漏斗；218-A：217-M 同步）
+- 最后更新：`2026-12-24`（派单 228-A 阶段二，两仓基线 dev `8a4dff1` / 根与插件 v0.14.2：阶段一 AE-R1/R2/R3/R4 已随本阶段提交推送 `origin dev`，不改版本号/不发版/不装插件。阶段二：`isEmailAdjacent` 边界正则改为 `/@(?:\[(?:IPv6:)?|(?:[A-Za-z0-9_-]+\.)*)$/i` 覆盖 `alice@[IPv6:fe80::1]` 等带标签 IPv6 域字面量（旧谓词红→新谓词绿，公开回滚输出整封 `<email>`）；执行 `node scripts/sync-gates.mjs --apply --repos agent-evolver,antigravity-accounts` 仅精准同步两仓 228-M 母版（SHA-256 `13a1fb26…`，487 条向量 `a494b1f3…`），根 `npm run build` 重建 `src/generated/private-text-redaction.ts`（`a50b0400…`）与 `dist/` 且 `sync-shared-redaction --check` PASS；真实 `dist/cli.js` 顶层 catch、`context.warn` 与插件 `cleanDetail` 对合成闭合 PEM（含 12 字 `<32` 末行）与未闭合截断 PEM 整块遮蔽、零头尾/末行泄漏；向量计数测试 475→487 并更新标题（逐条说明见 REQ-21）；阶段一关于 PEM 复验的暂留说明已全部清除。前次 224-A 阶段二，基线 dev `ff78e95` / 根与插件 v0.14.2：经 `sync-gates --apply --repos agent-evolver,antigravity-accounts` 精准同步 224-M 共享脱敏母版到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`（475 条向量，444→475）；根 `npm run build` 经 `scripts/sync-shared-redaction.mjs` 重建 `src/generated/private-text-redaction.ts` 并重编 `dist/`，插件/根现有脱敏与向量测试更新计数与标题后全部保持绿；仅提交并推送 `origin dev`，不改版本号（根与插件保持 `0.14.2`）。前次 224-A 阶段一：AE-01 `paseo-plugin/server/core-lifecycle.ts` `stopTree` 不再以“根进程组已退出”跳过 SIGKILL 升级，改为等待首次快照全部 PID/PGID 退出，宽限期后对“首次快照 ∪ 根存活时重扫”升级并再次确认全部退出，否则抛 `LifecycleStopError`；新增行为级 `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` 6 条先红后绿，并横扫根与插件其他终止入口确认无同类门控；仅改工作树不提交/不推送，真实 Linux 复测待主控；前次 220-A 阶段二：经 `sync-gates --apply` 同步 220-M 共享脱敏母版（SHA-256 `f165b1e5…`，444 条向量）到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`，根生成副本与 `dist/` 由 `npm run build` 重建；插件 `cleanBridgeDetail` 与根 CLI `redactCliErrorText` 经真实生产出口补齐 220-M 回归（引号内含 @ 整封、域字面量、`alice@example.网站优化` 保留“优化”、`alice@example.mov` 整封、`clip@2x.mov` 原样可读），旧 217-M 副本先红、同步后绿；向量计数断言/标题更新 444，全套门禁通过并推 `origin dev`；版本保持根/插件 `0.14.2`。前次 220-A 阶段一：AE-Z2-01-R1 并集树杀与 AE-CLI-01 init 告警漏斗；218-A：217-M 同步）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -71,6 +71,9 @@
   3. 真实浏览器忠实 PageLayout + Modal.Content 壳体内，`getComputedStyle` 断言实际渲染 fontSize=18px / lineHeight=28px（注入）与 14px / 22px（旧宿主回退），而非仅组件 props 数值。
   4. 「查看规则」长全文在宿主模态滚动容器内可滚动触底（scrollHeight > clientHeight，桌面 desktopCard maxHeight 85% 契约），全文末尾标记滚动后像素可达。
   5. 设置屏 4 个顶 Tab 与规则模态内 Tab 真实点击切换无塌陷、无白屏，关闭模态回到设置屏。
+  6. **228-A AE-R4 移动紧凑宿主**：`layout.compact=true` 时按 Paseo 0.22.4 自适应 Modal 语义渲染底部抽屉（初始 65% 限高点、圆角顶与拖拽把手、宿主头部与宿主拥有的 ScrollView），安全区底部内边距作用于滚动内容（`max(0, safeAreaBottom - keyboardHeight)`），模拟软键盘内边距下抽屉底部贴齐键盘上沿且只在剩余可用高度内延伸。390×844 与 320×667 真浏览器实测顶 Tab 4 项文字无截断、无横向溢出、真实点击均可切换。
+  7. 同一两个窄屏下，规则全文展开（【全文末尾标记】）、进化报告展开技术细节、注入长手册文本的工具经验库（【工具手册末尾标记】）在限高底抽屉的宿主 ScrollView 内均先溢出再真实滚动：规则/报告可滚到模态底部且尾行完全位于滚动视口内；工具手册最后一行可滚入视口并可继续滚到模态底部；删除脚本确认弹窗的关闭/取消/确认按钮与标签全部在抽屉与视口内不被裁切。
+  8. 同一两个窄屏下模拟软键盘内边距（390×844 为 300px，320×667 为 260px），“规则生成→添加项目”真实确认弹窗中的“名称”输入框聚焦并输入后仍完全位于抽屉与宿主滚动视口内，聚焦保持、值可写入；“项目路径”输入后“添加”按钮由禁用变可用（390×844 真实点击到达 `evolver.project` enable fixture RPC）。真实 iOS/Android 物理软键盘、机身安全区像素与动态大字号仍属 hybrid/device-only，不混入自动通过。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/ui-structure/fix51d-font-scale.test.ts` :: `fontSize follows theme.fontSize.base`
@@ -80,6 +83,9 @@
   - `tests/ui-browser/verify-ui.mjs` :: `long rule text scrolls to the bottom inside the host modal scroll container`
   - `tests/ui-browser/verify-ui.mjs` :: `four top tabs switch with real clicks without collapse or blank panels`
   - `tests/ui-browser/verify-ui.mjs` :: `methodology modal inner tabs switch with real clicks and close returns to the screen`
+  - `tests/ui-browser/verify-ui.mjs` :: `228-A AE-R4 mobile: top tabs fit without truncation or horizontal overflow at 390x844 and 320x667, and switch with real clicks`
+  - `tests/ui-browser/verify-ui.mjs` :: `228-A AE-R4 mobile: bottom sheet caps at 65% and long rule text, report and tool manual scroll to bottom; dialog buttons stay unclipped`
+  - `tests/ui-browser/verify-ui.mjs` :: `228-A AE-R4 mobile: simulated soft-keyboard inset shrinks the bottom sheet and keeps the focused Confirm input visible and operable`
 
 ### REQ-05：从规则仓库同步方法论并如实报告跳过/冲突
 - 状态：`active`
@@ -109,13 +115,16 @@
 - 验收场景与真实宿主契约：
   1. 监听重建退避预算耗尽后退化为周期恢复，成功恢复重置预算。
   2. rate_limited 保持游标并周期重试；suppressed/deduplicated 推进游标且日志脱敏。
-  3. **Z2-211-09 恢复后日志去重重置（派单 215-A）**：`logged` 错误日志去重集合在成功重建 `io.watch`（恢复监听）以及轮询成功（`pollReportNotifications` 非 `rate_limited` 完成、无新报告/无需通知的干净扫描）时清空，使恢复后再次发生的同一故障文案重新输出到 `io.error`；持续未恢复的相同故障仍只输出一次不刷屏，`rate_limited` 不视为恢复。
+  3. **Z2-211-09 恢复后日志去重重置（派单 215-A；派单 228-A AE-R3 细化）**：`logged` 错误日志去重按来源恢复：成功重建 `io.watch` 清 watch 键；`pollReportNotifications` 非 `rate_limited` 完成清 poll 键；无新报告/游标已被追平的干净扫描清 poll 键，但只清 `logged.poll`、不动 `logged.watch`，`rate_limited` 不作为恢复也不清 poll 键。恢复后再次发生的同一故障文案重新输出到 `io.error`；持续未恢复的相同故障仍只输出一次不刷屏。
+  4. **228-A AE-R3 干净扫描恢复回归**：首轮 poll 抛 `report list unavailable EACCES` 记 1 条并排重试；另一实例追平游标后重试落入无新报告干净分支，清 `logged.poll` 与重试定时器；新报告到达且同一瞬态故障复现时再次记日志（旧代码保持 1 条 → 红，修复后 2 条 → 绿），持续同错的下一次重试仍去重。`rate_limited` 期间同一 poll 故障仍保持去重且游标不前进，随后的干净扫描才重新武装 poll 日志。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/fix4-plugin-report-recovery.test.ts` :: `watch rebuild degrades to periodic recovery`
   - `tests/fix4-plugin-report-recovery.test.ts` :: `rate_limited degrades to periodic polling`
   - `tests/fix215a-ae-watch-log-recovery.test.ts` :: `Z2-211-09: watch failure log dedupe resets after a successful watch rebuild, so the same failure logs again`
   - `tests/fix215a-ae-watch-log-recovery.test.ts` :: `Z2-211-09: report poll failure log dedupe resets after a successful poll, so the same failure logs again`
+  - `tests/fix228a-ae-watch-poll-reset.test.ts` :: `228-A AE-R3: poll failure -> clean scan (cursor caught up elsewhere) -> new report with the same error logs again`
+  - `tests/fix228a-ae-watch-poll-reset.test.ts` :: `228-A AE-R3: a clean no-report scan also clears poll-source dedupe without touching rate_limited retention`
 
 ### REQ-07：无系统定时后端时 Paseo 兜底调度串行运行
 - 状态：`active`
@@ -257,7 +266,7 @@
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: cleanBridgeContent masks quoted space paths in the home and configured private dirs`
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: cleanBridgeContent keeps non-home example paths (existing policy unchanged)`
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: text redaction keeps URLs, MIME words and commands (no over-mask regressions)`
-- `tests/d144-redaction.test.ts` :: `D144: all 475 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+- `tests/d144-redaction.test.ts` :: `D144: all 487 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-01: quoted apostrophe, bracket and multi-word paths are masked whole in errors`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-01 content: long display content masks quoted apostrophe home/source paths`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-02: known-source replacement happens after whole quoted path masking`
@@ -468,9 +477,9 @@
   4. 先在旧 217-M `shared/private-text-redaction.ts` 副本上运行新增 220-M 用例：插件与根 CLI 各红（引号本地部只遮内层 `"[邮箱已隐藏]"@example.org` / `"<EMAIL>"@example.org` 等）；恢复 220-M 副本并重建 dist 后转绿。证据 `artifacts/self-check-204/fix-220a/stage2/`（不入 Git）。
 - 验证级别：`auto`
 - 自动化验证：
-  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M regressions under the 475-vector 224-M master: AE cleanBridgeDetail masks quoted-@, domain-literal, Chinese-suffix and .mov addresses exactly, keeps clip@2x.mov readable`
-  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 475-vector 224-M master: root CLI redactCliErrorText masks quoted-@, domain-literal, Chinese-suffix and .mov exactly and keeps clip@2x.mov readable`
-  - `tests/d144-redaction.test.ts` :: `D144: all 475 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M regressions under the 487-vector 228-M master: AE cleanBridgeDetail masks quoted-@, domain-literal, Chinese-suffix and .mov addresses exactly, keeps clip@2x.mov readable`
+  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 487-vector 228-M master: root CLI redactCliErrorText masks quoted-@, domain-literal, Chinese-suffix and .mov exactly and keeps clip@2x.mov readable`
+  - `tests/d144-redaction.test.ts` :: `D144: all 487 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
 
 ### REQ-18：派单 224-A 阶段一 POSIX 核心操作树按首次快照全量确认退出（AE-01）
 - 状态：`active`
@@ -502,10 +511,59 @@
   4. `node scripts/sync-gates.mjs --check --repos agent-evolver,antigravity-accounts` 0 violations；两仓全套门禁（typecheck/build:check/check-host-compile managed-install 若有/全量 npm test/check-requirements/check-docs/check-log-sanitize）经 `artifacts/self-check-133/suite-lock.mjs` 排队全绿后提交推送，证据在 `artifacts/self-check-204/fix-224a/stage2/`（不入 Git）。
 - 验证级别：`auto`
 - 自动化验证：
-  - `tests/d144-redaction.test.ts` :: `D144: all 475 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+  - `tests/d144-redaction.test.ts` :: `D144: all 487 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: 20 unified vectors — plain redaction satisfies mustNotContain/mustContain/idempotence`
-  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M regressions under the 475-vector 224-M master: AE cleanBridgeDetail masks quoted-@, domain-literal, Chinese-suffix and .mov addresses exactly, keeps clip@2x.mov readable`
-  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 475-vector 224-M master: root CLI redactCliErrorText masks quoted-@, domain-literal, Chinese-suffix and .mov exactly and keeps clip@2x.mov readable`
+  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M regressions under the 487-vector 228-M master: AE cleanBridgeDetail masks quoted-@, domain-literal, Chinese-suffix and .mov addresses exactly, keeps clip@2x.mov readable`
+  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 487-vector 228-M master: root CLI redactCliErrorText masks quoted-@, domain-literal, Chinese-suffix and .mov exactly and keeps clip@2x.mov readable`
+
+### REQ-20：派单 228-A 阶段一 私有网络标识后置脱敏、报告轮询去重恢复与移动紧凑宿主验收
+- 状态：`active`
+- 来源：用户原始指令（2026-12-24 派单 228-A 阶段一，依据 `artifacts/self-check-204/final-zero-227-z2.md` AE-R1/R2/R3/R4）。**阶段一当时未发版、未提交、未推送**：仅改 `agent-evolver` 工作树（已随阶段二合并普通提交并推送 `origin dev`、仍保持 0.14.2，见 REQ-21），阶段一不改 `scripts/`/共享脱敏母版副本/向量夹具/local-daemon 连接器副本、不改版本号/main/tag、不安装或重载插件；PEM 整块脱敏核心由并行 228-M 在顶层母版根治，已由阶段二精准同步 228-M 后生效并在真实出口补齐端到端回归（见 REQ-21）。
+- 原始需求：根 CLI 顶层 catch、`context.warn`、同步/进化告警与插件统一错误详情 `cleanDetail` 在共享漏斗（路径/凭据/整封邮箱）之后必须继续遮蔽私有内网域名与私网/链路本地/ULA 地址，绝不能先改内网域名导致邮箱本地部泄露；公开回滚原因进入 pack manifest/项目公开文件前同样必须先整封遮邮箱再遮内网标识；报告监听 `poll` 失败后在无新报告/游标已追平的干净扫描恢复时重新武装同错日志，watch 与 `rate_limited` 口径不变；真实浏览器门禁忠实覆盖 Paseo 0.22.4 紧凑底抽屉/安全区/软键盘内边距与窄屏可用性。
+- 验收场景与真实宿主契约：
+  1. **AE-R1 根 CLI 与插件错误漏斗**：新增 `src/utils/private-network.ts` 与同内容的插件 `shared/private-network.ts` 纯后置 pass（`*.internal/.local/.corp/.lan` 多标签整域、RFC1918 + 169.254/16 + 127/8 IPv4、fe80::/10 + fc00::/7 + ::1 IPv6，保留 `v1.2.3.4` 版本样数字）。`redactCliErrorText` 先调用共享 `redactPrivateText`（整封邮箱→`<EMAIL>`，含 `alice@corp.internal`、`alice@sub.corp.internal`、`alice@[192.168.1.20]`、`alice@[10.0.0.7]`），再追加网络遮蔽（域名/IPv6→`<INTERNAL_HOST>`，IPv4→`<IP>`），长度上限最后应用，跨越 800/200 帽的标识不会泄露前缀。`src/cli.ts`、`src/cli/context.ts`、`src/sync/syncer.ts`、`src/evolve/prompts.ts` 均经该漏斗；插件 `cleanDetail`/`cleanBridgeDetail` 同一顺序（邮箱占位 `[邮箱已隐藏]`），800 字严格上限与 `…` 标记保持。PEM 整块在本阶段不修改母版副本，已由阶段二精准同步 228-M 母版并在真实 `dist/cli.js` 顶层 catch、`context.warn` 与插件 `cleanDetail` 补齐回归（见 REQ-21）。
+  2. **AE-R2 公开回滚原因**：`sanitizePublicRollbackReason` 保持 PEM 整块 `<redacted>` 预遮蔽；共享路径扫描跨空格贪婪，故对非邮箱网络标识先做边界守卫（同占位符终止扫描），对邮箱相邻域/域字面量显式跳过交给共享漏斗整封遮为 `<email>`，最后再对剩余标识做网络遮蔽（`<host>`/`<ip>`）。`alice@corp.internal`、`alice@sub.corp.internal`、`bob.smith@mail.corp`、`alice@[192.168.1.20]`、`alice@[10.0.0.7]`、`alice@example.com` 全部整封遮且幂等；无邮箱场景仍输出 `<host>`/`<ip>`，旧混合向量中的 `<email>/<path>/<ip>/<host>` 断言保持。横扫根/插件生产源码仅 publish 存在“先遮内网域名/IP 再遮邮箱”顺序，`push-check.ts` 仅 PEM 预遮+共享凭据/邮箱无内网预替换、`lint-shared.ts` 为检测而非输出、`collect/redactor.ts` 为旧采集器且邮箱先于 IPv6/域名/IPv4，均无同类泄露。
+  3. **AE-R3 报告监听 poll 去重**：`server/report-notifications.ts` 在无新报告或 `lastNotifiedReportId` 已不落后的干净扫描分支 `clearRetry()` 后仅追加 `logged.poll.clear()`；`logged.watch` 保持仅由健康 `bind()` 清空，`rate_limited` 分支不达该清除。真实 `startReportWatching` + 注入计时器/IO 复现“poll 失败记 1 → 另一实例追平游标后干净扫描恢复 → 新报告且同错复现应记第 2 条 → 持续同错重试仍去重”；旧代码稳定 1 条（红），修复后 2 条（绿）；`rate_limited` 期间同错保持去重、游标不前进，随后干净扫描再武装。
+  4. **AE-R4 真浏览器移动验收**：`tests/ui-browser/browser-host.jsx` 按本机 Paseo 0.22.4 `app-dist` 模块 1508/1501 实测语义补齐 `compact` 自适应 Modal：`surface:"sheet"` 底抽屉（`snapPoints ["65%","90%"]` index 0、`enableDynamicSizing:false`、web `keyboardBehavior:"extend"`、圆角顶+把手、宿主头部、宿主拥有的 ScrollView 与内容安全区/键盘内边距容器），桌面 `dialog` 1200×900 的 85% 契约与全部原断言原样保留；`window.fixture.setSafeArea/setKeyboardInset` 驱动 CSS 变量模拟 0 默认的宿主 insets。`verify-ui.mjs` 在 390×844 与 320×667 真 Chromium 实测：4 个顶 Tab 文本不截断/不溢出且真实点击切换；规则长全文、展开技术细节的进化报告、注入长手册的工具经验库均在 65% 限高底抽屉内先溢出再滚动（规则/报告至模态底部尾行可见，手册末行可见且可继续滚至模态底部）；删除脚本确认弹窗按钮与标签无裁切；模拟键盘 300/260px 下“添加项目”名称输入聚焦可见可写、路径输入后添加按钮可用（390 宽真实点击到达 fixture RPC），安全区底部内边距在键盘可见时让位为 0。
+  5. **先红后绿与边界**：旧代码/旧替身上新增用例均先失败留痕（根 4 败、插件 3 败、AG-1 另仓、`verify:ui` 旧替身缺移动宿主 API 2 败），修复后对应测试与既有相关回归全绿；证据目录 `artifacts/self-check-204/fix-228a/`（不入 Git）。阶段二已补齐 228-M PEM 整块端到端回归并清除 PEM 暂留项（见 REQ-21）；真机专属未验证项：真实 iOS/Android 物理软键盘、真机安全区像素、动态大字号属 hybrid/device-only。
+- 验证级别：`auto`
+- 自动化验证：
+  - `../test/fix228a-ae-redaction.test.ts` :: `228-A AE-R1: root redactCliErrorText masks internal domains and private/link-local/ULA addresses after e-mails`
+  - `../test/fix228a-ae-redaction.test.ts` :: `228-A AE-R1: e-mail addresses on internal domains and IP literals are masked whole, never half-masked as local@<host>`
+  - `../test/fix228a-ae-redaction.test.ts` :: `228-A AE-R1: network masking precedes the length cap so a straddling identifier never leaks a prefix`
+  - `../test/fix228a-ae-redaction.test.ts` :: `228-A AE-R2: sanitizePublicRollbackReason masks e-mails on internal domains/IP literals BEFORE private hosts/IPs`
+  - `../test/fix228a-ae-redaction.test.ts` :: `228-A AE-R2: private hosts and IPv4/IPv6 identifiers away from e-mails are still masked whole`
+  - `tests/fix228a-ae-redaction.test.ts` :: `228-A AE-R1 plugin: cleanBridgeDetail masks internal domains and private addresses after whole e-mails`
+  - `tests/fix228a-ae-redaction.test.ts` :: `228-A AE-R1 plugin: internal-domain and IP-literal e-mails stay whole e-mail placeholders`
+  - `tests/fix228a-ae-redaction.test.ts` :: `228-A AE-R1 plugin: network masking stays ahead of the 800-char detail cap`
+  - `tests/fix228a-ae-watch-poll-reset.test.ts` :: `228-A AE-R3: poll failure -> clean scan (cursor caught up elsewhere) -> new report with the same error logs again`
+  - `tests/fix228a-ae-watch-poll-reset.test.ts` :: `228-A AE-R3: a clean no-report scan also clears poll-source dedupe without touching rate_limited retention`
+  - `tests/ui-browser/verify-ui.mjs` :: `228-A AE-R4 mobile: top tabs fit without truncation or horizontal overflow at 390x844 and 320x667, and switch with real clicks`
+  - `tests/ui-browser/verify-ui.mjs` :: `228-A AE-R4 mobile: bottom sheet caps at 65% and long rule text, report and tool manual scroll to bottom; dialog buttons stay unclipped`
+  - `tests/ui-browser/verify-ui.mjs` :: `228-A AE-R4 mobile: simulated soft-keyboard inset shrinks the bottom sheet and keeps the focused Confirm input visible and operable`
+
+### REQ-21：派单 228-A 阶段二 228-M 母版精准同步（487 向量）、IPv6 域字面量邮箱边界与 PEM 整块端到端回归
+- 状态：`active`
+- 来源：用户原始指令（2026-12-24 派单 228-A 阶段二，承接主控阶段一审 diff 验收与边界补丁；228-M 已落盘并通过 8/8 套母版自测）。**未发版**：仅提交并推送 `origin dev`，不改版本号（根与插件保持 `0.14.2`）、不改 main/tag、不安装或重载插件、不改顶层 `scripts/` 或其他 8 仓。
+- 原始需求：补齐 `isEmailAdjacent` 对 RFC 风格带标签 IPv6 域字面量（`alice@[IPv6:fe80::1]`、`alice@[IPv6:fc00::1]` 等）的识别，杜绝 `publish.ts` 共享漏斗前的网络边界守卫改写邮箱域字面量导致整封遮蔽失效；仅精准同步 `agent-evolver`、`antigravity-accounts` 两仓的 228-M 共享母版（PEM 私钥整块脱敏 + 487 向量 + `local-daemon-connection` SDK 诊断日志默认 `pathMode:"all"`），重建各自生成件，并按 487 条更新硬编码计数与标题；补齐真实出口的合成 PEM 闭合（含 `<32` 字末行）/未闭合截断块端到端回归；两仓全量门禁与测试全绿后提交推送 `origin dev`。
+- 验收场景与真实宿主契约：
+  1. **IPv6 域字面量邮箱边界（主控审 diff 顺手检出）**：根 `src/utils/private-network.ts` 与插件 `shared/private-network.ts` 的 `isEmailAdjacent` 正则由 `/@\[?(?:[A-Za-z0-9_-]+\.)*$/` 改为 `/@(?:\[(?:IPv6:)?|(?:[A-Za-z0-9_-]+\.)*)$/i`（导出谓词供行为测试）。先红后绿：旧正则对 `alice@[IPv6:fe80::1]` 中 `fe80::1` 起点返回 false（`test/fix228a-ae-redaction.test.ts` 新用例 2026-12-24 在旧 dist 上 1 fail，日志 `red2-ae-boundary-ipv6-literal.log`）；新正则对 `fe80::1`、`fc00::1`（大小写 `IPv6:`/`ipv6:`）均返回 true，裸 `fe80::1` 仍 false，内网域/IPv4 相邻形态保持 true，修复后 6/6 绿（`green2-ae-boundary-ipv6-literal-{root,plugin}.log`）。`sanitizePublicRollbackReason` 回归新增 `owner alice@[IPv6:fe80::1]`、`owner alice@[IPv6:fc00::1]` 均整封输出 `<email>` 且不含 `fe80::1`/`fc00::1`；插件 `cleanBridgeDetail` 同步新增 `dave@[IPv6:fe80::1]`、`erin@[IPv6:fc00::1]` 整封 `[邮箱已隐藏]`。精确说明：旧版共享 IPv6 候选 lookbehind 未在 `IPv6:` 标签后命中，故两例在旧版 `publish`/`cleanBridgeDetail` 输出层原本已为 `<email>`；本次红基线落在旧边界谓词 false，修复后谓词与输出层均绿，未虚称输出层曾泄漏。
+  2. **精准同步与重建**：仅在两仓执行 `node scripts/sync-gates.mjs --apply --repos agent-evolver,antigravity-accounts`（exit 0，`2 repo(s)`，无全局 `--apply`）。同步后两仓 `private-text-redaction.ts` 均与顶层模板同 SHA-256 `13a1fb2628dffe8560e439c0331f41fac309b2d61801c3f612d5d7a80b76587e`（103810B），两仓 `tests/fixtures/path-redaction-vectors.json` 均与模板同 SHA-256 `a494b1f3b19b2a2e1f578bc606237b9482c13d98a497c1cb6b6255358661255a`（133830B，487 条，新增 `d228m-*` 12 条）；AG `server/local-daemon-connection.ts` 与模板同 SHA-256 `c779a7e20c00c7bd9b59f1c09259a84ff4f0a5e669f47e98c0c6619fff747cf8`（48854B）。AE 插件 `paseo-plugin/shared/private-text-redaction.ts` 与夹具更新；根 `npm run build` 经 `scripts/sync-shared-redaction.mjs` 重建 `src/generated/private-text-redaction.ts`（`a50b0400a744bb9b88f9ec24bcbc6eaec83eda49d6f09366783c9946186ec93d`）与 `dist/`，`node scripts/sync-shared-redaction.mjs --check` PASS `template_sha256=13a1fb26…`。AG `npm run generate:runtime` 重建 `runtime/private-text-redaction.mjs` 与 `server/runtime-assets.generated.ts`，`node scripts/embed-runtime.mjs --check` exit 0。顶层 `scripts/` 未写；`antigravity-accounts` 外其他仓未触碰。
+  3. **228-M 端到端回归（AE）**：新增 `test/fix228a-ae-pem-e2e.test.ts` 2 条：真实 `spawnSync(dist/cli.js, …)` 顶层 catch 对合成 RSA PEM 闭合块（含 12 字 `<32` 末行 `LU07IE5PVCA=`，前有正文后接 `trailing diagnostic kept`）输出 `Error: Unknown command: failed to load key: [REDACTED]\ntrailing diagnostic kept`，整块仅 1 个 `[REDACTED]`、零 BEGIN/END/PRIVATE KEY/体行/末行片段；对未闭合截断 PEM（后接 `[exit status 1] trailing diagnostic kept`）输出 `upload interrupted: [REDACTED]` 并保留非 PEM 诊断行，同样零片段泄漏。真实 `createCliContext(...).warn([...])` 生产闭包两条告警（闭合+未闭合）均整块 `[REDACTED]`、各 1 占位、零片段泄漏且保留诊断。新增插件 `tests/fix228a-ae-pem-e2e.test.ts` 2 条：真实 `cleanBridgeDetail` 对闭合块精确输出 `failed to load key: [REDACTED]\ntrailing diagnostic kept`（幂等），对未闭合块精确输出 `upload interrupted: [REDACTED]\n[exit status 1] trailing diagnostic kept`（幂等），均零头尾/末行泄漏。全部夹具为合成 base64 文本，不含真实密钥。
+  4. **固定计数 475→487 的逐条维护（只改计数/标题/注释，不削弱任何向量或行为断言）**：AE ① `tests/d144-redaction.test.ts` 标题 `475→487`、`vectors.length` 断言 `475→487` 且消息改为 228-M 冻结向量集、顶部注释补 `487 at 228-M`（全量 mustNotContain/mustContain/幂等逐条断言保留）；② `tests/fix137c-r3-path-vectors.test.ts` 仅夹具长度断言 `475→487` 与消息（用例标题不含计数，前 20 条截断边界断言保留）；③ `tests/fix218a-ae-email-redaction.test.ts` 顶部注释补 `487 at 228-M`，220-M 回归标题 `475-vector 224-M master→487-vector 228-M master`（精确输出/幂等断言保留）；④ 根 `test/fix218a-root-cli-redaction.test.ts` 同名标题同步为 `487-vector 228-M master`（真实子进程与精确输出断言保留）；⑤ `REQUIREMENTS.md` 中上述测试的全部 active 绑定字符串同步为 487/228-M，REQ-19 历史 475 记录保留为历史。新增的 12 条 `d228m-*` 向量由 `d144` 全量逐条经 `redactPrivateText` 校验通过。
+  5. **文档与边界**：同步本文件（新增 REQ-21、REQ-20 暂留说明清除、绑定更新）、`paseo-plugin/OVERVIEW.md`（现时态 228-M/487 与 PEM 整块已生效）、根 `CHANGELOG.md` Unreleased（新增阶段二条目，并清除阶段一 PEM 暂留说明）。真机专属未验证项见 REQ-20 验收 8（hybrid/device-only）；AG SDK 日志端到端见其本仓 REQUIREMENTS REQ-25；证据 `artifacts/self-check-204/fix-228a/`（不入 Git）。
+  6. **受影响测试夹具同步**：阶段一新增插件运行时模块 `shared/private-network.ts` 被 `server/core-lifecycle.ts` 静态导入；全量实跑时 `tests/evolver-bridge.test.ts` 的 `standaloneLifecycle` 临时插件副本使用显式文件复制清单（不含 node_modules、用于模拟仅安装插件目录）漏列该新文件，导致 10 条真实桥接/卸载/升级用例报 `ERR_MODULE_NOT_FOUND … shared/private-network.ts`（非产品运行时缺失：`package.json.files` 已包含整个 `shared/`，`build:check`/`managed-install` 真实编译均通过）。修复：该夹具复制清单补入 `shared/private-network.ts`，不改任何产品逻辑或断言；`evolver-bridge.test.ts` 定向 **104/104 pass**（`stage2-directed-ae-plugin-evolver-bridge-r2.log`）。主控为解除阻塞调整节奏后，阶段二最终内容未重跑 AE 插件全量（含前端结构套件与完整真实浏览器套件），留待 229 重写/发版前必跑；定向真实浏览器移动/桌面套件仍 **18/18 pass**。
+- 验证级别：`auto`
+- 自动化验证：
+  - `../test/fix228a-ae-redaction.test.ts` :: `228-A stage2: isEmailAdjacent recognizes RFC-style tagged IPv6 domain literals so the publish pre-guard leaves whole e-mails to the shared funnel`
+  - `../test/fix228a-ae-pem-e2e.test.ts` :: `228-A stage2: real dist/cli.js top-level catch masks a whole closed PEM (short <32-char tail) and an unclosed truncated PEM`
+  - `../test/fix228a-ae-pem-e2e.test.ts` :: `228-A stage2: real production context.warn closure masks closed (short tail) and unclosed PEM in every warning line`
+  - `tests/fix228a-ae-pem-e2e.test.ts` :: `228-A stage2 plugin: cleanBridgeDetail masks a whole synthetic PEM block including the <32-char final line`
+  - `tests/fix228a-ae-pem-e2e.test.ts` :: `228-A stage2 plugin: cleanBridgeDetail masks an unclosed/truncated synthetic PEM block fail-closed`
+  - `tests/d144-redaction.test.ts` :: `D144: all 487 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M regressions under the 487-vector 228-M master: AE cleanBridgeDetail masks quoted-@, domain-literal, Chinese-suffix and .mov addresses exactly, keeps clip@2x.mov readable`
+  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 487-vector 228-M master: root CLI redactCliErrorText masks quoted-@, domain-literal, Chinese-suffix and .mov exactly and keeps clip@2x.mov readable`
+  - `tests/evolver-bridge.test.ts` :: `production CLI lookup ignores plugin-adjacent dist but allows an explicit development source`
 
 ## 非目标与显式取舍
 
@@ -515,6 +573,10 @@
 - 本次 51-D 仅推 dev，不发版、不改版本号/清单版本前缀、不动 main、不打 tag、不安装/重载插件或重启 Paseo。
 
 ## 需求变更记录
+
+- `2026-12-24`（派单 228-A 阶段二，基线 dev `8a4dff1` / 根与插件 v0.14.2，两仓普通提交并推送 `origin dev`，不改版本号/不发版/不安装重载插件/不改顶层 `scripts/` 或其他 8 仓）：新增 REQ-21，清除 REQ-20 与阶段一记录中的 PEM 暂留说明。`isEmailAdjacent` 正则改为 `/@(?:\[(?:IPv6:)?|(?:[A-Za-z0-9_-]+\.)*)$/i`，旧谓词对 `alice@[IPv6:fe80::1]` 红（1 fail）→新谓词绿，`publish` 与插件回归均整封邮箱。`sync-gates --apply --repos agent-evolver,antigravity-accounts` 精准同步 228-M（模板 `13a1fb26…`、487 向量 `a494b1f3…`）；根 `npm run build` 重建生成件 `a50b0400…` 与 `dist/` 且 `sync-shared-redaction --check` PASS。新增根/插件 PEM 端到端测试各 2 条，真实 `dist/cli.js` 顶层 catch、`context.warn` 与 `cleanDetail` 闭合（12 字 `<32` 末行）/未闭合截断块全部整块遮蔽、零泄漏且幂等。向量计数测试 475→487 同步更新（`d144`、`fix137c-r3`、`fix218a-ae-email`、根 `fix218a-root-cli-redaction`），`REQUIREMENTS.md` active 绑定同步；全套门禁与全量测试结果见 `artifacts/self-check-204/fix-228a/report-228a-stage2.md`。
+
+- `2026-12-24`（派单 228-A 阶段一，基线 dev `8a4dff1` / 根与插件 v0.14.2，阶段一当时仅改工作树；已随阶段二合并普通提交并推送 `origin dev`，仍不改版本号/不安装重载插件/阶段一未改共享母版与向量夹具）：新增 REQ-20，细化 REQ-04 验收 6–8、REQ-06 验收 3–4 与绑定。AE-R1 新增根 `src/utils/private-network.ts` 与插件 `shared/private-network.ts` 后置网络遮蔽 pass，`redactCliErrorText`/`cleanDetail` 改为共享漏斗先整封遮邮箱、后遮 `*.internal/.local/.corp/.lan` 多标签域与 RFC1918/169.254/127 IPv4、fe80::/10、fc00::/7、::1 IPv6，最后严格限长；旧 dist/旧插件内核新增 `fix228a-ae-redaction` 根/插件各先红后绿（根 5/5、插件 3/3）。AE-R2 `sanitizePublicRollbackReason` 先 PEM→非邮箱网络边界守卫→共享漏斗→后置网络遮蔽，阻断 `alice@<host>`、`alice@[<ip>]` 本地部泄露并保持旧混合占位断言；旧代码 `alice@<host>` 红→修复绿，根脱敏/回滚相关 30/30 绿。AE-R3 `report-notifications.ts` 干净扫描分支仅清 `logged.poll`；旧代码同错第 2 条被吞（红）→修复后重记（绿），插件相关 34/34 绿。AE-R4 `browser-host.jsx` 按本机 0.22.4 `app-dist` 补 `compact` 底抽屉 65% 限高、安全区、模拟键盘内边距与 `setSafeArea/setKeyboardInset`，`verify-ui.mjs` 新增 3 条移动用例；旧替身 2 红→新替身 18/18 真浏览器绿（保留全部原桌面断言），证据 `artifacts/self-check-204/fix-228a/`。PEM 整块根/插件端到端已由阶段二同步 228-M 后补齐回归（见 REQ-21 与阶段二变更记录）。
 
 - `2026-12-24`（派单 224-A 阶段二，基线 dev `ff78e95` / 根与插件 v0.14.2，仅提交并推送 `origin dev`、不发版、不改版本号）：新增 REQ-19。执行 `node scripts/sync-gates.mjs --apply --repos agent-evolver,antigravity-accounts` 精准同步 224-M 共享母版到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`（475 条），顶层 `scripts/`/母版本体未改。根 `npm run build`：`sync-shared-redaction` OK（template_sha256 `615c3dcf…` → `src/generated/private-text-redaction.ts`）且 tsc exit 0，`dist/` 重编。本仓插件定向 35/35、根定向 21/21 全绿；更新 `d144-redaction`/`fix137c-r3`/`fix218a-ae-email`/根 `fix218a-root-cli-redaction` 计数与标题（444→475），未改任何行为断言。全套门禁最终结果见 `artifacts/self-check-204/fix-224a/stage2-report.md`。
 

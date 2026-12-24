@@ -215,6 +215,11 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
           if (!newest || (state?.lastNotifiedReportId && compareReportIds(newest, state.lastNotifiedReportId) <= 0)) {
             if (!newest && !state) notifications.advance({}, null);
             clearRetry();
+            // AE-R3 (dispatch 228-A): this is a clean scan recovery (nothing to notify / cursor
+            // already caught up by another instance). Re-arm ONLY the poll-source dedupe keys so
+            // a later report hitting the same transient poll fault is logged again; watch-source
+            // keys stay untouched and the rate_limited branch above never reaches this clear.
+            logged.poll.clear();
             continue;
           }
           try {

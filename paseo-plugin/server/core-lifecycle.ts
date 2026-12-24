@@ -10,6 +10,7 @@ import {
   type EvolverCoreUninstallInput, type EvolverCoreUninstallResult,
 } from "../shared/contracts.ts";
 import { redactPaths, redactPrivateText } from "../shared/private-text-redaction.ts";
+import { maskPrivateNetworkIdentifiers } from "../shared/private-network.ts";
 import { compareSemver, pluginVersion } from "../shared/version.ts";
 import { asString, asStringArray, errorMessage, expandHome, isFile, isRecord, readLooseConfig, readManifest } from "./bridge-fs.ts";
 import { coreVersion, posixTreeTargets, resolveCliEntry, resolveCliInvocation, resolveDataHome, resolvePosixEscalationTargets, signalPosixTargets, unwrapWindowsCmdShim, type PosixTreeTargets } from "./cli-process.ts";
@@ -509,9 +510,16 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     homeDirs: [],
     redactEmails: true,
     emailPlaceholder: EMAIL_PLACEHOLDER,
-    maxLength: 800,
-    truncationMarker: "…",
   });
+  // AE-R1 (dispatch 228-A): after the shared master has masked whole e-mails, append the
+  // private/internal network pass; the strict 800-char cap runs LAST so a hostname/IP that
+  // straddles the boundary can never leak a raw prefix into bridge details.
+  out = maskPrivateNetworkIdentifiers(out, {
+    hostPlaceholder: "<INTERNAL_HOST>",
+    ipPlaceholder: "<IP>",
+    ipv6Placeholder: "<INTERNAL_HOST>",
+  });
+  if (out.length > 800) out = out.slice(0, 799) + "…";
   return out.trim();
 }
 

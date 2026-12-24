@@ -56,11 +56,11 @@ after(async () => {
 });
 
 const fx = (fn, arg) => page.evaluate(fn, arg);
-const resetAndMount = async (theme) => {
-  await fx(async (themeArg) => {
+const resetAndMount = async (theme, mountOptions = {}) => {
+  await fx(async ({ themeArg, options }) => {
     window.fixture.reset();
-    await window.fixture.mount(themeArg ? { theme: themeArg } : {});
-  }, theme ?? null);
+    await window.fixture.mount({ ...options, ...(themeArg ? { theme: themeArg } : {}) });
+  }, { themeArg: theme ?? null, options: mountOptions });
   await page.getByRole('button', { name: '查看规则', exact: true }).waitFor({ state: 'visible' });
 };
 const openMethodology = async () => {
@@ -595,4 +595,389 @@ test('G3-AE-03 deleting a referenced tool keeps its host profile record visible 
   await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
   assert.deepEqual(pageErrors, []);
   assert.deepEqual(consoleErrors, []);
+});
+
+// ---------------------------------------------------------------------------
+// 228-A / AE-R4 (dispatch 227-Z2): mobile acceptance for the real settings screen
+// inside the faithful Paseo 0.22.4 compact host: narrow 390x844 and 320x667
+// viewports, bottom sheet capped at the initial 65% snap point with safe-area
+// content padding, internal host-owned scrolling for long rule/report/tool manual
+// text, unclipped buttons, and a simulated soft-keyboard inset where a focused
+// input in a real Confirm dialog stays visible and operable.
+// ---------------------------------------------------------------------------
+const MOBILE_VIEWPORTS = [
+  { width: 390, height: 844, label: '390x844' },
+  { width: 320, height: 667, label: '320x667' },
+];
+
+const rectOf = (r) => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height });
+
+test('228-A AE-R4 mobile: top tabs fit without truncation or horizontal overflow at 390x844 and 320x667, and switch with real clicks', async () => {
+  try {
+    for (const vp of MOBILE_VIEWPORTS) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await resetAndMount(null, { compact: true });
+      const layout = await fx(() => {
+        const tablist = document.querySelector('[role="tablist"]');
+        const tabs = [...tablist.querySelectorAll('[role="tab"]')];
+        return {
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+          document: { scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth },
+          body: { scrollWidth: document.body.scrollWidth },
+          tablist: (() => { const r = tablist.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; })(),
+          tabs: tabs.map((tab) => {
+            const label = tab.querySelector('span');
+            const tr = tab.getBoundingClientRect();
+            const lr = label.getBoundingClientRect();
+            const style = getComputedStyle(label);
+            return {
+              name: label.textContent,
+              tab: { left: tr.left, right: tr.right, top: tr.top, bottom: tr.bottom, width: tr.width, height: tr.height },
+              label: { left: lr.left, right: lr.right, top: lr.top, bottom: lr.bottom, width: lr.width, height: lr.height },
+              scrollWidth: label.scrollWidth, clientWidth: label.clientWidth,
+              overflow: style.overflow, whiteSpace: style.whiteSpace,
+            };
+          }),
+        };
+      });
+      assert.equal(layout.viewport.width, vp.width, vp.label);
+      assert.equal(layout.tabs.length, 4, `${vp.label} four top tabs`);
+      assert.ok(layout.document.scrollWidth <= vp.width && layout.body.scrollWidth <= vp.width, `${vp.label} no horizontal page overflow: ${JSON.stringify(layout.document)} body=${layout.body.scrollWidth}`);
+      assert.ok(layout.tablist.left >= 0 && layout.tablist.right <= vp.width + 0.5, `${vp.label} tablist inside viewport: ${JSON.stringify(layout.tablist)}`);
+      assert.ok(layout.tablist.width > 0 && layout.tablist.height > 0, `${vp.label} tablist has real pixels`);
+      for (const tab of layout.tabs) {
+        assert.ok(tab.tab.width > 0 && tab.tab.height >= 32, `${vp.label} ${tab.name} real hit box: ${JSON.stringify(tab.tab)}`);
+        assert.ok(tab.tab.left >= layout.tablist.left - 0.5 && tab.tab.right <= layout.tablist.right + 0.5, `${vp.label} ${tab.name} inside tablist: ${JSON.stringify(tab)}`);
+        assert.ok(tab.label.width > 0 && tab.label.height > 0, `${vp.label} ${tab.name} label has real pixels`);
+        assert.ok(tab.label.left >= tab.tab.left - 0.5 && tab.label.right <= tab.tab.right + 0.5, `${vp.label} ${tab.name} label must not be clipped by its tab: ${JSON.stringify(tab)}`);
+        assert.ok(tab.label.top >= tab.tab.top - 0.5 && tab.label.bottom <= tab.tab.bottom + 0.5, `${vp.label} ${tab.name} label must not overflow vertically: ${JSON.stringify(tab)}`);
+        assert.ok(tab.scrollWidth <= tab.clientWidth + 1, `${vp.label} ${tab.name} text is truncated: scrollWidth=${tab.scrollWidth} clientWidth=${tab.clientWidth}`);
+      }
+      const anchors = [
+        { tab: '概览', anchor: () => page.locator('[data-row-label="规则版本"]') },
+        { tab: '规则生成', anchor: () => page.getByText('采集', { exact: true }) },
+        { tab: '订阅与应用', anchor: () => page.getByText('订阅设置', { exact: true }) },
+        { tab: '核心与维护', anchor: () => page.getByText('规则仓库', { exact: true }) },
+      ];
+      for (const { tab, anchor } of anchors) {
+        await page.getByRole('tab', { name: tab, exact: true }).click();
+        assert.equal(await page.getByRole('tab', { name: tab, exact: true }).getAttribute('aria-selected'), 'true', `${vp.label} ${tab} selected`);
+        const target = anchor();
+        await target.first().waitFor({ state: 'visible' });
+        const rect = await target.first().evaluate((el) => { const r = el.getBoundingClientRect(); return { width: r.width, height: r.height }; });
+        assert.ok(rect.height > 0 && rect.width > 0, `${vp.label} tab ${tab} content has real pixels: ${JSON.stringify(rect)}`);
+      }
+      await page.getByRole('tab', { name: '概览', exact: true }).click();
+      await page.locator('[data-row-label="规则版本"]').waitFor({ state: 'visible' });
+      assert.deepEqual(pageErrors, [], `${vp.label} page errors`);
+      assert.deepEqual(consoleErrors, [], `${vp.label} console errors`);
+    }
+  } finally {
+    await page.setViewportSize({ width: 1200, height: 900 });
+  }
+});
+
+/** Measures a compact-host dialog: sheet surface, 65% cap, host-owned scroller and tail marker rect. */
+async function sheetMetrics(dialog, tailText) {
+  return dialog.evaluate((card, tail) => {
+    const rect = (r) => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height });
+    const sc = card.querySelector('[data-modal-scroll-container] [data-scrollview]');
+    const handle = card.querySelector('[data-sheet-handle]');
+    const out = {
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      surface: card.getAttribute('data-surface'),
+      card: rect(card.getBoundingClientRect()),
+      handle: handle ? rect(handle.getBoundingClientRect()) : null,
+      scroller: null,
+      tail: null,
+    };
+    if (!sc) return out;
+    const sr = sc.getBoundingClientRect();
+    out.scroller = {
+      ...rect(sr), scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight,
+      overflowY: getComputedStyle(sc).overflowY, scrollPaddingBottom: getComputedStyle(sc).paddingBottom,
+    };
+    // Content safe-area padding sits on the scroll content wrapper (host BottomSheet safe-area hook).
+    const content = sc.querySelector('[data-scrollview-content]');
+    out.contentPaddingBottom = content ? getComputedStyle(content.firstElementChild ?? content).paddingBottom : null;
+    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const idx = node.data.indexOf(tail);
+      if (idx < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, idx);
+      range.setEnd(node, idx + tail.length);
+      const rr = range.getBoundingClientRect();
+      if (rr.width > 0 || rr.height > 0) { out.tail = rect(rr); break; }
+    }
+    return out;
+  }, tailText);
+}
+
+async function assertSheetScrollsToBottom(dialog, vp, tailText, label, { tailIsFinal = true } = {}) {
+  const before = await sheetMetrics(dialog, tailText);
+  assert.equal(before.surface, 'sheet', `${label}/${vp.label} compact host must present the sheet surface: ${JSON.stringify(before)}`);
+  assert.ok(before.handle && before.handle.height > 0, `${label}/${vp.label} bottom sheet drag handle rendered`);
+  assert.ok(before.card.height <= vp.height * 0.65 + 1, `${label}/${vp.label} bottom sheet must be capped at the initial 65% snap point: ${JSON.stringify(before.card)}`);
+  assert.ok(before.card.bottom <= vp.height + 0.5 && before.card.bottom >= vp.height - 1.5, `${label}/${vp.label} bottom sheet anchored above the bottom keyboard inset: ${JSON.stringify(before.card)}`);
+  assert.ok(before.card.left >= -0.5 && before.card.right <= vp.width + 0.5, `${label}/${vp.label} sheet stays inside the narrow viewport: ${JSON.stringify(before.card)}`);
+  assert.ok(before.scroller, `${label}/${vp.label} host-owned modal scroller exists`);
+  assert.ok(['auto', 'scroll'].includes(before.scroller.overflowY), `${label}/${vp.label} scroller really scrolls: ${before.scroller.overflowY}`);
+  assert.ok(before.scroller.top >= before.card.top - 0.5 && before.scroller.bottom <= before.card.bottom + 0.5, `${label}/${vp.label} scroller is bounded by the sheet: ${JSON.stringify(before.scroller)}`);
+  assert.ok(before.scroller.scrollHeight > before.scroller.clientHeight, `${label}/${vp.label} long content overflows the bounded sheet scroller: ${JSON.stringify(before.scroller)}`);
+  assert.ok(before.tail && (before.tail.width > 0 || before.tail.height > 0), `${label}/${vp.label} tail marker "${tailText}" renders: ${JSON.stringify(before.tail)}`);
+  assert.ok(before.tail.top > before.scroller.bottom - 1, `${label}/${vp.label} tail starts below the fold before scrolling: tail=${JSON.stringify(before.tail)} scroller=${JSON.stringify(before.scroller)}`);
+  if (tailIsFinal) {
+    // Real scroll inside the host-owned ScrollView to its very bottom.
+    await dialog.evaluate((card) => {
+      const sc = card.querySelector('[data-modal-scroll-container] [data-scrollview]');
+      sc.scrollTop = sc.scrollHeight;
+    });
+    await page.waitForFunction((tail) => {
+      const dialogs = [...document.querySelectorAll('[data-modal-card]')];
+      for (const card of dialogs) {
+        const sc = card.querySelector('[data-modal-scroll-container] [data-scrollview]');
+        if (!sc) continue;
+        if (card.innerText.includes(tail) && sc.scrollTop > 0) return sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2;
+      }
+      return false;
+    }, tailText);
+  } else {
+    // The tool manual is followed by host/script rows, so its last line is not the modal's
+    // final node. Scroll just enough to bring the manual's own tail onto the visible sheet,
+    // then continue to the modal's very bottom to prove the whole scroller is usable.
+    await dialog.evaluate((card, tail) => {
+      const sc = card.querySelector('[data-modal-scroll-container] [data-scrollview]');
+      const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const idx = node.data.indexOf(tail);
+        if (idx < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, idx);
+        range.setEnd(node, idx + tail.length);
+        const tr = range.getBoundingClientRect();
+        if (tr.width <= 0 && tr.height <= 0) continue;
+        sc.scrollTop += tr.bottom - sc.getBoundingClientRect().bottom;
+        break;
+      }
+    }, tailText);
+    await page.waitForFunction((tail) => {
+      const dialogs = [...document.querySelectorAll('[data-modal-card]')];
+      for (const card of dialogs) {
+        const sc = card.querySelector('[data-modal-scroll-container] [data-scrollview]');
+        if (!sc || !card.innerText.includes(tail) || sc.scrollTop <= 0) continue;
+        const sr = sc.getBoundingClientRect();
+        const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          const idx = node.data.indexOf(tail);
+          if (idx < 0) continue;
+          const range = document.createRange();
+          range.setStart(node, idx);
+          range.setEnd(node, idx + tail.length);
+          const tr = range.getBoundingClientRect();
+          if (tr.width <= 0 && tr.height <= 0) continue;
+          return tr.top >= sr.top - 1 && tr.bottom <= sr.bottom + 1;
+        }
+      }
+      return false;
+    }, tailText);
+  }
+  const after = await sheetMetrics(dialog, tailText);
+  assert.ok(after.scroller.scrollTop > 0, `${label}/${vp.label} scroller moved: ${JSON.stringify(after.scroller)}`);
+  assert.ok(after.tail.top >= after.scroller.top - 1 && after.tail.bottom <= after.scroller.bottom + 1, `${label}/${vp.label} tail must be fully reachable inside the sheet scroller: tail=${JSON.stringify(after.tail)} scroller=${JSON.stringify(after.scroller)}`);
+  if (tailIsFinal) {
+    assert.ok(after.scroller.scrollTop + after.scroller.clientHeight >= after.scroller.scrollHeight - 2, `${label}/${vp.label} scroller reached its bottom: ${JSON.stringify(after.scroller)}`);
+  } else {
+    await dialog.evaluate((card) => {
+      const sc = card.querySelector('[data-modal-scroll-container] [data-scrollview]');
+      sc.scrollTop = sc.scrollHeight;
+    });
+    await page.waitForFunction((tail) => {
+      const dialogs = [...document.querySelectorAll('[data-modal-card]')];
+      for (const card of dialogs) {
+        const sc = card.querySelector('[data-modal-scroll-container] [data-scrollview]');
+        if (!sc) continue;
+        if (card.innerText.includes(tail) && sc.scrollTop > 0) return sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2;
+      }
+      return false;
+    }, tailText);
+    const bottom = await sheetMetrics(dialog, tailText);
+    assert.ok(bottom.scroller.scrollTop > after.scroller.scrollTop, `${label}/${vp.label} modal continues below the manual to its own bottom: ${JSON.stringify(bottom.scroller)}`);
+  }
+  assert.ok(after.card.height <= vp.height * 0.65 + 1, `${label}/${vp.label} sheet stays capped after scrolling`);
+  return after;
+}
+
+test('228-A AE-R4 mobile: bottom sheet caps at 65% and long rule text, report and tool manual scroll to bottom; dialog buttons stay unclipped', async () => {
+  try {
+    for (const vp of MOBILE_VIEWPORTS) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await resetAndMount(null, { compact: true });
+      await fx(() => window.fixture.setSafeArea({ top: 0, bottom: 24 }));
+
+      // 1. Long methodology rule full text inside the bottom sheet.
+      await openMethodology();
+      await expandCore();
+      const methodology = page.locator('[role="dialog"]');
+      const ruleMetrics = await assertSheetScrollsToBottom(methodology, vp, '【全文末尾标记】', 'methodology');
+      assert.equal(ruleMetrics.contentPaddingBottom, '24px', `${vp.label} safe-area bottom inset is applied to scroll content while keyboard is hidden`);
+      await methodology.getByRole('button', { name: '关闭', exact: true }).click();
+      await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
+
+      // 2. Long evolution report with its folded technical details expanded.
+      const report = await openReport();
+      await report.getByRole('button', { name: '详细依据与技术细节: 展开', exact: true }).click();
+      await report.getByText('mock/fixture', { exact: false }).first().waitFor({ state: 'visible' });
+      await assertSheetScrollsToBottom(report, vp, '未用备用执行器', 'report');
+      await report.getByRole('button', { name: '关闭', exact: true }).click();
+      await report.waitFor({ state: 'detached' });
+
+      // 3. Long tool manual: wrap the real RPC fixture's read response in-browser with a long
+      // playbook (tail marker preserved) so the real Modal renders genuinely overflowing manual text.
+      await fx(() => {
+        const original = window.fixture.rpcImpls['evolver.tool-library'];
+        window.__originalToolLibrary228a = original;
+        const filler = '操作步骤说明：先确认主机与地址，再执行只读脚本；每次执行前核对输出并保留证据。\n'.repeat(36);
+        window.fixture.rpcImpls['evolver.tool-library'] = async (input) => {
+          const result = await original(input);
+          if (input?.action === 'read' && input?.id === 'headless-browser' && result?.ok && result?.mode === 'detail') {
+            return { ...result, playbook: result.playbook.replace('【工具手册末尾标记】', filler + '【工具手册末尾标记】') };
+          }
+          return result;
+        };
+      });
+      try {
+        const tools = await openToolLibrary();
+        await tools.getByRole('button', { name: '展开详情', exact: true }).first().click();
+        await tools.getByText('【工具手册末尾标记】', { exact: false }).first().waitFor({ state: 'visible' });
+        await assertSheetScrollsToBottom(tools, vp, '【工具手册末尾标记】', 'tool-manual', { tailIsFinal: false });
+
+        // 4. Buttons in a real Confirm dialog (Cancel / Confirm + header close) are fully inside
+        // the narrow sheet and their labels are not clipped.
+        await tools.getByRole('button', { name: '删除脚本', exact: true }).first().click();
+        const confirm = page.locator('[role="dialog"][aria-label="删除脚本"]');
+        await confirm.waitFor({ state: 'visible' });
+        const buttons = await confirm.evaluate((card) => {
+          const cr = card.getBoundingClientRect();
+          return [...card.querySelectorAll('[role="button"]')].map((button) => {
+            const r = button.getBoundingClientRect();
+            const label = button.querySelector('span') ?? button;
+            const lr = label.getBoundingClientRect();
+            return {
+              name: button.getAttribute('aria-label') ?? label.textContent,
+              rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height },
+              label: { left: lr.left, right: lr.right, width: lr.width, height: lr.height, scrollWidth: label.scrollWidth, clientWidth: label.clientWidth },
+              card: { left: cr.left, right: cr.right, top: cr.top, bottom: cr.bottom },
+              surface: card.getAttribute('data-surface'),
+            };
+          });
+        });
+        assert.ok(buttons.length >= 3, `${vp.label} confirm exposes header close + cancel + confirm buttons: ${JSON.stringify(buttons)}`);
+        for (const button of buttons) {
+          assert.equal(button.surface, 'sheet', `${vp.label} confirm is a compact bottom sheet`);
+          assert.ok(button.rect.width > 0 && button.rect.height > 0, `${vp.label} button ${button.name} has real pixels: ${JSON.stringify(button.rect)}`);
+          assert.ok(button.rect.left >= button.card.left - 0.5 && button.rect.right <= button.card.right + 0.5, `${vp.label} button ${button.name} horizontally clipped: ${JSON.stringify(button)}`);
+          assert.ok(button.rect.top >= button.card.top - 0.5 && button.rect.bottom <= button.card.bottom + 0.5, `${vp.label} button ${button.name} vertically clipped: ${JSON.stringify(button)}`);
+          assert.ok(button.rect.left >= -0.5 && button.rect.right <= vp.width + 0.5, `${vp.label} button ${button.name} stays inside the viewport: ${JSON.stringify(button.rect)}`);
+          assert.ok(button.label.left >= button.rect.left - 0.5 && button.label.right <= button.rect.right + 0.5, `${vp.label} button ${button.name} label clipped: ${JSON.stringify(button)}`);
+          assert.ok(button.label.scrollWidth <= button.label.clientWidth + 1, `${vp.label} button ${button.name} text overflows: ${JSON.stringify(button.label)}`);
+        }
+        await confirm.getByRole('button', { name: '取消', exact: true }).click();
+        await confirm.waitFor({ state: 'detached' });
+        await tools.getByRole('button', { name: '关闭', exact: true }).click();
+        await tools.waitFor({ state: 'detached' });
+      } finally {
+        await fx(() => {
+          if (window.__originalToolLibrary228a) window.fixture.rpcImpls['evolver.tool-library'] = window.__originalToolLibrary228a;
+          delete window.__originalToolLibrary228a;
+        });
+      }
+      assert.deepEqual(pageErrors, [], `${vp.label} page errors`);
+      assert.deepEqual(consoleErrors, [], `${vp.label} console errors`);
+    }
+  } finally {
+    await fx(() => { if (window.fixture?.setKeyboardInset) window.fixture.setKeyboardInset(0); if (window.fixture?.setSafeArea) window.fixture.setSafeArea({ top: 0, bottom: 0 }); });
+    await page.setViewportSize({ width: 1200, height: 900 });
+  }
+});
+
+test('228-A AE-R4 mobile: simulated soft-keyboard inset shrinks the bottom sheet and keeps the focused Confirm input visible and operable', async () => {
+  try {
+    for (const vp of MOBILE_VIEWPORTS) {
+      const keyboardInset = vp.width === 390 ? 300 : 260;
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await resetAndMount(null, { compact: true });
+      await fx(() => window.fixture.setSafeArea({ top: 0, bottom: 24 }));
+      // Real click into the generation tab's project list -> "添加项目" Confirm with real TextInput rows.
+      await page.getByRole('tab', { name: '规则生成', exact: true }).click();
+      await page.getByRole('button', { name: '添加项目', exact: true }).click();
+      const dialog = page.locator('[role="dialog"][aria-label="添加项目"]');
+      await dialog.waitFor({ state: 'visible' });
+      assert.equal(await dialog.getAttribute('data-surface'), 'sheet', `${vp.label} add-project Confirm uses compact bottom sheet`);
+
+      // Simulated soft keyboard: host avoids the keyboard by insetting the sheet container and
+      // extends the bottom sheet upward (keyboardBehavior "extend" on web) up to the space above it.
+      await fx((inset) => window.fixture.setKeyboardInset(inset), keyboardInset);
+      const nameInput = dialog.getByLabel('名称', { exact: true });
+      await nameInput.click(); // real click focuses and scrolls the host-owned ScrollView if needed
+      assert.equal(await fx(() => document.activeElement?.getAttribute('aria-label')), '名称', `${vp.label} focused the dialog input`);
+      await nameInput.fill('mobile-demo');
+      assert.equal(await nameInput.inputValue(), 'mobile-demo', `${vp.label} input accepts text while keyboard inset is active`);
+
+      const metrics = await dialog.evaluate((card, { inset, label }) => {
+        const rect = (r) => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height });
+        const input = card.querySelector(`input[aria-label="${label}"]`);
+        const sc = card.querySelector('[data-modal-scroll-container] [data-scrollview]');
+        const content = sc.querySelector('[data-scrollview-content]');
+        return {
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+          surface: card.getAttribute('data-surface'),
+          card: rect(card.getBoundingClientRect()),
+          input: rect(input.getBoundingClientRect()),
+          scroller: sc ? rect(sc.getBoundingClientRect()) : null,
+          focused: document.activeElement === input,
+          contentPaddingBottom: content ? getComputedStyle(content.firstElementChild ?? content).paddingBottom : null,
+        };
+      }, { inset: keyboardInset, label: '名称' });
+      const visibleBottom = vp.height - keyboardInset;
+      assert.equal(metrics.surface, 'sheet', vp.label);
+      assert.equal(metrics.focused, true, `${vp.label} input keeps focus`);
+      assert.ok(metrics.card.height <= Math.min(vp.height * 0.65, visibleBottom) + 1, `${vp.label} sheet respects 65% cap and extends only within available height above keyboard: ${JSON.stringify(metrics.card)}`);
+      assert.ok(metrics.card.bottom <= visibleBottom + 1 && metrics.card.bottom >= visibleBottom - 1.5, `${vp.label} sheet bottom sits on the keyboard inset container edge: card=${JSON.stringify(metrics.card)} visibleBottom=${visibleBottom}`);
+      assert.ok(metrics.input.top >= 0 && metrics.input.bottom <= visibleBottom + 1, `${vp.label} focused input remains visible above the soft keyboard: input=${JSON.stringify(metrics.input)} visibleBottom=${visibleBottom}`);
+      assert.ok(metrics.input.top >= metrics.card.top - 0.5 && metrics.input.bottom <= metrics.card.bottom + 0.5, `${vp.label} focused input stays inside the sheet: ${JSON.stringify(metrics)}`);
+      assert.ok(metrics.scroller && metrics.input.top >= metrics.scroller.top - 1 && metrics.input.bottom <= metrics.scroller.bottom + 1, `${vp.label} focused input stays inside the visible host scroller: input=${JSON.stringify(metrics.input)} scroller=${JSON.stringify(metrics.scroller)}`);
+      assert.equal(metrics.contentPaddingBottom, '0px', `${vp.label} safe-area bottom padding yields to the visible keyboard height`);
+
+      // Operable: fill the required project path too; the real Confirm button flips from disabled to enabled.
+      const pathInput = dialog.getByLabel('项目路径', { exact: true });
+      await pathInput.click();
+      await pathInput.fill('/workspace/mobile-demo');
+      assert.equal(await pathInput.inputValue(), '/workspace/mobile-demo', `${vp.label} project path input accepts text`);
+      const addButton = dialog.getByRole('button', { name: '添加', exact: true });
+      assert.notEqual(await addButton.getAttribute('aria-disabled'), 'true', `${vp.label} Confirm button becomes operable after typing`);
+      if (vp.width === 390) {
+        // Real click on the enabled action must reach the fixture RPC (proves the button is not
+        // merely visible but actually clickable while the keyboard inset is active).
+        await addButton.click();
+        await page.waitForFunction(() => window.fixture.rpcCalls.some((call) => call.name === 'evolver.project' && call.input?.action === 'enable' && call.input?.dir === '/workspace/mobile-demo'));
+      }
+
+      // Restore keyboard and close any still-open dialog.
+      await fx(() => window.fixture.setKeyboardInset(0));
+      if (await dialog.count()) {
+        const close = dialog.getByRole('button', { name: '关闭', exact: true });
+        if (await close.count()) await close.click(); else await dialog.getByRole('button', { name: '取消', exact: true }).click();
+        await dialog.waitFor({ state: 'detached' });
+      }
+      assert.deepEqual(pageErrors, [], `${vp.label} page errors`);
+      assert.deepEqual(consoleErrors, [], `${vp.label} console errors`);
+    }
+  } finally {
+    await fx(() => { if (window.fixture?.setKeyboardInset) window.fixture.setKeyboardInset(0); if (window.fixture?.setSafeArea) window.fixture.setSafeArea({ top: 0, bottom: 0 }); });
+    await page.setViewportSize({ width: 1200, height: 900 });
+  }
 });
