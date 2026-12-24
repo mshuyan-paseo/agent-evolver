@@ -14,6 +14,7 @@ import { enableProject } from "../dist/commands/project.js";
 import { createDefaultConfig } from "../dist/config.js";
 import { getRuleHttpsCredentialStatus, saveRuleHttpsCredential, type RuleCredentialRuntime } from "../dist/pack/rule-credentials.js";
 import { readProjectManifest } from "../dist/pack/project/manifest.js";
+import { sanitizePublicRollbackReason } from "../dist/pack/publish.js";
 import {
   applyProjectChangesToStaging, rollbackProjectFromSnapshot, saveProjectSnapshot,
   stageCurrentProjectPack, syncProjectArtifacts, uninstallProjectArtifacts,
@@ -26,7 +27,9 @@ const GLOBAL_BLOCK = "<!-- AGENT-METHODOLOGY:BEGIN -->\nExisting global guidance
 const USER_AGENTS = "# User rules\n\nKeep this prose.\n\n" + GLOBAL_BLOCK + "\n";
 
 function fixture(t: TestContext) {
-  const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "evolver-fix4-project-"));
+  // Match production's canonical on-disk path spelling (fs.realpathSync.native), independent of
+  // whether TEMP on this host uses a short name / different letter case for the same directory.
+  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "evolver-fix4-project-")));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const home = path.join(tmp, "fake-home");
   const paths = resolvePaths({ homeDir: home, evolverHome: path.join(home, ".agent-evolver") });
@@ -65,7 +68,19 @@ function principle(id: string, action: ProposedPrincipleChange["action"] = "add"
 test("PK-F7: project rollback reason is sanitized before it reaches .evolver/manifest.json", (t) => {
   const f = fixture(t);
   f.publish("1.0.1", [principle("PP-TEST-01")]);
-  const reason = `regression ${GLPAT} leaked by alice@example.com from C:\\Users\\bob\\secret at 10.1.2.3`;
+  // Dispatch 246 full-suite follow-up (229-1 master order: paths before declared network): an
+  // unquoted Windows path with spaces consumes following whitespace-separated diagnostics until
+  // a hard boundary (comma/period do NOT stop this scanner). Keep the original adjacent input as
+  // an explicit zero-leak regression: all of the raw IP is swallowed into the single <path>.
+  const adjacentReason = `regression ${GLPAT} leaked by alice@example.com from C:\\Users\\bob\\secret at 10.1.2.3`;
+  const adjacentSummary = sanitizePublicRollbackReason(adjacentReason);
+  assert.equal(adjacentSummary, "regression <redacted> leaked by <email> from <path>");
+  for (const raw of [GLPAT, "alice@example.com", "C:\\Users\\bob", "secret", "10.1.2.3", "10.1.2"]) {
+    assert.ok(!adjacentSummary.includes(raw), `adjacent rollback reason leaked ${raw}: ${adjacentSummary}`);
+  }
+  // A semicolon is a real hard boundary for the shared path scanner, so both the path and the
+  // separately following private IPv4 are independently redacted through project rollback.
+  const reason = `regression ${GLPAT} leaked by alice@example.com from C:\\Users\\bob\\secret; at 10.1.2.3`;
   const result = rollbackProjectFromSnapshot(f.project, f.priv, { reason });
   assert.equal(result.restoredFromVersion, "1.0.0");
   const summary = readProjectManifest(f.repo.manifestFile).changelogSummary ?? "";
@@ -78,6 +93,7 @@ test("PK-F7: project rollback reason is sanitized before it reaches .evolver/man
   assert.ok(summary.includes("<email>"), summary);
   assert.ok(summary.includes("<path>"), summary);
   assert.ok(summary.includes("<ip>"), summary);
+  assert.equal(summary, "Rollback to v1.0.0: regression <redacted> leaked by <email> from <path>; at <ip>");
   // The staged snapshot manifest carries the same sanitized summary.
   const stagedSummary = readProjectManifest(path.join(f.priv.snapshotsDir, "v" + result.newVersion, "manifest.json")).changelogSummary;
   assert.equal(stagedSummary, summary);

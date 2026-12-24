@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 派单 246-R85 家-pc 完整全量实时同步修正（仅根测试夹具/期望；不改生产代码、共享脱敏母版或版本，根/插件保持 `0.14.2`；证据 `artifacts/self-check-204/redesign-229/impl-229-2/evidence/full-sync-fix/`，不入 Git）：
+  - **PK-F7（`test/fix4-project-safety.test.ts`）**：核实 229-1「路径先于 network」下无引号空格 Windows 路径会把后续 `at 10.1.2.3` 一并吞入单个 `<path>`（零泄漏）；保留相邻原输入回滚摘要精确为 `regression <redacted> leaked by <email> from <path>` 的零泄漏回归，同时改用真实硬边界分号 `secret; at 10.1.2.3` 经项目回滚写 manifest 的端到端输入，独立断言 `<path>` 与 `<ip>` 均出现且原值零残留（实测逗号/句号不中止该路径扫描，故不作无效分隔）。
+  - **`test/project-evolution.test.ts` / PK-F7/F8 夹具环境无关**：公司-pc 正常环境复跑 `project-evolution` 10/10、`fix4-project-safety` 5/5 全绿（公司未能自然复现家-pc 5 处）；用非规范大小写 TEMP 别名模拟路径别名后复现 `one collection`/`review mode` 的 `project.rootPath` 不一致（进而使 collector 源路径无法剥离并在新母版下成 `Inspect <HOME>`）。根因是测试夹具用 `fs.realpathSync` 保留调用方大小写/8.3 短名，而生产 `enableProject` 注册 `fs.realpathSync.native` 规范长名；将两测试夹具临时目录/项目根统一为 native 规范路径（不改生产代码），正常与别名模拟环境均 **15/15 pass**。
+
 - 派单 246-R85 独立审查修复（AE 自身必修 2 项 + 建议加固；版本保持根/插件 `0.14.2`，未发版、未改 main/tag、未安装重载插件；证据 `artifacts/self-check-204/redesign-229/impl-229-2/evidence/r85-fix/`，不入 Git）：
   - **[必修-1] SCP 主机 token 严格安全校验**：`src/pack/push-check.ts` 仅当捕获值严格为 ASCII LDH 主机名/标签（≤253，标签1–63）、标准无前导零点分 IPv4 或合法 `[IPv6]` 字面量（`node:net isIP===6`）时返回主机；`?`、`#`、`%`、`=`、`/`、反斜杠、下划线、凭据形 host、坏标签/IP/伪 IPv6 统一隐藏为固定 `***`。`extractHost` guidance 路径复用同一校验，恶意宿主不再进入 remoteDisplay/detail/guidance；根函数与插件 `cleanBridgeDetail` 端到端对抗回归已补。
   - **[必修-2] 根 Worker Unconfirmed 立即落盘**：`src/utils/proc.ts` 唯一异步驱动兑现 `ok:false` 且无 `pendingResult`（根仍存活、永不 close）时，按首次停止原因立即合成原触发错误（超时 ETIMEDOUT、取消 ABORT_ERR/AbortError、溢出 ENOBUFS，保留部分 stdout/stderr），附 `terminationUnconfirmed:true`/`terminationReason` 并 finalize；不再多等 60s 或无 timeout 永久阻塞，迟到 close/error 不二次落盘。真实 worker VM 以 deferred `terminateAsync` + 子进程不 close 先红后绿。

@@ -62,7 +62,12 @@ function writeJson(file: string, value: unknown): void {
 }
 
 function fixture() {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "evolver-project-test-"));
+  // Dispatch 246 full-suite follow-up: production enableProject() registers the canonical
+  // on-disk long/case path via fs.realpathSync.native. os.tmpdir()/mkdtempSync can return an
+  // alias (short name or different casing on another user profile); normalize the fixture once
+  // so project roots and redacted path assertions are identical on every host, never depending
+  // on the machine's TEMP spelling. This matches production canonicalization, not a production change.
+  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "evolver-project-test-")));
   const home = path.join(tmp, "fake-home");
   const paths = resolvePaths({ homeDir: home, evolverHome: path.join(home, ".agent-evolver") });
   const config = createDefaultConfig(paths, { detectRunner: false });
@@ -94,7 +99,7 @@ function makeProject(tmp: string, name: string): string {
   const root = path.join(tmp, name);
   write(path.join(root, "AGENTS.md"), USER_AGENTS);
   fs.mkdirSync(path.join(root, "src", "api"), { recursive: true });
-  return fs.realpathSync(root);
+  return fs.realpathSync.native(root);
 }
 
 function principle(id = "PP-TEST-01", mistakeClass = PROJECT_CLASS): ProposedPrincipleChange {
