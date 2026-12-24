@@ -110,3 +110,24 @@ test("218-A (AE-Z2-03): real dist/cli.js warn-injection path masks private path 
     assert.ok(!stderr.includes(marker), `stderr leaked ${marker}: ${stderr}`);
   }
 });
+
+test("220-M (444 vectors): root CLI redactCliErrorText masks quoted-@, domain-literal, Chinese-suffix and .mov exactly and keeps clip@2x.mov readable", () => {
+  const cases: Array<[string, string]> = [
+    ['"alice@example.com"@example.org', "<EMAIL>"],
+    ["user@[192.168.1.1]", "<EMAIL>"],
+    ["alice@example.网站优化", "<EMAIL>优化"],
+    ["alice@example.mov", "<EMAIL>"],
+    ["clip@2x.mov", "clip@2x.mov"],
+  ];
+  for (const [raw, expected] of cases) {
+    const out = redactCliErrorText(raw);
+    assert.equal(out, expected, `220-M root CLI exact masked text for ${raw}`);
+    assert.equal(redactCliErrorText(out), out, `220-M root CLI idempotent for ${raw}`);
+  }
+  for (const raw of ['"alice@example.com"@example.org', "user@[192.168.1.1]", "alice@example.网站优化", "alice@example.mov"]) {
+    const out = redactCliErrorText(raw);
+    for (const fragment of ["alice@", "example.com", "example.org", "192.168.1.1", "example.网站", "example.mov"]) {
+      assert.ok(!out.includes(fragment), `220-M root CLI leaked ${fragment} from ${raw}: ${out}`);
+    }
+  }
+});

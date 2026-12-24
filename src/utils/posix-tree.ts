@@ -61,29 +61,51 @@ export function decodeWorkerCapturedTargets(slots: ArrayLike<number>): PosixTree
 }
 
 /**
+ * Union of two target snapshots, deduped independently for PGIDs and PIDs (first snapshot order
+ * first, then any target only the second snapshot knows about). Returns null only when both are null.
+ */
+export function mergePosixTreeTargets(
+  first: PosixTreeTargets | null,
+  second: PosixTreeTargets | null,
+): PosixTreeTargets | null {
+  if (!first && !second) return null;
+  const pgids: number[] = [];
+  const pids: number[] = [];
+  for (const targets of [first, second]) {
+    if (!targets) continue;
+    for (const pgid of targets.pgids) if (!pgids.includes(pgid)) pgids.push(pgid);
+    for (const pid of targets.pids) if (!pids.includes(pid)) pids.push(pid);
+  }
+  return { pgids, pids };
+}
+
+/**
  * Pure SIGKILL-escalation target choice aligned with the plugin-side cli-process.ts.
- * A rescan is trusted only while the root is still alive; once the root has exited (close fires
- * early because it had no stdio pipes) its children are re-parented and a fresh ppid BFS from the
- * dead root cannot find detached grandchildren. The FIRST captured snapshot is then authoritative.
+ * fix 220-A / AE-Z2-01-R1: the SIGKILL target set is ALWAYS "first captured snapshot ∪ live-root
+ * rescan". A rescan after SIGTERM may lose a detached grandchild whose intermediate parent
+ * already died and was re-parented to init, even while the root is still alive; it may only add
+ * descendants spawned during the grace window, never replace the first snapshot. Once the root
+ * has exited (close fires early because it had no stdio pipes) the first captured snapshot wins.
  */
 export function resolvePosixEscalationTargets(
   rootAlive: boolean,
   rescan: PosixTreeTargets | null,
   captured: PosixTreeTargets | null,
 ): PosixTreeTargets | null {
-  if (rootAlive && rescan) return rescan;
+  if (rootAlive && rescan) return mergePosixTreeTargets(captured, rescan);
   return captured ?? rescan;
 }
 
 /**
- * Pure main-thread hard-deadline fallback choice: reuse the targets the worker already captured
- * for its escalation; only fall back to a fresh ps BFS when the worker never captured any.
+ * Pure main-thread hard-deadline fallback choice: union the targets the worker already captured
+ * for its escalation with a fresh live-root ps BFS; either side may be null. The captured
+ * snapshot is never dropped, and a rescan can only add targets.
  */
 export function resolvePosixFallbackTargets(
   captured: PosixTreeTargets | null,
   live: PosixTreeTargets | null,
 ): PosixTreeTargets | null {
-  return captured ?? live;
+  return mergePosixTreeTargets(captured, live);
 }
 
 /**

@@ -310,6 +310,36 @@ export function parsePosixPsTable(text: string): PosixProcRow[] {
 export interface PosixTreeTargets { pgids: number[]; pids: number[]; }
 
 /**
+ * Union of two snapshots, deduped independently per PID/PGID list (first snapshot order first).
+ * fix 220-A / AE-Z2-01-R1: a live-root rescan may only add targets; it can never drop the first
+ * captured snapshot (a detached grandchild can be re-parented after SIGTERM kills its parent).
+ */
+export function mergePosixTreeTargets(first: PosixTreeTargets | null, second: PosixTreeTargets | null): PosixTreeTargets | null {
+  if (!first && !second) return null;
+  const pgids: number[] = [];
+  const pids: number[] = [];
+  for (const targets of [first, second]) {
+    if (!targets) continue;
+    for (const pgid of targets.pgids) if (!pgids.includes(pgid)) pgids.push(pgid);
+    for (const pid of targets.pids) if (!pids.includes(pid)) pids.push(pid);
+  }
+  return { pgids, pids };
+}
+
+/**
+ * Pure SIGKILL target choice: first captured snapshot ∪ live-root rescan. A dead root uses the
+ * captured snapshot (its re-parented descendants are no longer reachable by ppid BFS).
+ */
+export function resolvePosixEscalationTargets(
+  rootAlive: boolean,
+  rescan: PosixTreeTargets | null,
+  captured: PosixTreeTargets | null,
+): PosixTreeTargets | null {
+  if (rootAlive && rescan) return mergePosixTreeTargets(captured, rescan);
+  return captured ?? rescan;
+}
+
+/**
  * Pure BFS over the ppid chain: collect rootPid and ALL descendants, including
  * detached grandchildren that lead their OWN process groups (reachable only via
  * the parent->child ppid link, never via -rootPid). Safety: never target pid <= 1,
@@ -417,9 +447,11 @@ async function killTree(pid: number): Promise<void> {
     let deadline = Date.now() + 1_500;
     while (pidAlive(pid) && Date.now() < deadline) await delay(40);
     // If the root is still alive, rescan to catch descendants spawned during the
-    // grace window, then escalate every target to SIGKILL.
-    const rescan = pidAlive(pid) ? posixTreeTargets(pid) : null;
-    signalPosixTargets(rescan ?? targets, pid, "SIGKILL");
+    // grace window; escalate the UNION with the first snapshot to SIGKILL so a
+    // detached grandchild lost to re-parenting is never dropped.
+    const rootAlive = pidAlive(pid);
+    const rescan = rootAlive ? posixTreeTargets(pid) : null;
+    signalPosixTargets(resolvePosixEscalationTargets(rootAlive, rescan, targets), pid, "SIGKILL");
     deadline = Date.now() + 1_000;
     while (pidAlive(pid) && Date.now() < deadline) await delay(40);
   } catch {

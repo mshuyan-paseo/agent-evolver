@@ -286,6 +286,19 @@ function publishCapturedTargets(targets) {
     Atomics.store(state, pgidCountSlot, pgids.length);
   } catch (e) {}
 }
+function unionTargets(first, second) {
+  if (!first && !second) return null;
+  const pgids = [];
+  const pids = [];
+  const snapshots = [first, second];
+  for (let i = 0; i < snapshots.length; i += 1) {
+    const targets = snapshots[i];
+    if (!targets) continue;
+    for (let j = 0; j < targets.pgids.length; j += 1) { if (pgids.indexOf(targets.pgids[j]) < 0) pgids.push(targets.pgids[j]); }
+    for (let j = 0; j < targets.pids.length; j += 1) { if (pids.indexOf(targets.pids[j]) < 0) pids.push(targets.pids[j]); }
+  }
+  return { pgids: pgids, pids: pids };
+}
 function killTree(child) {
   const pid = child.pid;
   if (typeof pid !== "number" || pid <= 0) return;
@@ -311,14 +324,15 @@ function killTree(child) {
       escalation = setTimeout(() => {
         escalation = null;
         try {
-          // fix 218-A / AE-Z2-01: escalate from the FIRST captured snapshot regardless of root
-          // liveness; only rescan while the root is still alive (a dead root cannot lead a ppid
-          // BFS to descendants re-parented to init).
+          // fix 220-A / AE-Z2-01-R1: SIGKILL targets are the FIRST captured snapshot UNION a
+          // live-root rescan. The rescan may lose detached grandchildren re-parented to init
+          // after SIGTERM killed their middle parent, so it can only add new descendants.
           const rootAlive = child.exitCode === null && child.signalCode === null;
           const rescan = rootAlive ? pt.posixTreeTargets(pid) : null;
+          const base = capturedTargets || first;
           const targets = typeof pt.resolvePosixEscalationTargets === "function"
-            ? pt.resolvePosixEscalationTargets(rootAlive, rescan, capturedTargets || first)
-            : (rootAlive && rescan ? rescan : (capturedTargets || first));
+            ? pt.resolvePosixEscalationTargets(rootAlive, rescan, base)
+            : (rootAlive && rescan ? unionTargets(base, rescan) : (base || rescan));
           pt.signalPosixTargets(targets, pid, "SIGKILL");
         } catch (e) {
           try { pt.signalPosixTargets(capturedTargets || first, pid, "SIGKILL"); } catch (e2) {}
@@ -469,10 +483,13 @@ function killTreeFromMain(pid: number, capturedTargets: PosixTreeTargets | null 
     try { spawnSync(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 8000 }); } catch { /* best effort */ }
   } else {
     // fix-51d G4-01: sweep detached descendant groups (ps BFS), not just -pid.
-    // fix 218-A: prefer the worker-captured snapshot; only run a fresh BFS when none was captured.
-    const targets = capturedTargets
-      ? resolvePosixFallbackTargets(capturedTargets, null)
-      : resolvePosixFallbackTargets(null, posixTreeTargets(pid));
+    // fix 220-A / AE-Z2-01-R1: union the worker-captured snapshot with a fresh BFS only while
+    // the root is still alive; a dead/already-reaped root cannot lead a ppid BFS to its
+    // re-parented descendants, so the captured snapshot is then authoritative on its own.
+    let rootAlive = false;
+    try { process.kill(pid, 0); rootAlive = true; } catch (error) { rootAlive = (error as NodeJS.ErrnoException)?.code === "EPERM"; }
+    const live = rootAlive ? posixTreeTargets(pid) : null;
+    const targets = resolvePosixFallbackTargets(capturedTargets, live);
     signalPosixTargets(targets, pid, "SIGKILL");
   }
   try { process.kill(pid, "SIGKILL"); } catch { /* best effort */ }

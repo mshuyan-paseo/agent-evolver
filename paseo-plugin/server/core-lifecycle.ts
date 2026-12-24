@@ -12,7 +12,7 @@ import {
 import { redactPaths, redactPrivateText } from "../shared/private-text-redaction.ts";
 import { compareSemver, pluginVersion } from "../shared/version.ts";
 import { asString, asStringArray, errorMessage, expandHome, isFile, isRecord, readLooseConfig, readManifest } from "./bridge-fs.ts";
-import { coreVersion, posixTreeTargets, resolveCliEntry, resolveCliInvocation, resolveDataHome, signalPosixTargets, unwrapWindowsCmdShim } from "./cli-process.ts";
+import { coreVersion, posixTreeTargets, resolveCliEntry, resolveCliInvocation, resolveDataHome, resolvePosixEscalationTargets, signalPosixTargets, unwrapWindowsCmdShim } from "./cli-process.ts";
 import { belongsToRegisteredCore, managedInstallRegistration } from "./install-registration.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
@@ -241,8 +241,11 @@ async function stopTree(pid: number): Promise<void> {
     return !signalGroup(pid, 0);
   };
   if (!await waitForGroupExit(1500)) {
-    const rescan = pidAlive(pid) ? posixTreeTargets(pid) : null;
-    signalPosixTargets(rescan ?? targets, pid, "SIGKILL");
+    // fix 220-A / AE-Z2-01-R1: escalation is the first snapshot ∪ live-root rescan, never a
+    // rescan-only replacement (a re-parented detached grandchild may be missing from rescan).
+    const rootAlive = pidAlive(pid);
+    const rescan = rootAlive ? posixTreeTargets(pid) : null;
+    signalPosixTargets(resolvePosixEscalationTargets(rootAlive, rescan, targets), pid, "SIGKILL");
     if (!await waitForGroupExit(1000)) {
       throw new LifecycleStopError("无法确认核心操作进程组 " + pid + " 已终止");
     }

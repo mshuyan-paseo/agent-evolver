@@ -14,6 +14,7 @@ import type {
 import { INTERNAL_EVOLVER_MARKER } from "../collect/normalize.js";
 import { redactText, type RedactOptions } from "../collect/redactor.js";
 import { HARD_MAX_PRINCIPLE_CHINESE_CHARS } from "../pack/lint.js";
+import { redactCliErrorText } from "../utils/safe-error-text.js";
 
 /** Writing target that leaves room below the per-principle hard ceiling. */
 export const RECOMMENDED_PRINCIPLE_CHINESE_CHARS = 120;
@@ -217,14 +218,18 @@ function incidentPriority(signalType: FrictionSignalType): { rank: number; quota
 
 const warnedUnknownSignalTypes = new Set<string>();
 
-/** Warn once per unknown signal type (structured, no evidence content/PII). */
+/**
+ * Warn once per unknown signal type (structured, no evidence content).
+ * 220-A / AE-CLI-01 sweep: the unknown signalType itself is external evidence input, so it
+ * exits through the same redaction/length funnel as every other root CLI warning.
+ */
 function warnUnknownSignalTypes(incidents: RedactedIncident[]): void {
   for (const incident of incidents) {
     if (isFrictionSignalType(incident.signalType)) continue;
     const key = String(incident.signalType);
     if (warnedUnknownSignalTypes.has(key)) continue;
     warnedUnknownSignalTypes.add(key);
-    console.error("[agent-evolver] 警告：事故证据含未知 signalType（" + JSON.stringify(key) +
+    console.error("[agent-evolver] 警告：事故证据含未知 signalType（" + JSON.stringify(redactCliErrorText(key, { maxLength: 200 })) +
       "），已按默认优先级参与选取；请核对采集器版本与事故文件来源。");
   }
 }

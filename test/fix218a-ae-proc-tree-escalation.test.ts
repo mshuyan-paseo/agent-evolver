@@ -28,7 +28,7 @@ function cloneTargets(targets: PosixTreeTargets | null): PosixTreeTargets | null
   return targets ? { pgids: [...targets.pgids], pids: [...targets.pids] } : null;
 }
 
-function runWorker(opts: { timeout: number; initialTargets: PosixTreeTargets; afterTermTargets?: PosixTreeTargets | null }) {
+function runWorker(opts: { timeout: number; initialTargets: PosixTreeTargets; afterTermTargets?: PosixTreeTargets | null; withResolver?: boolean }) {
   const sab = new SharedArrayBuffer(WORKER_CONTROL_WORDS * 4);
   const state = new Int32Array(sab);
   const timers: FakeTimer[] = [];
@@ -38,7 +38,11 @@ function runWorker(opts: { timeout: number; initialTargets: PosixTreeTargets; af
   const treeCalls: number[] = [];
   const signalCalls: SignalCall[] = [];
   let liveTargets: PosixTreeTargets | null = cloneTargets(opts.initialTargets);
-  const pt = {
+  const pt: {
+    posixTreeTargets(pid: number): PosixTreeTargets | null;
+    signalPosixTargets(targets: PosixTreeTargets | null, pid: number, signal: string): void;
+    resolvePosixEscalationTargets?: typeof resolvePosixEscalationTargets;
+  } = {
     posixTreeTargets(pid: number): PosixTreeTargets | null {
       treeCalls.push(pid);
       return cloneTargets(liveTargets);
@@ -51,6 +55,7 @@ function runWorker(opts: { timeout: number; initialTargets: PosixTreeTargets; af
     },
     resolvePosixEscalationTargets,
   };
+  if (opts.withResolver === false) delete pt.resolvePosixEscalationTargets;
   const child = Object.assign(new EventEmitter(), {
     pid: 4100,
     exitCode: null as number | null,
@@ -131,14 +136,24 @@ function runWorker(opts: { timeout: number; initialTargets: PosixTreeTargets; af
 }
 
 const T1: PosixTreeTargets = { pgids: [7001, 7002], pids: [4100, 4101, 4102] };
-const T2: PosixTreeTargets = { pgids: [7001, 7003], pids: [4100, 4101, 4103] };
+// After SIGTERM kills the intermediate parent A (4101) the detached grandchild G (7002/4102)
+// is re-parented to init and disappears from the root's ppid BFS; the rescan only still sees
+// the root group plus a newly spawned child (7003/4103).
+const T2: PosixTreeTargets = { pgids: [7001, 7003], pids: [4100, 4103] };
+const UNION: PosixTreeTargets = { pgids: [7001, 7002, 7003], pids: [4100, 4101, 4102, 4103] };
+// Rescan that lost G and saw nothing new at all (only the live root remains reachable).
+const T_RESCAN_ROOT_ONLY: PosixTreeTargets = { pgids: [7001], pids: [4100] };
 
-test("AE-Z2-01 pure helpers: escalation prefers a live-root rescan but never drops the first captured snapshot", () => {
+test("AE-Z2-01-R1 pure helpers: escalation is captured ∪ live-root rescan (deduped per list), never less than captured", () => {
   assert.deepEqual(resolvePosixEscalationTargets(false, T2, T1), T1, "dead root: captured snapshot wins over a rescan");
   assert.deepEqual(resolvePosixEscalationTargets(false, null, T1), T1, "dead root + failed rescan still escalates captured targets");
-  assert.deepEqual(resolvePosixEscalationTargets(true, T2, T1), T2, "live root: fresh rescan catches newly spawned descendants");
+  assert.deepEqual(resolvePosixEscalationTargets(true, T2, T1), UNION, "live root: captured G survives and the fresh rescan only adds new descendants");
+  assert.deepEqual(resolvePosixEscalationTargets(true, T_RESCAN_ROOT_ONLY, T1), T1, "live root whose rescan lost the detached grandchild still escalates the captured PGID/PID");
   assert.deepEqual(resolvePosixEscalationTargets(true, null, T1), T1, "live root + failed rescan falls back to captured targets");
-  assert.deepEqual(resolvePosixFallbackTargets(T1, T2), T1, "main-thread hard-deadline fallback reuses the worker-captured snapshot");
+  assert.deepEqual(resolvePosixEscalationTargets(true, T2, null), T2, "without a captured snapshot the live rescan is used");
+  assert.deepEqual(resolvePosixEscalationTargets(true, T1, T1), T1, "overlapping snapshots are deduped per PID/PGID list");
+  assert.deepEqual(resolvePosixFallbackTargets(T1, T2), UNION, "main-thread hard-deadline fallback is captured ∪ live-root rescan");
+  assert.deepEqual(resolvePosixFallbackTargets(T1, null), T1, "without a live rescan the captured snapshot is reused");
   assert.deepEqual(resolvePosixFallbackTargets(null, T2), T2, "without a captured snapshot the live BFS is used");
 });
 
@@ -179,7 +194,7 @@ test("AE-Z2-01 worker: a fast-exiting root no longer cancels SIGKILL escalation 
   assert.equal(w.timers.filter((t) => t.kind === "interval" && !t.cleared).length, 0, "heartbeat/poll intervals are cleared on finalize");
 });
 
-test("AE-Z2-01 worker: a still-live root is rescanned once for new descendants and SIGKILL follows the fresh snapshot", () => {
+test("AE-Z2-01-R1 worker adversarial: live root + dead middle parent + rescan losing the detached grandchild still SIGKILLs the captured G PGID/PID", () => {
   const w = runWorker({ timeout: 120, initialTargets: T1, afterTermTargets: T2 });
   w.triggerTimeout();
   assert.equal(w.child.exitCode, null, "root is still alive at escalation time");
@@ -187,11 +202,35 @@ test("AE-Z2-01 worker: a still-live root is rescanned once for new descendants a
   w.fireEscalation();
   const kill = w.signalCalls.at(-1)!;
   assert.equal(kill.signal, "SIGKILL");
-  assert.deepEqual(kill.targets, T2, "live-root rescan catches descendants spawned during the grace window");
+  assert.deepEqual(kill.targets, UNION, "SIGKILL keeps the captured G (PGID 7002 / PID 4102) and adds the rescan's new descendants");
+  assert.ok(kill.targets?.pgids.includes(7002), "captured detached grandchild process group is still targeted");
+  assert.ok(kill.targets?.pids.includes(4102), "captured detached grandchild PID is still targeted");
+  assert.ok(kill.targets?.pgids.includes(7003) && kill.targets?.pids.includes(4103), "new descendants found during the grace window are added");
   assert.equal(w.treeCalls.length, 2, "a live root is re-scanned once during escalation");
   assert.equal(w.written.length, 0, "without a close event the result awaits the child's own close");
   // The shared relay still carries the FIRST snapshot for main's fallback.
   assert.deepEqual(decodeWorkerCapturedTargets(w.state), T1);
+});
+
+test("AE-Z2-01-R1 worker adversarial: a rescan that sees only the live root never shrinks SIGKILL below the first captured snapshot", () => {
+  const w = runWorker({ timeout: 120, initialTargets: T1, afterTermTargets: T_RESCAN_ROOT_ONLY });
+  w.triggerTimeout();
+  assert.equal(w.child.exitCode, null);
+  w.fireEscalation();
+  const kill = w.signalCalls.at(-1)!;
+  assert.equal(kill.signal, "SIGKILL");
+  assert.deepEqual(kill.targets, T1, "captured detached grandchild PGID/PID stays in the SIGKILL target set");
+  assert.equal(w.treeCalls.length, 2, "rescan attempted once for the live root");
+});
+
+test("AE-Z2-01-R1 worker compatibility: the inline fallback (posix-tree without the resolver helper) also unions captured with a live-root rescan", () => {
+  const w = runWorker({ timeout: 120, initialTargets: T1, afterTermTargets: T2, withResolver: false });
+  w.triggerTimeout();
+  assert.equal(w.child.exitCode, null);
+  w.fireEscalation();
+  const kill = w.signalCalls.at(-1)!;
+  assert.equal(kill.signal, "SIGKILL");
+  assert.deepEqual(kill.targets, UNION, "inline fallback must not replace the first snapshot with the rescan");
 });
 
 test("AE-Z2-01 worker: a live root whose rescan is unavailable still escalates the first captured snapshot", () => {

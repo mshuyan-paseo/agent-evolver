@@ -62,7 +62,10 @@ export async function init(context: CliContext): Promise<void> {
     const res = connectedTasks ?? install();
     schedInfo = `${res.backend} (${res.filesWritten.length || res.cronLines.length || res.tasks?.length || 0} entries)`;
     if (res.warnings.length > 0) {
-      process.stderr.write(res.warnings.map((w) => `Warning: ${w}`).join("\n") + "\n");
+      // 220-A / AE-CLI-01: scheduler warnings carry raw host-command errors (private
+      // node/CLI/--evolver-home paths, emails). They must exit through the same
+      // context.warn -> redactCliErrorText funnel as every other root CLI warning.
+      context.warn(res.warnings);
     }
   }
   if (gitConnection) context.config = loadConfig(paths);
