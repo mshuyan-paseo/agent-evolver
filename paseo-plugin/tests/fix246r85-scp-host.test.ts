@@ -50,3 +50,37 @@ test("246-R85 [必修-1]: malicious SCP host tokens are hidden by root redactRem
   assert.equal(redactRemoteText("deploy@gitlab.internal:team/rules.git"), "gitlab.internal");
   assert.equal(cleanBridgeDetail("gitlab.internal", {}), "<INTERNAL_HOST>");
 });
+
+test("246-R85-r2 [必修-1残留]: six pure-LDH credential-shaped SCP hosts plus JWT/ghp are hidden root->bridge end-to-end while legitimate hosts survive", async () => {
+  const { redactRemoteText } = await import(pathToFileURL(rootPushCheck).href) as { redactRemoteText(text: string): string };
+  const credentialHosts = [
+    "AKIAIOSFODNN7EXAMPLE",
+    "ASIAIOSFODNN7EXAMPLE",
+    "glpat-" + "aB3dEfGhIjKlMnOpQrSt",
+    "sk-proj-abcdef1234567890",
+    "xoxb-123456789012-abcdefghij",
+    "AIzaSyA1234567890abcdefghijklmnopqrstu",
+    "ghp_ABCDEF123456789012345678901234567890",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnopqrstuvwxyzABCDEFGH",
+  ] as const;
+  for (const token of credentialHosts) {
+    const raw = `alice@${token}:path`;
+    const rootDisplay = redactRemoteText(raw);
+    assert.equal(rootDisplay, "***", `root must hide credential-shaped SCP host ${token}`);
+    const viaBridge = cleanBridgeDetail(rootDisplay, {});
+    assert.equal(viaBridge, "***", `plugin bridge must preserve fixed placeholder for ${token}`);
+    // Direct raw target through the unified bridge funnel still must not emit the token.
+    const directBridge = cleanBridgeDetail(raw, {});
+    for (const [layer, output] of [["root", rootDisplay], ["bridge(root)", viaBridge], ["bridge(raw)", directBridge]] as const) {
+      assert.ok(!output.toLowerCase().includes(token.toLowerCase()), `${layer} leaked credential-shaped host ${token}: ${output}`);
+    }
+  }
+  // Safe host positives survive root -> bridge; internal domain is masked only by AE's declared
+  // network policy, not by the credential semantic gate.
+  for (const host of ["github.com", "build-01.example-corp.test", "localhost"]) {
+    assert.equal(redactRemoteText(`git@${host}:org/repo.git`), host);
+    assert.equal(cleanBridgeDetail(host, {}), host);
+  }
+  assert.equal(redactRemoteText("git@gitlab.internal:org/repo.git"), "gitlab.internal");
+  assert.equal(cleanBridgeDetail("gitlab.internal", {}), "<INTERNAL_HOST>");
+});

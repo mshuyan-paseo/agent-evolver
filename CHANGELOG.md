@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- 派单 246-R85 归零复审 r2 唯一残留必修修复（AE 自身 `必修=0`；仅 `src/pack/push-check.ts` 生产加固、根/插件回归与文档；版本保持根/插件 `0.14.2`，未发版、未改 main/tag、未安装重载；证据 `artifacts/self-check-204/redesign-229/impl-229-2/evidence/r85-fix-r2/`，不入 Git）：
+  - **共享母版语义凭据闸**：`isSafeScpHostToken` 在原有 ASCII LDH 主机/标准 IPv4/合法方括号 IPv6 结构校验通过后，追加唯一权威 `redactPrivateText(candidate,{mode:"all",placeholder:"***",homePlaceholder:"***",credentialPlaceholder:"***",redactEmails:true,emailPlaceholder:"***"})`（不开启 `network`），仅返回值严格等于 candidate 才判安全；不写仓库本地凭据正则。`AKIAIOSFODNN7EXAMPLE`、`ASIAIOSFODNN7EXAMPLE`、`glpat-…`、`sk-proj-abcdef1234567890`、`xoxb-123456789012-abcdefghij`、`AIzaSyA1234567890abcdefghijklmnopqrstu` 及共享已知 `ghp_…`/JWT 全部拦截，根 `redactRemoteText` 返回 `***`，readiness 的 `remoteDisplay/detail/guidance` 与插件 `cleanBridgeDetail` 端到端零泄漏。
+  - **URL host 原始大小写校验**：WHATWG URL hostname 会小写化 ASCII 主机而 AWS `AKIA…/ASIA…` 规则大小写敏感，`extractHost` 对 URL 同时校验原始 authority host（保留大小写）与规范化 host，均通过才可进入 guidance；`https://AKIAIOSFODNN7EXAMPLE/org/repo.git` 不再将 lowercase 主机写入 guidance，`remoteDisplay` 由共享通用脱敏为 `https://***/org/repo.git`。
+  - **正例与先红后绿**：`github.com`、`gitlab.internal`、`build-01.example-corp.test`、`192.168.1.10`、`[2001:db8::1]`、`localhost` 在 SCP/URL 根函数与 URL guidance 保持可读；插件桥接仅按既有声明式网络策略遮内网域名。修复前新增 R2 四根/插件回归 4 fail（AKIA 等原样穿透、URL guidance 泄漏 lowercase host），修复后根 push-check + 插件 SCP 18/18 pass。REQUIREMENTS 新增 REQ-25 并绑定；未改共享母版/560 向量、未运行 `sync-gates --apply`。
+
 - 派单 246-R85 家-pc 完整全量实时同步修正（仅根测试夹具/期望；不改生产代码、共享脱敏母版或版本，根/插件保持 `0.14.2`；证据 `artifacts/self-check-204/redesign-229/impl-229-2/evidence/full-sync-fix/`，不入 Git）：
   - **PK-F7（`test/fix4-project-safety.test.ts`）**：核实 229-1「路径先于 network」下无引号空格 Windows 路径会把后续 `at 10.1.2.3` 一并吞入单个 `<path>`（零泄漏）；保留相邻原输入回滚摘要精确为 `regression <redacted> leaked by <email> from <path>` 的零泄漏回归，同时改用真实硬边界分号 `secret; at 10.1.2.3` 经项目回滚写 manifest 的端到端输入，独立断言 `<path>` 与 `<ip>` 均出现且原值零残留（实测逗号/句号不中止该路径扫描，故不作无效分隔）。
   - **`test/project-evolution.test.ts` / PK-F7/F8 夹具环境无关**：公司-pc 正常环境复跑 `project-evolution` 10/10、`fix4-project-safety` 5/5 全绿（公司未能自然复现家-pc 5 处）；用非规范大小写 TEMP 别名模拟路径别名后复现 `one collection`/`review mode` 的 `project.rootPath` 不一致（进而使 collector 源路径无法剥离并在新母版下成 `Inspect <HOME>`）。根因是测试夹具用 `fs.realpathSync` 保留调用方大小写/8.3 短名，而生产 `enableProject` 注册 `fs.realpathSync.native` 规范长名；将两测试夹具临时目录/项目根统一为 native 规范路径（不改生产代码），正常与别名模拟环境均 **15/15 pass**。

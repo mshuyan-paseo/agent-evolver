@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-25`（派单 229-2 阶段二，基线 dev `18ba669` / 根与插件 `0.14.2`：R85 229-2 唯一进程树终止接入已审核通过；本阶段仅对 `agent-evolver` 执行 `node scripts/sync-gates.mjs --apply --repos agent-evolver` 精准同步最终 229-1 母版 `70c3f6ab…`（76,101 B）与 560 条向量 `dcb110af…`，删除根/插件两份 `private-network.ts`，根 `safe-error-text`、`publish.sanitizePublicRollbackReason` 与插件 `core-lifecycle.cleanDetail` 改为单次共享母版调用并显式声明 `network`（内网域名/私网 IPv4/IPv6 占位与严格 800 字母版 cap，不再有仓库 pre/post 或手切）；`push-check` SCP 改结构化只显示主机（U7）；旧 collector（U6）保留独立实现为待办；根 `npm run build` 重建 `src/generated/private-text-redaction.ts`/`tree-termination.ts` 与 `dist/`，两套同步 `--check` PASS；测试/计数/标题按 U1/U2 更新至 560 且不删减隐私断言；四类已知边界与 229-1 完整记录见 REQ-23。经正常提交推送 `origin/dev` 后，全量测试由主控分流到家-pc/笔记本执行，本阶段未跑旧 suite-lock/全量/发版/重载。）
+- 最后更新：`2026-12-25`（派单 246-R85 归零复审 r2 / AE 自身归零；基线 dev `c437a76` / 根与插件 `0.14.2`：R85 首轮必修-1结构校验、必修-2 Unconfirmed 立即终态与建议1–3已通过 r2 复核；家-pc全量同步的 PK-F7 与 project-evolution 夹具路径别名已修正；r2 唯一残留必修已在 `src/pack/push-check.ts` 的结构校验之后追加单一共享母版语义凭据闸（不启 network、无平行凭据正则），AKIA/ASIA/glpat/sk-proj/xoxb/AIza/ghp/JWT 凭据形主机在 SCP、URL readiness、remoteDisplay/detail/guidance 与插件桥接端到端全部隐藏，合法主机正例保持；详见 REQ-25。共享脱敏母版/向量未改未同步，待主控最终母版复审归零后统一同步；未发版/重载。）
 - 前次更新：`2026-12-24`（派单 228-A 阶段二，两仓基线 dev `8a4dff1` / 根与插件 v0.14.2：阶段一 AE-R1/R2/R3/R4 已随本阶段提交推送 `origin dev`，不改版本号/不发版/不装插件。阶段二：`isEmailAdjacent` 边界正则改为 `/@(?:\[(?:IPv6:)?|(?:[A-Za-z0-9_-]+\.)*)$/i` 覆盖 `alice@[IPv6:fe80::1]` 等带标签 IPv6 域字面量（旧谓词红→新谓词绿，公开回滚输出整封 `<email>`）；执行 `node scripts/sync-gates.mjs --apply --repos agent-evolver,antigravity-accounts` 仅精准同步两仓 228-M 母版（SHA-256 `13a1fb26…`，487 条向量 `a494b1f3…`），根 `npm run build` 重建 `src/generated/private-text-redaction.ts`（`a50b0400…`）与 `dist/` 且 `sync-shared-redaction --check` PASS；真实 `dist/cli.js` 顶层 catch、`context.warn` 与插件 `cleanDetail` 对合成闭合 PEM（含 12 字 `<32` 末行）与未闭合截断 PEM 整块遮蔽、零头尾/末行泄漏；向量计数测试 475→487 并更新标题（逐条说明见 REQ-21）；阶段一关于 PEM 复验的暂留说明已全部清除。前次 224-A 阶段二，基线 dev `ff78e95` / 根与插件 v0.14.2：经 `sync-gates --apply --repos agent-evolver,antigravity-accounts` 精准同步 224-M 共享脱敏母版到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`（475 条向量，444→475）；根 `npm run build` 经 `scripts/sync-shared-redaction.mjs` 重建 `src/generated/private-text-redaction.ts` 并重编 `dist/`，插件/根现有脱敏与向量测试更新计数与标题后全部保持绿；仅提交并推送 `origin dev`，不改版本号（根与插件保持 `0.14.2`）。前次 224-A 阶段一：AE-01 `paseo-plugin/server/core-lifecycle.ts` `stopTree` 不再以“根进程组已退出”跳过 SIGKILL 升级，改为等待首次快照全部 PID/PGID 退出，宽限期后对“首次快照 ∪ 根存活时重扫”升级并再次确认全部退出，否则抛 `LifecycleStopError`；新增行为级 `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` 6 条先红后绿，并横扫根与插件其他终止入口确认无同类门控；仅改工作树不提交/不推送，真实 Linux 复测待主控；前次 220-A 阶段二：经 `sync-gates --apply` 同步 220-M 共享脱敏母版（SHA-256 `f165b1e5…`，444 条向量）到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`，根生成副本与 `dist/` 由 `npm run build` 重建；插件 `cleanBridgeDetail` 与根 CLI `redactCliErrorText` 经真实生产出口补齐 220-M 回归（引号内含 @ 整封、域字面量、`alice@example.网站优化` 保留“优化”、`alice@example.mov` 整封、`clip@2x.mov` 原样可读），旧 217-M 副本先红、同步后绿；向量计数断言/标题更新 444，全套门禁通过并推 `origin dev`；版本保持根/插件 `0.14.2`。前次 220-A 阶段一：AE-Z2-01-R1 并集树杀与 AE-CLI-01 init 告警漏斗；218-A：217-M 同步）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
@@ -659,6 +659,27 @@
   - `tests/fix246r85-tree-drivers.test.ts` :: `246-R85 [建议-3]: real terminateSync stops an own Node child and confirms its terminal Outcome`
   - `tests/fix229b-tree-termination.test.ts` :: `229-2 runCli：异步驱动 Unconfirmed 显式上报且等终态后才拒绝，不吞成普通超时`
   - `tests/fix229b-tree-termination.test.ts` :: `229-2 core-lifecycle childOutput：Unconfirmed 映射 LifecycleStopError 显式拒绝，不进入成功回执分支`
+
+### REQ-25：派单 246-R85 归零复审 r2 唯一残留必修（SCP/URL 主机 token 的共享母版凭据语义闸）
+- 状态：`active`
+- 来源：用户原始指令（2026-12-25 派单 246-R85 r2，依据 `artifacts/self-check-204/redesign-229/review-r85-diff-r2.md`：`[必修-2]` 与三条建议已关闭，AE 自身仅剩首轮 `[必修-1]` 的纯 LDH 凭据形主机 token 残留）。仅改 `agent-evolver`，版本保持 `0.14.2`；**未修改共享脱敏母版/560 向量、未运行 `sync-gates --apply`、未发版/安装重载**。
+- 原始需求：在不自写平行凭据正则、不开启 network 误杀合法内网域名/IP 的前提下，彻底封堵由合法 LDH 字符拼成的已知凭据形状主机在 SCP 主机位置与 URL host 场景穿透根/插件输出。
+- 验收场景与真实宿主契约：
+  1. `src/pack/push-check.ts` 的 `isSafeScpHostToken` 先完成既有 ASCII LDH 主机名/标准 IPv4/合法方括号 IPv6 结构校验；通过后追加唯一权威语义闸：以 `redactPrivateText(candidate,{mode:"all",placeholder:"***",homePlaceholder:"***",credentialPlaceholder:"***",redactEmails:true,emailPlaceholder:"***"})` 调用共享母版（**不开启 `network`**），仅当返回值严格等于 `candidate` 才判安全；否则不安全。`redactRemoteText` 返回固定 `***`，`extractHost` 对 SCP 与 `http(s)/ssh` URL host 统一返回 `null`（guidance 用通用回退）。
+  2. 凭据闸复用共享母版已知凭据语义，不写 repo 本地凭据正则：合成凭据形主机 `AKIAIOSFODNN7EXAMPLE`、`ASIAIOSFODNN7EXAMPLE`、`glpat-…`、`sk-proj-abcdef1234567890`、`xoxb-123456789012-abcdefghij`、`AIzaSyA1234567890abcdefghijklmnopqrstu`，及共享母版覆盖的 `ghp_…`、JWT 均被拦截，根 `redactRemoteText`、`checkPackPushReadiness` 的 `remoteDisplay`/`detail`/`guidance` 和插件 `cleanBridgeDetail` 端到端零泄漏。
+  3. URL host 走 `new URL().hostname` 会小写化 ASCII hostname，而部分共享凭据规则大小写敏感（如 AWS `AKIA…`/`ASIA…`）；`extractHost` 对 URL 同时校验保留原始大小写的 authority host 与规范化 host，两者都通过语义/结构校验才可进入 guidance。`https://AKIAIOSFODNN7EXAMPLE/org/repo.git` 不再把 lowercase 主机写入 guidance，`remoteDisplay` 由共享通用脱敏为 `https://***/org/repo.git`。
+  4. 合法正例原样通过：`github.com`、`gitlab.internal`、`build-01.example-corp.test`、`192.168.1.10`、`[2001:db8::1]`、`localhost` 在根 `redactRemoteText` SCP 路径均原样可读；对应 https URL 的合法 host 在 readiness guidance 正常显示（插件桥接仅按既有 AE 声明式网络策略把内网域名遮为 `<INTERNAL_HOST>`，非凭据闸误杀）。
+- 验证级别：`auto`
+- 自动化验证：
+  - `../test/push-check.test.ts` :: `246-R85-r2 [必修-1残留]: six pure-LDH credential-shaped SCP hosts plus JWT/ghp are hidden while common legitimate hosts stay readable`
+  - `../test/push-check.test.ts` :: `246-R85-r2 [必修-1残留]: credential-shaped URL hosts never survive root redactRemoteText while legitimate URL hosts stay visible`
+  - `../test/push-check.test.ts` :: `246-R85-r2 [必修-1残留]: credential-shaped SCP hosts never enter readiness remoteDisplay/detail/guidance`
+  - `../test/push-check.test.ts` :: `246-R85-r2 [必修-1残留]: credential-shaped https URL hosts never enter readiness guidance while legitimate URL hosts are named`
+  - `tests/fix246r85-scp-host.test.ts` :: `246-R85-r2 [必修-1残留]: six pure-LDH credential-shaped SCP hosts plus JWT/ghp are hidden root->bridge end-to-end while legitimate hosts survive`
+  - `../test/push-check.test.ts` :: `246-R85 [必修-1]: redactRemoteText returns only validated ASCII host, standard IPv4 or bracketed IPv6 SCP host tokens`
+  - `../test/push-check.test.ts` :: `246-R85 [必修-1]: unsafe or malformed SCP host tokens are hidden with the fixed placeholder and never leak query/fragment/credential-shaped bytes`
+  - `../test/push-check.test.ts` :: `246-R85 [必修-1]: unsafe SCP hosts are also rejected from guidance/detail/remoteDisplay across CLI readiness results`
+  - `tests/fix246r85-scp-host.test.ts` :: `246-R85 [必修-1]: malicious SCP host tokens are hidden by root redactRemoteText and stay hidden through plugin cleanBridgeDetail`
 
 ## 非目标与显式取舍
 

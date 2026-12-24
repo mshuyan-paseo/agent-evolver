@@ -52,16 +52,34 @@ export interface PushReadinessOptions {
 }
 
 const SCP_DNS_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+// Single shared redaction invocation for remote display/gates. Network masking is deliberately
+// NOT enabled here: valid private/internal hostnames and IP literals must remain host tokens.
+const REMOTE_CREDENTIAL_REDACTION = {
+  mode: "all" as const,
+  placeholder: "***",
+  homePlaceholder: "***",
+  credentialPlaceholder: "***",
+  redactEmails: true,
+  emailPlaceholder: "***",
+};
 
 /**
- * [246-R85 必修-1] Only provably safe host tokens may leave the structured SCP formatter.
+ * [246-R85 必修-1 / r2 残留] Only provably safe host tokens may leave the structured SCP formatter.
  * Accepted: ASCII LDH hostname/labels (<=253 chars, labels 1..63), canonical dotted-decimal
  * IPv4 (0..255, no octal-looking leading zeros), or a bracketed RFC-style IPv6 literal.
  * Everything else (query/fragment/percent/equal/slash/backslash/underscore/credential-shaped
  * tokens, zone IDs, bad labels or malformed brackets) is NOT a safe host and must never be
- * returned raw by redactRemoteText or inserted into guidance.
+ * returned raw by redactRemoteText or inserted into guidance. After structural validation,
+ * the single shared master is the sole semantic credential authority: a credential-shaped
+ * token made only of otherwise-valid LDH characters (AKIA/ASIA/glpat/sk-proj/xoxb/AIza/JWT…)
+ * is rejected whenever the master changes it. No repo-local credential regex is maintained here.
  */
 function isSafeScpHostToken(candidate: string): boolean {
+  if (!hasSafeScpHostShape(candidate)) return false;
+  return redactPrivateText(candidate, REMOTE_CREDENTIAL_REDACTION) === candidate;
+}
+
+function hasSafeScpHostShape(candidate: string): boolean {
   if (!candidate || candidate.length > 262) return false;
   if (candidate.startsWith("[") || candidate.endsWith("]")) {
     if (!candidate.startsWith("[") || !candidate.endsWith("]")) return false;
@@ -107,14 +125,7 @@ export function redactRemoteText(text: string): string {
       return isSafeScpHostToken(scp[1] ?? "") ? scp[1]! : "***";
     }
   }
-  return redactPrivateText(display, {
-    mode: "all",
-    placeholder: "***",
-    homePlaceholder: "***",
-    credentialPlaceholder: "***",
-    redactEmails: true,
-    emailPlaceholder: "***",
-  });
+  return redactPrivateText(display, REMOTE_CREDENTIAL_REDACTION);
 }
 
 const scpRemote = /^(?:[^/\\:\s@]+@)?(\[[^\]\s]+\]|[^/\\:\s@]+):[^:].*$/;
@@ -134,13 +145,30 @@ function extractHost(remote: string): string | null {
   if (/^(?:https?|ssh):\/\//i.test(trimmed)) {
     try {
       const host = new URL(trimmed).hostname;
-      return host && isSafeScpHostToken(host) ? host : null;
+      // WHATWG URL lowercases ASCII hostnames. Shared credential rules can be case-sensitive
+      // (for example AWS `AKIA…`/`ASIA…`), so validate BOTH the original authority spelling
+      // (semantic credential gate sees the real token) and the normalized host (structural/IP form).
+      const originalHost = originalUrlHostToken(trimmed);
+      return host && originalHost && isSafeScpHostToken(originalHost) && isSafeScpHostToken(host) ? host : null;
     } catch {
       return null;
     }
   }
   const host = scpRemote.exec(trimmed)?.[1];
   return host && isSafeScpHostToken(host) ? host : null;
+}
+
+/** Original-case host token from an absolute http(s)/ssh URL (userinfo and port excluded). */
+function originalUrlHostToken(trimmed: string): string | null {
+  const authority = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/.exec(trimmed)?.[1];
+  if (!authority) return null;
+  const withoutUser = authority.slice(authority.lastIndexOf("@") + 1);
+  if (withoutUser.startsWith("[")) {
+    const close = withoutUser.indexOf("]");
+    return close > 0 ? withoutUser.slice(0, close + 1) : null;
+  }
+  const port = withoutUser.lastIndexOf(":");
+  return (port >= 0 ? withoutUser.slice(0, port) : withoutUser) || null;
 }
 
 function asErrorText(value: unknown): string {

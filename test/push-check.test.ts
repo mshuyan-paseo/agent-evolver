@@ -282,6 +282,97 @@ test("246-R85 [必修-1]: unsafe or malformed SCP host tokens are hidden with th
   }
 });
 
+// Dispatch 246-R85 归零复审 r2 唯一残留 [必修-1]: pure LDH credential-shaped host tokens.
+// All are synthetic/shared-test-fixture shapes only; they must be rejected by the shared
+// master's semantic credential rules, never by a parallel regex maintained in push-check.
+const R2_CREDENTIAL_HOSTS = [
+  "AKIAIOSFODNN7EXAMPLE",
+  "ASIAIOSFODNN7EXAMPLE",
+  "glpat-" + "aB3dEfGhIjKlMnOpQrSt",
+  "sk-proj-abcdef1234567890",
+  "xoxb-123456789012-abcdefghij",
+  "AIzaSyA1234567890abcdefghijklmnopqrstu",
+  "ghp_ABCDEF123456789012345678901234567890",
+  "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnopqrstuvwxyzABCDEFGH",
+] as const;
+const R2_SAFE_HOSTS = ["github.com", "gitlab.internal", "build-01.example-corp.test", "192.168.1.10", "[2001:db8::1]", "localhost"] as const;
+
+test("246-R85-r2 [必修-1残留]: six pure-LDH credential-shaped SCP hosts plus JWT/ghp are hidden while common legitimate hosts stay readable", () => {
+  for (const token of R2_CREDENTIAL_HOSTS) {
+    const raw = `alice@${token}:path`;
+    const out = redactRemoteText(raw);
+    assert.equal(out, "***", `credential-shaped SCP host must be hidden by shared semantic gate: ${raw}`);
+    assert.ok(!out.toLowerCase().includes(token.toLowerCase()), `credential token leaked: ${token}`);
+    assert.equal(redactRemoteText(out), out, `fixed placeholder idempotent: ${raw}`);
+  }
+  for (const host of R2_SAFE_HOSTS) {
+    assert.equal(redactRemoteText(`git@${host}:org/repo.git`), host, `legitimate host stays readable: ${host}`);
+  }
+});
+
+test("246-R85-r2 [必修-1残留]: credential-shaped URL hosts never survive root redactRemoteText while legitimate URL hosts stay visible", () => {
+  for (const token of R2_CREDENTIAL_HOSTS) {
+    const raw = `https://${token}/org/repo.git`;
+    const out = redactRemoteText(raw);
+    assert.equal(out, "https://***/org/repo.git", `credential-shaped URL host masked by shared master: ${raw}`);
+    assert.ok(!out.toLowerCase().includes(token.toLowerCase()), `URL credential token leaked: ${token}`);
+    assert.equal(redactRemoteText(out), out, `masked URL idempotent: ${raw}`);
+  }
+  for (const host of R2_SAFE_HOSTS) {
+    assert.equal(redactRemoteText(`https://${host}/org/repo.git`), `https://${host}/org/repo.git`, `legitimate URL host stays readable: ${host}`);
+  }
+});
+
+test("246-R85-r2 [必修-1残留]: credential-shaped SCP hosts never enter readiness remoteDisplay/detail/guidance", (t) => {
+  const { config, paths, initRepo } = fixture(t);
+  initRepo();
+  for (const token of R2_CREDENTIAL_HOSTS) {
+    const malformed = `alice@${token}:path`;
+    config.pack.remoteUrl = malformed;
+    const result = checkPackPushReadiness(config, paths, {
+      runPushDryRun: () => {
+        throw Object.assign(new Error("Permission denied (publickey)"), { stderr: "Permission denied (publickey)." });
+      },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "auth_required", result.detail);
+    assert.equal(result.remoteDisplay, "***", `credential-shaped SCP host must not enter remoteDisplay: ${token}`);
+    const output = [result.remoteDisplay, result.detail, result.guidance].filter(Boolean).join("\n");
+    assert.ok(!output.toLowerCase().includes(token.toLowerCase()), `readiness leaked credential-shaped SCP host ${token}: ${output}`);
+    assert.ok(!/请在\s+(?:AKIA|ASIA|glpat-|sk-proj-|xoxb-|AIza|ghp_|eyJ)/i.test(result.guidance ?? ""), `guidance must not name credential-shaped host: ${result.guidance}`);
+  }
+});
+
+test("246-R85-r2 [必修-1残留]: credential-shaped https URL hosts never enter readiness guidance while legitimate URL hosts are named", (t) => {
+  const { config, paths, initRepo } = fixture(t);
+  initRepo();
+  for (const token of R2_CREDENTIAL_HOSTS) {
+    config.pack.remoteUrl = `https://${token}/org/repo.git`;
+    const result = checkPackPushReadiness(config, paths, {
+      runPushDryRun: () => {
+        throw Object.assign(new Error("Permission denied (publickey)"), { stderr: "Permission denied (publickey)." });
+      },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "auth_required", result.detail);
+    assert.equal(result.remoteDisplay, "https://***/org/repo.git", `URL display is shared-redacted: ${token}`);
+    const output = [result.remoteDisplay, result.detail, result.guidance].filter(Boolean).join("\n");
+    assert.ok(!output.toLowerCase().includes(token.toLowerCase()), `readiness guidance leaked credential-shaped URL host ${token}: ${output}`);
+    assert.ok(!/请在\s+(?:akia|asia|glpat-|sk-proj-|xoxb-|aiza|ghp_|eyJ)/i.test(result.guidance ?? ""), `guidance must not name credential-shaped URL host: ${result.guidance}`);
+  }
+  for (const host of ["github.com", "gitlab.internal", "build-01.example-corp.test", "192.168.1.10", "[2001:db8::1]", "localhost"]) {
+    config.pack.remoteUrl = `https://${host}/org/repo.git`;
+    const result = checkPackPushReadiness(config, paths, {
+      runPushDryRun: () => {
+        throw Object.assign(new Error("Permission denied (publickey)"), { stderr: "Permission denied (publickey)." });
+      },
+    });
+    assert.equal(result.code, "auth_required", result.detail);
+    assert.equal(result.remoteDisplay, `https://${host}/org/repo.git`);
+    assert.ok(result.guidance?.includes(host), `legitimate URL host must still be named in guidance: ${host} -> ${result.guidance}`);
+  }
+});
+
 test("AE-03 redactRemoteText still masks URL tokens/passwords, token usernames, query secrets, private paths and embedded e-mails", () => {
   assert.equal(redactRemoteText("https://token@github.com/org/repo.git"), "https://***@github.com/org/repo.git");
   assert.equal(
