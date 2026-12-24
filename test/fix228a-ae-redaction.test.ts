@@ -141,3 +141,48 @@ test("246-R76 [修复引入-1关闭]: bare multi-hextet private IPv6 adjacent to
     assert.ok(!out.includes("alice") && !out.includes("example.com"));
   }
 });
+
+// Dispatch 258-A authoritative master 8d87cd82…: closes two regressions observed while validating
+// the interim f4a21091 master in sibling repositories. Root exits must see through JSON-escaped
+// Windows separators and must never lose a PGPASSWORD assignment at truncation/heuristic fallback.
+test("249-R76-sync [终审母版8d87回归关闭]: JSON-escaped Windows paths and PGPASSWORD assignments stay masked without truncation fallback in root exits", () => {
+  const jsonPath = String.raw`{"path":"D:\\Users\\bob\\secret.txt"}`;
+  const cliJson = redactCliErrorText(`open ${jsonPath} failed`);
+  const rollbackJson = sanitizePublicRollbackReason(`open ${jsonPath} failed`);
+  assert.equal(cliJson, `open {"path":"<HOME>"} failed`);
+  assert.equal(rollbackJson, `open {"path":"<path>"} failed`);
+  for (const out of [cliJson, rollbackJson]) {
+    for (const fragment of ["D:", "Users", "bob", "secret.txt", "\\\\"]) {
+      assert.ok(!out.includes(fragment), `JSON-escaped Windows path leaked ${fragment}: ${out}`);
+    }
+  }
+  assert.equal(redactCliErrorText(cliJson), cliJson);
+  assert.equal(sanitizePublicRollbackReason(rollbackJson), rollbackJson);
+  // A sensitive JSON key is still redacted as a credential whole, even when its value is a path.
+  const jsonToken = String.raw`{"token":"D:\\Users\\bob\\secret.txt"}`;
+  assert.equal(redactCliErrorText(jsonToken), '{"token":"[REDACTED]"}');
+  assert.equal(sanitizePublicRollbackReason(jsonToken), '{"token":"<redacted>"}');
+
+  const secret = "fixturePgSecret123";
+  assert.equal(redactCliErrorText(`PGPASSWORD=${secret} command failed`), "PGPASSWORD=[REDACTED] command failed");
+  assert.equal(sanitizePublicRollbackReason(`PGPASSWORD=${secret} command failed`), "PGPASSWORD=<redacted> command failed");
+  assert.equal(redactCliErrorText(`PGPASSWORD="${secret}" command failed`), 'PGPASSWORD="[REDACTED]" command failed');
+  assert.equal(sanitizePublicRollbackReason(`PGPASSWORD="${secret}" command failed`), 'PGPASSWORD="<redacted>" command failed');
+  // PGPASSWORD near/past the shared truncation window must still be masked, never emitted raw or
+  // silently dropped in favour of a heuristic fallback that loses the assignment.
+  const longPrefix = redactCliErrorText(`${"x".repeat(750)} PGPASSWORD=${secret} tail-marker`);
+  const longPrefixRollback = sanitizePublicRollbackReason(`${"x".repeat(750)} PGPASSWORD=${secret} tail-marker`);
+  assert.ok(longPrefix.includes("PGPASSWORD=[REDACTED]") && longPrefix.includes("tail-marker"), longPrefix);
+  assert.ok(longPrefixRollback.includes("PGPASSWORD=<redacted>") && longPrefixRollback.includes("tail-marker"), longPrefixRollback);
+  const longSuffix = redactCliErrorText(`PGPASSWORD=${secret} ${"y".repeat(900)}`);
+  const longSuffixRollback = sanitizePublicRollbackReason(`PGPASSWORD=${secret} ${"y".repeat(900)}`);
+  for (const out of [longPrefix, longPrefixRollback, longSuffix, longSuffixRollback]) {
+    assert.ok(!out.includes(secret) && !out.includes("fixturePg") && !/PGPASSWORD=(?!\[REDACTED\]|<redacted>)/.test(out), `PGPASSWORD leaked or fallback truncated: ${out}`);
+  }
+  for (const fn of [redactCliErrorText, sanitizePublicRollbackReason]) {
+    for (const raw of [`PGPASSWORD=${secret} command failed`, `PGPASSWORD="${secret}" command failed`, `${"x".repeat(750)} PGPASSWORD=${secret} tail-marker`]) {
+      const once = fn(raw);
+      assert.equal(fn(once), once, `PGPASSWORD mask idempotent for ${fn.name}`);
+    }
+  }
+});

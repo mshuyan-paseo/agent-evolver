@@ -82,3 +82,31 @@ test("246-R76 [修复引入-1关闭]: bare multi-hextet private IPv6 adjacent to
     assert.ok(!out.includes("alice") && !out.includes("example.com") && !out.includes("@"), `normal e-mail:port masked without address residue: ${out}`);
   }
 });
+
+// Dispatch 258-A authoritative master 8d87cd82…: lock the two regressions closed at the plugin
+// boundary as well: JSON-escaped Windows paths and PGPASSWORD near/past the truncation window.
+test("249-R76-sync [终审母版8d87回归关闭]: plugin cleanBridgeDetail masks JSON-escaped Windows paths and PGPASSWORD assignments without truncation fallback", () => {
+  const jsonPath = String.raw`{"path":"D:\\Users\\bob\\secret.txt"}`;
+  const jsonOut = cleanBridgeDetail(`open ${jsonPath} failed`, OPTIONS);
+  assert.equal(jsonOut, `open {"path":"<HOME>"} failed`);
+  for (const fragment of ["D:", "Users", "bob", "secret.txt", "\\\\"]) {
+    assert.ok(!jsonOut.includes(fragment), `plugin leaked ${fragment} from JSON-escaped Windows path: ${jsonOut}`);
+  }
+  assert.equal(cleanBridgeDetail(jsonOut, OPTIONS), jsonOut);
+  const jsonToken = String.raw`{"token":"D:\\Users\\bob\\secret.txt"}`;
+  assert.equal(cleanBridgeDetail(jsonToken, OPTIONS), '{"token":"[REDACTED]"}');
+
+  const secret = "fixturePgSecret123";
+  assert.equal(cleanBridgeDetail(`PGPASSWORD=${secret} command failed`, OPTIONS), "PGPASSWORD=[REDACTED] command failed");
+  assert.equal(cleanBridgeDetail(`PGPASSWORD="${secret}" command failed`, OPTIONS), 'PGPASSWORD="[REDACTED]" command failed');
+  const longPrefix = cleanBridgeDetail(`${"x".repeat(750)} PGPASSWORD=${secret} tail-marker`, OPTIONS);
+  const longSuffix = cleanBridgeDetail(`PGPASSWORD=${secret} ${"y".repeat(900)}`, OPTIONS);
+  assert.ok(longPrefix.includes("PGPASSWORD=[REDACTED]") && longPrefix.includes("tail-marker"), longPrefix);
+  for (const out of [longPrefix, longSuffix]) {
+    assert.ok(!out.includes(secret) && !out.includes("fixturePg") && !/PGPASSWORD=(?!\[REDACTED\])/.test(out), `plugin PGPASSWORD leaked or fallback truncated: ${out}`);
+  }
+  for (const raw of [`PGPASSWORD=${secret} command failed`, `PGPASSWORD="${secret}" command failed`, `${"x".repeat(750)} PGPASSWORD=${secret} tail-marker`, `open ${jsonPath} failed`]) {
+    const once = cleanBridgeDetail(raw, OPTIONS);
+    assert.equal(cleanBridgeDetail(once, OPTIONS), once, "plugin authoritative-regression mask idempotent");
+  }
+});

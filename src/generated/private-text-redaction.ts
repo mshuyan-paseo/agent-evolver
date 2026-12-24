@@ -260,6 +260,38 @@ function wordBeforeColon(text: string, colonIndex: number): string {
   return text.slice(k + 1, colonIndex);
 }
 
+/**
+ * R11 (rule 3): full glued prefix word ending at `colonIndex` (covers CJK/non-ASCII word chars
+ * as well as RFC 3986 scheme punctuation `+`, `-`, `.`). Because callers only invoke this at a
+ * `:` followed by `\\`, successive scans are separated by non-word characters and are disjoint O(n).
+ */
+function gluedWordBeforeColon(text: string, colonIndex: number): string {
+  let k = colonIndex - 1;
+  while (k >= 0) {
+    const ch = text[k]!;
+    if (isWordChar(ch) || ch === "+" || ch === "-" || ch === ".") k -= 1;
+    else break;
+  }
+  return text.slice(k + 1, colonIndex);
+}
+
+/**
+ * R12 (frozen privacy-first contract): case-insensitive well-known standard URL schemes (23 schemes)
+ * so standard protocols (`HtTpS:\\`, `httpS:\\`, `GiT:\\`, `HTTP:\\`, `mms:\\`, ...) stay untouched.
+ * Pure-lowercase compound RFC 3986 schemes (`/^[a-z][a-z0-9]*(?:[+.-][a-z0-9]+)+$/`, e.g.
+ * `chrome-extension`, `vscode-insiders`, `git+ssh`) are also exempted. Every other glued `<word>:\\`
+ * fails closed as a Windows drive (standard URLs for arbitrary unknown schemes use `://`, which is
+ * permanently untouched; synthetic non-standard words with malformed `:\\` are syntactically
+ * isomorphic to glued lowercase drives such as `logc:\\private\\a.txt`).
+ */
+const KNOWN_ASCII_URL_SCHEMES: ReadonlySet<string> = new Set([
+  "http", "https", "ws", "wss", "ftp", "ftps", "file", "ssh", "git", "rtsp",
+  "mms", "irc", "telnet", "ldap", "ldaps", "redis", "gopher", "steam",
+  "mailto", "data", "sftp", "smb", "scp",
+]);
+
+const LOWERCASE_COMPOUND_RFC3986_SCHEME_RE = /^[a-z][a-z0-9]*(?:[+.-][a-z0-9]+)+$/;
+
 /** `ENOENT:/opt/...`, `detail:/home/...`: a colon directly followed by one path slash. */
 function isDiagnosticPrefixWord(word: string): boolean {
   if (word === "detail" || word === "error" || word === "err" || word === "errno" || word === "path") return true;
@@ -330,6 +362,118 @@ function isValidUncShareStart(ch: string | undefined): boolean {
 }
 
 /**
+ * JSON-escaped Windows UNC prefix: `\\\\host\\share...` (four literal backslashes, a valid
+ * non-empty host, a doubled separator `\\`, then a non-empty share start). JSON.stringify doubles
+ * every Windows separator, so the ordinary two-backslash UNC check sees a backslash as the host's
+ * first character and rejects. The host grammar is the same as the raw form (bracketed IPv6
+ * hosts and the `?` / `.` extended-length/device namespaces). A pure backslash run before "]" or
+ * prose never qualifies: the host must be non-empty and followed by the doubled separator plus a
+ * valid share start.
+ */
+function isJsonEscapedWindowsUncStart(text: string, i: number): boolean {
+  const n = text.length;
+  const hostStart = i + 4;
+  if (hostStart >= n) return false;
+  const first = text[hostStart]!;
+  if (first === "?") {
+    // `?` is not a legal ordinary host character: only the extended-length namespace
+    // `\\\\?\\UNC\\...`, `\\\\?\\Volume{...}`, `\\\\?\\GLOBALROOT\\...` (doubled separator + content).
+    return text[hostStart + 1] === "\\" && text[hostStart + 2] === "\\" && isValidUncShareStart(text[hostStart + 3]);
+  }
+  if (first === "." && text[hostStart + 1] === "\\" && text[hostStart + 2] === "\\") {
+    // A real device prefix `\\\\.\\<non-empty>` (e.g. `\\\\.\\pipe\\secretpipe`).
+    return isValidUncShareStart(text[hostStart + 3]);
+  }
+  // R9 (R8-修复引入-1): a `.` host that is NOT the device prefix (`.hidden`, `.server`, `..`) must
+  // fall through to the generic host scan below (`.` is a legal UNC-host body character), restoring
+  // the R7 whole masking instead of the R8 early `return false` plaintext regression.
+  if (first === "[") {
+    let j = hostStart + 1;
+    const contentStart = j;
+    while (j < n && text[j] !== "]") {
+      const c = text[j]!;
+      if (c === "\\" || isWhitespace(c) || isFullwidthPunctuation(c)) return false;
+      const code = c.charCodeAt(0);
+      if (code < 0x20 || code === 0x7f) return false;
+      j += 1;
+    }
+    if (j >= n || j === contentStart) return false; // missing "]" / empty host
+    j += 1; // directly after the closing bracket
+    if (text[j] !== "\\" || text[j + 1] !== "\\") return false;
+    return isValidUncShareStart(text[j + 2]);
+  }
+  if (!isUncHostBodyCharacter(first)) return false;
+  let j = hostStart;
+  while (j < n) {
+    const c = text[j]!;
+    if (c === "\\") break;
+    if (!isUncHostBodyCharacter(c)) return false;
+    j += 1;
+  }
+  if (j >= n) return false; // no host/share separator
+  if (text[j + 1] !== "\\") return false;
+  return isValidUncShareStart(text[j + 2]);
+}
+
+/**
+ * First path-content character after JSON-escaped `D:\\` (the two literal backslashes are the
+ * serialized form of one Windows separator). R12 frozen privacy-first contract — `'` is an ordinary
+ * legal NTFS filename character with ZERO dependence on JSON quote offsets or a later `\\`:
+ *   - undefined / newline / CR / bare closing `"` -> reject (`D:\\"`);
+ *   - `\` accepted only when immediately followed by `"` (JSON-escaped leading `\"` segment);
+ *     three/four-backslash runs (`C:\\\private`, `C:\\\\a`) remain rejected;
+ *   - ordinary non-apostrophe, non-whitespace chars -> accept O(1);
+ *   - `first === "'"` -> reject ONLY at true empty / closing boundaries:
+ *       (1) bare `D:\\'` at EOF, `\n`, `\r`, or `"` (`D:\\'`, `{"path":"D:\\'"}`),
+ *       (2) single-quoted bare drive root `'D:\\'` (`prevCharBeforeDrive === "'"` and `'` followed
+ *           by whitespace / quote-closing punctuation, e.g. `x 'D:\\' y`, `x 'D:\\' y z`), or
+ *       (3) `'` followed only by whitespace up to EOF / `\n` / `\r` / `"` (`{"path":"D:\\'   "}`).
+ *     Every other apostrophe-led path carrying real content (`D:\\'single.txt`, `D:\\'My Folder'`,
+ *     `D:\\''`, `D:\\' My Folder'`, `path=D:\\' My Folder`, `{"msg":"open D:\\' single.txt now"}`)
+ *     is accepted unconditionally with zero cross-text context pollution;
+ *   - leading spaces/tabs -> accept iff real non-quote content follows on this physical line
+ *     (`C:\\ `, `C:\\\t`, `x D:\\ \nnext line`, `x D:\\ \t "quoted"` stay false).
+ */
+function isJsonEscapedDriveContentStart(
+  text: string,
+  firstIndex: number,
+  prevCharBeforeDrive: string = "",
+): boolean {
+  const n = text.length;
+  const first = text[firstIndex];
+  if (first === undefined || first === "" || first === "\n" || first === "\r" || first === '"') return false;
+  if (first === "\\") {
+    return text[firstIndex + 1] === '"';
+  }
+  // O(1) fast path: an ordinary non-apostrophe, non-whitespace content character is real path content.
+  if (first !== "'" && first !== " " && first !== "\t") return true;
+  if (first === "'") {
+    const next = text[firstIndex + 1];
+    // (1) Bare `D:\\'` at EOF / line break / closing `"`.
+    if (next === undefined || next === "\n" || next === "\r" || next === '"') return false;
+    // (2) Single-quoted bare drive root `'D:\\'` closed by this `'`.
+    if (prevCharBeforeDrive === "'" && isQuoteFollower(next)) return false;
+    if (next !== " " && next !== "\t") {
+      if (next === "\\") {
+        const after = text[firstIndex + 2];
+        return after === "\\" || after === '"';
+      }
+      return true;
+    }
+    // `'` followed by horizontal whitespace: accept iff real non-quote content follows on this line.
+    let k = firstIndex + 1;
+    while (k < n && (text[k] === " " || text[k] === "\t")) k += 1;
+    if (k >= n || text[k] === "\n" || text[k] === "\r" || text[k] === '"') return false;
+    return true;
+  }
+  // (3) Space/tab-led: accept iff real non-quote content follows on this physical line.
+  let k = firstIndex + 1;
+  while (k < n && (text[k] === " " || text[k] === "\t")) k += 1;
+  if (k >= n || text[k] === "\n" || text[k] === "\r" || text[k] === '"') return false;
+  return true;
+}
+
+/**
  * Valid Windows UNC path prefix `\\<host>\<share...>`: the host is non-empty and followed by a
  * separator backslash plus a non-empty share start. The host's first character may be any visible
  * UNC-host character — ASCII alphanumeric, "_", "-", "$", CJK / other non-ASCII — or "[" for a
@@ -343,6 +487,7 @@ function isValidUncShareStart(ch: string | undefined): boolean {
  */
 function isWindowsUncStart(text: string, i: number, prev: string): boolean {
   if (prev === "\\") return false; // interior of a longer backslash run
+  if (text.startsWith("\\\\\\\\", i)) return isJsonEscapedWindowsUncStart(text, i);
   const n = text.length;
   const hostStart = i + 2;
   if (hostStart >= n) return false;
@@ -377,8 +522,11 @@ function isWindowsUncStart(text: string, i: number, prev: string): boolean {
   return isValidUncShareStart(text[j + 1]);
 }
 
-function detectPathStart(text: string, i: number, authorityPlaceholders: readonly string[]): PathKind | null {
-  const n = text.length;
+function detectPathStart(
+  text: string,
+  i: number,
+  authorityPlaceholders: readonly string[],
+): PathKind | null {
   const ch = text[i];
   if (ch === undefined) return null;
   const prev = i > 0 ? text[i - 1] : "";
@@ -397,12 +545,40 @@ function detectPathStart(text: string, i: number, authorityPlaceholders: readonl
     }
   }
 
-  // Drive letter C:\ or C:/
+  // Drive letter C:\ or C:/ (also JSON-escaped C:\\ inside serialized text)
   if (isAsciiLetter(ch) && text[i + 1] === ":" && (text[i + 2] === "\\" || text[i + 2] === "/")) {
     const after = text[i + 3];
-    // `https://`, `ws://`, `ftp://`: a 1-letter slot inside a multi-letter URL scheme. A real
-    // drive path never has a second slash/backslash immediately after the separator.
-    if (after === "/" || after === "\\") return null;
+    // `https://`, `ws://`, `ftp://`, `foo://`, `myhttps://`: standard URLs use `://` and are
+    // permanently untouched. A real drive path never has a second forward slash immediately after
+    // the separator, nor `\/`.
+    if (after === "/") return null;
+    if (after === "\\") {
+      // JSON.stringify doubles every Windows separator: `D:\\Private Reports\\file name.txt`.
+      // R12 (frozen privacy-first, zero-contradiction contract): when glued after a word char,
+      // exempt ONLY real URL schemes:
+      //   1. Known standard URL schemes (case-insensitive, 23 schemes);
+      //   2. Pure-lowercase compound RFC 3986 schemes (`chrome-extension`, `vscode-insiders`,
+      //      `git+ssh`, `soap.beep`); uppercase-drive labels (`build-2024D`, `report.v2C`,
+      //      `my-appC`, `foo+barD`) do not match and fall through to drive redaction.
+      // Every other glued `<word>:\\...` fails closed as a Windows drive (via content-start check).
+      // Arbitrary unknown schemes with standard `://` (`foo://example.com`, `myhttps://example.com`)
+      // are already preserved above; synthetic non-standard words with malformed `:\\` (`foo:\\...`,
+      // `myhttps:\\...`, `unknown:\\...`) are syntactically isomorphic to glued lowercase drives
+      // (`logc:\\private\\a.txt`) and are intentionally redacted fail-closed.
+      if (text[i + 2] === "\\") {
+        if (isWordChar(prev)) {
+          const word = gluedWordBeforeColon(text, i + 1);
+          if (
+            KNOWN_ASCII_URL_SCHEMES.has(word.toLowerCase()) ||
+            LOWERCASE_COMPOUND_RFC3986_SCHEME_RE.test(word)
+          ) {
+            return null;
+          }
+        }
+        if (isJsonEscapedDriveContentStart(text, i + 4, prev)) return "drive";
+      }
+      return null;
+    }
     // Forward-slash drives must not be the tail of a longer word: `ENOENT:/opt/...` contains
     // `T:/`, and `detail:/home/...` contains `l:/`; both are diagnostic prefixes, not drives.
     // Backslash drives directly after a word are still allowed (`logC:\private\a.txt`).
@@ -511,6 +687,17 @@ function quoteIsClosing(text: string, quoteIndex: number, quote: string): boolea
   return true;
 }
 
+/** True when `pos` is preceded by an odd-length run of backslashes (i.e. the character is escaped). */
+function hasOddPrecedingBackslashes(text: string, pos: number): boolean {
+  let odd = false;
+  let k = pos - 1;
+  while (k >= 0 && text.charCodeAt(k) === 92) {
+    odd = !odd;
+    k -= 1;
+  }
+  return odd;
+}
+
 /**
  * Precompute, for one quote kind, the nearest accepted closing quote at or after every position
  * on the same physical line (-1 when none). The acceptance test is exactly the one the old
@@ -518,6 +705,17 @@ function quoteIsClosing(text: string, quoteIndex: number, quote: string): boolea
  * now an O(1) table lookup instead of rescanning to the end of the line. Building is O(n):
  * `quoteIsClosing` skips whitespace runs that are disjoint per candidate and inspects at most
  * 120 following characters. This removes the O(n^2) behaviour on floods of unpaired `"C:\a`.
+ *
+ * R10 (rule 2) unified parity-lookahead close, used for BOTH native and JSON-escaped double-quoted
+ * paths (no more "is the next char whitespace" guessing):
+ *   - an EVEN-backslash `"` is always a closing candidate (subject to the follower / quoteIsClosing
+ *     test); an even `"` followed by a NON-follower is an OPENING quote and barriers the closer
+ *     search for earlier positions (it starts a new quoted span, so a later closer belongs to it);
+ *   - an ODD-backslash `\"` is a native trailing-separator closing quote ONLY when no even-backslash
+ *     closing candidate follows on the line (`closest === -1`); otherwise it is an embedded escaped
+ *     quote (content) and is skipped. Thus `x "C:\Private\" y` closes at the `\"`, while
+ *     `x "D:\Private \"Secret\" tail" y` and JSON `…\"Secret\", dir\\a.txt"` skip every intermediate
+ *     `\"` and mask whole up to the even closing quote. Single quotes keep R6/R7 acceptance.
  */
 function buildClosingQuoteIndex(text: string, quote: string): Int32Array {
   const n = text.length;
@@ -532,7 +730,28 @@ function buildClosingQuoteIndex(text: string, quote: string): Int32Array {
     }
     if (text[pos] === quote) {
       const next = text[pos + 1];
-      if (isQuoteFollower(next)) {
+      if (quote === '"') {
+        const odd = hasOddPrecedingBackslashes(text, pos);
+        if (!odd) {
+          if (isQuoteFollower(next)) {
+            if (next === " " || next === "\t") {
+              if (quoteIsClosing(text, pos, quote)) closest = pos;
+            } else {
+              closest = pos;
+            }
+          } else {
+            closest = -1; // opening quote: a new span, barrier the closer search for earlier positions
+          }
+        } else if (closest === -1 && isQuoteFollower(next)) {
+          // odd `\"` with no later even closing candidate = native trailing-separator closing quote
+          if (next === " " || next === "\t") {
+            if (quoteIsClosing(text, pos, quote)) closest = pos;
+          } else {
+            closest = pos;
+          }
+        }
+        // else: odd `\"` with a later even closer = embedded escaped quote (content), skip
+      } else if (isQuoteFollower(next)) {
         if (next === " " || next === "\t") {
           if (quoteIsClosing(text, pos, quote)) closest = pos;
           // internal apostrophe followed by the rest of the same path
@@ -544,6 +763,105 @@ function buildClosingQuoteIndex(text: string, quote: string): Int32Array {
     nextClosing[pos] = closest;
   }
   return nextClosing;
+}
+
+/** True when `pos` begins a distinct new absolute path (used to stop extended `;`/`!` merging). */
+function isNewAbsolutePathStartAt(text: string, pos: number, jsonEscaped: boolean): boolean {
+  const n = text.length;
+  if (pos >= n) return false;
+  const ch = text[pos]!;
+  if (ch === "\\" && text[pos + 1] === "\\") {
+    if (!jsonEscaped) return true;
+    return text[pos + 2] === "\\" && text[pos + 3] === "\\";
+  }
+  if (ch === "/" && text[pos + 1] === "/") return true;
+  if (ch === "/" && pos + 1 < n) {
+    const nx = text[pos + 1]!;
+    if (nx !== "/" && nx !== "\\" && nx !== " " && nx !== "\t" && nx !== "\n" && nx !== "\r" && nx !== "." && !isFullwidthPunctuation(nx)) {
+      return true;
+    }
+  }
+  if (ch === "~" && (text[pos + 1] === "/" || text[pos + 1] === "\\")) return true;
+  if (isAsciiLetter(ch) && text[pos + 1] === ":" && (text[pos + 2] === "\\" || text[pos + 2] === "/")) return true;
+  if ((ch === "f" || ch === "F") && text.slice(pos, pos + 5).toLowerCase() === "file:" && (text[pos + 5] === "/" || text[pos + 5] === "\\")) return true;
+  return false;
+}
+
+/**
+ * R11 (R10-必修-1 + R10-可选-2): nearest same-path backslash separator at/after each position on
+ * the same physical line before any `:`, unescaped `"`, hard stop, URL scheme, or fresh absolute
+ * path start (-1 when none). Keeps extended `;`/`!` continuation after an extension-bearing segment
+ * (`dir.v2; name\file.txt`) accurate without merging unrelated later paths (`secret.txt; see C:\Other\a.txt`).
+ * Single O(n) pass.
+ */
+function buildNextSamePathBackslashOnLine(text: string, jsonEscaped: boolean): Int32Array {
+  const n = text.length;
+  let parityBefore: Uint8Array | null = null;
+  if (jsonEscaped) {
+    parityBefore = new Uint8Array(n);
+    let parity = 0;
+    for (let pos = 0; pos < n; pos += 1) {
+      parityBefore[pos] = parity;
+      if (text.charCodeAt(pos) === 92) parity ^= 1;
+      else parity = 0;
+    }
+  }
+  const next = new Int32Array(n);
+  let sep = -1;
+  for (let pos = n - 1; pos >= 0; pos -= 1) {
+    const ch = text[pos]!;
+    const code = ch.charCodeAt(0);
+    if (
+      code < 0x20 || code === 0x7f ||
+      code === 58 || code === 96 ||
+      code === 60 || code === 62 || code === 124 ||
+      (code === 34 && !(jsonEscaped && parityBefore![pos] === 1)) ||
+      isFullwidthPunctuation(ch)
+    ) {
+      sep = -1;
+      next[pos] = -1;
+      continue;
+    }
+    const prevCh = pos > 0 ? text[pos - 1]! : "";
+    const atTokenStart = pos === 0 || prevCh === " " || prevCh === "\t" || "([{'\"=,".includes(prevCh);
+    if (atTokenStart && (isNewAbsolutePathStartAt(text, pos, jsonEscaped) || isUrlSchemeAt(text, pos))) {
+      sep = -1;
+      next[pos] = -1;
+      continue;
+    }
+    if (code === 92) {
+      if (!jsonEscaped) {
+        sep = pos;
+      } else if (pos + 1 < n && text.charCodeAt(pos + 1) === 92) {
+        sep = pos;
+      }
+    }
+    next[pos] = sep;
+  }
+  return next;
+}
+
+/**
+ * R10 (rule 2, native unquoted): next ODD-backslash `"` at/after each position on the same physical
+ * line (-1 when none). An odd `\"` with a later odd `\"` is a paired embedded escaped-quote pair
+ * (content, consumed through the pair); an isolated odd `\"` with no later pair is a native trailing
+ * separator-quote that stops the scan. Single backward O(n) pass.
+ */
+function buildNextOddQuoteOnLine(text: string): Int32Array {
+  const n = text.length;
+  const next = new Int32Array(n);
+  let q = -1;
+  for (let pos = n - 1; pos >= 0; pos -= 1) {
+    const code = text.charCodeAt(pos);
+    if (code === 10 || code === 13) {
+      q = -1;
+      next[pos] = -1;
+      continue;
+    }
+    if (code === 34 && hasOddPrecedingBackslashes(text, pos)) q = pos;
+    next[pos] = q;
+  }
+  return next;
 }
 
 /* ------------------------------------------------------------------ */
@@ -563,13 +881,22 @@ function isUrlSchemeAt(text: string, i: number): boolean {
   return k + 2 < n && text[k] === ":" && text[k + 1] === "/" && text[k + 2] === "/";
 }
 
-function isUnquotedStop(text: string, i: number, start: number): boolean {
+function isUnquotedStop(text: string, i: number, start: number, jsonEscaped: boolean = false): boolean {
   const n = text.length;
   const ch = text[i];
   const code = ch.charCodeAt(0);
   if (code < 0x20 || code === 0x7f) return true;
-  if (ch === '"' || ch === "`") return true;
+  if (ch === '"') {
+    // R10 (rule 2): a JSON-escaped odd `\"` is path content. A native quote stops here; a PAIRED
+    // native embedded odd `\"` is consumed through its pair by scanUnquotedEnd before this call,
+    // and an isolated native trailing odd `\"` stops (`x C:\Private\a.txt\" y` keeps `" y`).
+    if (jsonEscaped && hasOddPrecedingBackslashes(text, i)) return false;
+    return true;
+  }
+  if (ch === "`") return true;
   if (ch === "'") {
+    // R10 (rule 3): in a JSON-escaped unquoted path the apostrophe is an ordinary NTFS name char.
+    if (jsonEscaped) return false;
     // Internal apostrophe of an unquoted path: O'Brien, Bob's, Users' (word on both sides).
     if (i > start && isWordChar(text[i - 1]) && isWordChar(text[i + 1])) return false;
     return true;
@@ -589,7 +916,13 @@ function isUnquotedStop(text: string, i: number, start: number): boolean {
   return false;
 }
 
-function scanUnquotedEnd(text: string, start: number, nextUnescapedClose: Int32Array | null = null): number {
+function scanUnquotedEnd(
+  text: string,
+  start: number,
+  nextUnescapedClose: Int32Array | null = null,
+  jsonEscaped: boolean = false,
+  nextOddQuote: Int32Array | null = null,
+): number {
   const n = text.length;
   let i = start;
   while (i < n) {
@@ -606,26 +939,201 @@ function scanUnquotedEnd(text: string, start: number, nextUnescapedClose: Int32A
       // A known errno / diagnostic code after the space is the reason text, not a path tail:
       // `cannot access C:\x\db EACCES: permission denied` keeps `EACCES: permission denied`.
       if ((nx === "E" || nx === "U") && /^(?:E[A-Z]{2,}|UNKNOWN):/.test(text.slice(k, k + 16))) break;
-      if (isUnquotedStop(text, k, start)) break;
+      if (isUnquotedStop(text, k, start, jsonEscaped)) break;
       if (isUrlSchemeAt(text, k)) break;
       const code = nx.charCodeAt(0);
       if (code < 0x20 || code === 0x7f) break;
       i = k;
       continue;
     }
-    // R5-必修-1: a path-like local part may run into a legal "@[...]" domain literal. Absorb the WHOLE
-    // literal (through its parity-aware UNESCAPED close on this physical line) into the path span,
-    // exactly as an ordinary "@domain" tail is swallowed, so no literal content leaks past the path
-    // placeholder. A following "/sub" or "\sub" continues the same span; a following stop char ends it.
-    // With no legal close on this line, keep the original behaviour and stop at "[" (never over-swallow).
-    if (ch === "[" && i > start && text[i - 1] === "@" && nextUnescapedClose !== null) {
-      const close = nextUnescapedClose[i]!;
+    // R5-必修-1 / R8: a path-like local part may run into an "@[...]" domain literal. Absorb the
+    // WHOLE literal (through its parity-aware UNESCAPED close on this physical line), exactly as
+    // an ordinary "@domain" tail is swallowed. A following "/sub" or "\sub" continues the span.
+    // R8 fail-closed: with NO legal close on this physical line (malformed/unclosed `@[...`), the
+    // path span consumes to the physical line end (newlines preserved) or string end, so the tail
+    // can never be released as plaintext (`D:\\user@[secret-token-123`, `~/foo@[secret`).
+    if (ch === "[" && i > start && text[i - 1] === "@") {
+      const close = nextUnescapedClose !== null ? nextUnescapedClose[i]! : -1;
       if (close > i) {
         i = close + 1;
         continue;
       }
+      let lineEnd = i + 1;
+      while (lineEnd < n && text[lineEnd] !== "\n" && text[lineEnd] !== "\r") lineEnd += 1;
+      i = lineEnd;
+      break;
     }
-    if (isUnquotedStop(text, i, start)) break;
+    // R10 (rule 2): a native odd-backslash `\"` with a later paired odd `\"` on this line is an
+    // embedded escaped-quote pair — consume through the pair (both quotes are path content). An
+    // isolated trailing odd `\"` (no later pair) falls through to isUnquotedStop and stops.
+    if (!jsonEscaped && ch === '"' && hasOddPrecedingBackslashes(text, i)) {
+      const match = nextOddQuote !== null && i + 1 < n ? nextOddQuote[i + 1]! : -1;
+      if (match > i) {
+        i = match + 1;
+        continue;
+      }
+    }
+    if (isUnquotedStop(text, i, start, jsonEscaped)) break;
+    i += 1;
+  }
+  return i;
+}
+
+/** True when the current path segment `[segStart, segEnd)` already ends with a common file extension. */
+function segmentHasFileExtension(text: string, segStart: number, segEnd: number): boolean {
+  let end = segEnd;
+  while (end > segStart && (text[end - 1] === " " || text[end - 1] === "\t")) end -= 1;
+  if (end - segStart < 3) return false;
+  const windowStart = Math.max(segStart, end - 10);
+  return /[^.\s\\]\.[A-Za-z0-9]{1,8}$/.test(text.slice(windowStart, end));
+}
+
+/** Hard stop characters for extended-namespace scanning (excluding `;`/`!`, handled separately). */
+function isExtendedHardStop(text: string, i: number, jsonEscaped: boolean): boolean {
+  const ch = text[i];
+  if (ch === undefined) return true;
+  const code = ch.charCodeAt(0);
+  if (code < 0x20 || code === 0x7f) return true;
+  if (ch === '"') {
+    if (jsonEscaped && hasOddPrecedingBackslashes(text, i)) return false;
+    return true;
+  }
+  if (ch === "`") return true;
+  if (ch === "'" || ch === "\u2019") {
+    // Apostrophe is a legal NTFS name character in extended namespaces ('Quoted', O'Brien).
+    return false;
+  }
+  if (isFullwidthPunctuation(ch)) return true;
+  if ("<>|".includes(ch)) return true; // NTFS-illegal
+  // `{ } [ ]` are legal NTFS name characters: never stop.
+  if (ch === ":") {
+    const next = text[i + 1];
+    if (next === undefined || next === " " || next === "\t" || next === "\n" || next === "\r") return true;
+    if (isFullwidthPunctuation(next) || ")]}>'\"`".includes(next)) return true;
+    return false;
+  }
+  return false;
+}
+
+/**
+ * R11 (R10-必修-1 + R10-可选-2): decide whether a `;`/`!` run `[semiPos, runEnd)` inside an
+ * extended-namespace path continues as part of the same path/filename:
+ *   - immediately followed by a non-whitespace, non-stop char (`a;b`, `a!b`) -> continue;
+ *   - followed by horizontal whitespace (` ` / `\t`): skip whitespace to `k`, reject line-end /
+ *     hard stops / `;`/`!` / URL schemes / errno codes / new absolute path starts; then:
+ *       * if the current segment `[segStart, semiPos)` already carries a file extension
+ *         (`secret.txt`), STOP unless an immediate same-path backslash continuation follows
+ *         (`dir.v2; name\file.txt`, checked O(1) via `getSamePathBackslash`);
+ *       * if the current segment has NO file extension (`dir`, `report`, `secret`), CONTINUE
+ *         (`dir; name\file.txt`, `report; final`, `report! final`, `secret; 1.txt`).
+ * O(1) per `;`/`!` run (lazy O(n) table only when an extension-bearing segment hits `;`/`!` + space).
+ */
+function extendedContinuesAfterSemiBang(
+  text: string,
+  semiPos: number,
+  runEnd: number,
+  segStart: number,
+  jsonEscaped: boolean,
+  getSamePathBackslash: () => Int32Array,
+): boolean {
+  const n = text.length;
+  if (runEnd >= n) return false;
+  const next = text[runEnd]!;
+  if (next === "\n" || next === "\r") return false;
+  if (next !== " " && next !== "\t") {
+    return !isExtendedHardStop(text, runEnd, jsonEscaped);
+  }
+  let k = runEnd;
+  while (k < n && (text[k] === " " || text[k] === "\t")) k += 1;
+  if (k >= n) return false;
+  const nx = text[k]!;
+  if (nx === "\n" || nx === "\r" || nx === ";" || nx === "!") return false;
+  if (isExtendedHardStop(text, k, jsonEscaped)) return false;
+  if (isUrlSchemeAt(text, k)) return false;
+  if ((nx === "E" || nx === "U") && /^(?:E[A-Z]{2,}|UNKNOWN):/.test(text.slice(k, k + 16))) return false;
+  if (isNewAbsolutePathStartAt(text, k, jsonEscaped)) return false;
+  if (segmentHasFileExtension(text, segStart, semiPos)) {
+    return getSamePathBackslash()[k]! >= 0;
+  }
+  return true;
+}
+
+/**
+ * R8/R9/R11 extended-length/device namespace consumption. `contentStart` points just after the
+ * namespace opener (`\\?\` native or `\\\\?\\` JSON-escaped), or at the drive letter for a native
+ * `\\?\C:\...` split tail (R11). `Volume{GUID}` skips through its closing brace first (unclosed
+ * fails closed to line end). NTFS-legal `{ } [ ] '` never stop; `;`/`!` runs are consumed in O(n)
+ * via `extendedContinuesAfterSemiBang`, preserving greedy whitespace / URL / errno / sentence boundaries.
+ */
+function scanExtendedNamespaceEnd(
+  text: string,
+  contentStart: number,
+  nextUnescapedClose: Int32Array | null,
+  jsonEscaped: boolean,
+  getSamePathBackslash: () => Int32Array,
+): number {
+  const n = text.length;
+  let i = contentStart;
+  let lastSepPos = contentStart - 1;
+  if (contentStart < n && text.slice(contentStart, contentStart + 7).toLowerCase() === "volume{") {
+    let close = contentStart + 7;
+    while (close < n && text[close] !== "}" && text[close] !== "\n" && text[close] !== "\r") close += 1;
+    if (close < n && text[close] === "}") {
+      i = close + 1;
+    } else {
+      let lineEnd = contentStart;
+      while (lineEnd < n && text[lineEnd] !== "\n" && text[lineEnd] !== "\r") lineEnd += 1;
+      return lineEnd;
+    }
+  }
+  while (i < n) {
+    const ch = text[i]!;
+    if (ch === " " || ch === "\t") {
+      let k = i;
+      while (k < n && (text[k] === " " || text[k] === "\t")) k += 1;
+      if (k >= n) break;
+      const nx = text[k]!;
+      if (nx === "\n" || nx === "\r") break;
+      if (nx === ":" || nx === ";") break; // sentence separator after a space
+      if ((nx === "E" || nx === "U") && /^(?:E[A-Z]{2,}|UNKNOWN):/.test(text.slice(k, k + 16))) break;
+      if (nx === "!") {
+        let runEnd = k + 1;
+        while (runEnd < n && (text[runEnd] === ";" || text[runEnd] === "!")) runEnd += 1;
+        if (extendedContinuesAfterSemiBang(text, i, runEnd, lastSepPos + 1, jsonEscaped, getSamePathBackslash)) {
+          i = runEnd;
+          continue;
+        }
+        break;
+      }
+      if (isExtendedHardStop(text, k, jsonEscaped)) break;
+      if (isUrlSchemeAt(text, k)) break;
+      const code = nx.charCodeAt(0);
+      if (code < 0x20 || code === 0x7f) break;
+      i = k;
+      continue;
+    }
+    if (ch === ";" || ch === "!") {
+      let runEnd = i + 1;
+      while (runEnd < n && (text[runEnd] === ";" || text[runEnd] === "!")) runEnd += 1;
+      if (extendedContinuesAfterSemiBang(text, i, runEnd, lastSepPos + 1, jsonEscaped, getSamePathBackslash)) {
+        i = runEnd;
+        continue;
+      }
+      break;
+    }
+    if (ch === "[" && i > contentStart && text[i - 1] === "@") {
+      const close = nextUnescapedClose !== null ? nextUnescapedClose[i]! : -1;
+      if (close > i) {
+        i = close + 1;
+        continue;
+      }
+      let lineEnd = i + 1;
+      while (lineEnd < n && text[lineEnd] !== "\n" && text[lineEnd] !== "\r") lineEnd += 1;
+      i = lineEnd;
+      break;
+    }
+    if (isExtendedHardStop(text, i, jsonEscaped)) break;
+    if (ch === "\\") lastSepPos = i;
     i += 1;
   }
   return i;
@@ -736,6 +1244,22 @@ function normalizeSlashes(value: string): string {
   return value.replace(/\\/g, "/");
 }
 
+/**
+ * Canonical forward-slash form used for home classification. JSON text carries Windows separators
+ * as doubled backslashes, so after slash normalization a drive path reads `C://Users//Alice` and
+ * a UNC path reads `////server//share`. Collapse those doubled runs (preserving a leading UNC
+ * `//`) so both homeDirs matching and the generic home-shape checks see the raw-path shape.
+ */
+function canonicalizeHomeSlashes(value: string): string {
+  if (/^[A-Za-z]:\//.test(value)) {
+    return value.slice(0, 2) + "/" + value.slice(2).replace(/^\/+/, "").replace(/\/{2,}/g, "/");
+  }
+  if (value.startsWith("//")) {
+    return "//" + value.slice(2).replace(/^\/+/, "").replace(/\/{2,}/g, "/");
+  }
+  return value.replace(/\/{2,}/g, "/");
+}
+
 function stripFileUrl(value: string): string {
   const m = /^file:\/{1,3}/i.exec(value);
   return m ? value.slice(m[0].length) : value;
@@ -752,12 +1276,13 @@ function safeDecodeUri(value: string): string {
 function isHomeClassPath(span: string, kind: PathKind, homeDirs: readonly string[] | undefined): boolean {
   if (kind === "tilde") return true;
   const normalized = normalizeSlashes(span);
-  const candidateRaw = stripFileUrl(normalized);
-  const candidateDecoded = safeDecodeUri(candidateRaw);
+  const stripped = stripFileUrl(normalized);
+  const candidateRaw = canonicalizeHomeSlashes(stripped);
+  const candidateDecoded = canonicalizeHomeSlashes(normalizeSlashes(safeDecodeUri(stripped)));
   if (homeDirs && homeDirs.length > 0) {
     for (const rawHome of homeDirs) {
       if (typeof rawHome !== "string") continue;
-      const home = normalizeSlashes(rawHome).replace(/\/+$/, "");
+      const home = canonicalizeHomeSlashes(normalizeSlashes(rawHome).replace(/\/+$/, ""));
       if (home.length < 2) continue;
       const winStyle = /^[A-Za-z]:\//.test(home) || home.startsWith("//");
       for (const candidate of [candidateRaw, candidateDecoded]) {
@@ -769,8 +1294,12 @@ function isHomeClassPath(span: string, kind: PathKind, homeDirs: readonly string
   }
   // Generic home-class shapes for ANY user (other users' homes are private too).
   //   X:\Users\<name>, \\?\C:\Users\<name>, file:///C:/Users/<name>, /home/<name>, /Users/<name>
-  if (/\/(?:Users|home)\/[^/]+(?:\/|$)/.test(normalized)) return true;
-  if (/\/(?:Users|home)\/[^/]+\//i.test(normalized)) return true;
+  // The unstripped canonical form keeps `file:/home/<name>` / `file:///C:/Users/<name>` classifiable
+  // (the `file:` prefix is not a drive and is not stripped for the generic shape check).
+  for (const candidate of [canonicalizeHomeSlashes(normalized), candidateRaw, candidateDecoded]) {
+    if (/\/(?:Users|home)\/[^/]+(?:\/|$)/.test(candidate)) return true;
+    if (/\/(?:Users|home)\/[^/]+\//i.test(candidate)) return true;
+  }
   return false;
 }
 
@@ -809,6 +1338,13 @@ function redactPathsWithAuthorityPlaceholders(
   let i = 0;
   let doubleClosingQuotes: Int32Array | null = null;
   let singleClosingQuotes: Int32Array | null = null;
+  // R10/R11/R12 lazy O(n) helper tables:
+  //   - nextOddQuoteOnLine: native unquoted embedded-escape pairing;
+  //   - nextSamePathBackslashNative / Json: extended `;`/`!` continuation after an extension segment.
+  let nextOddQuoteOnLine: Int32Array | null = null;
+  let nextOddQuoteBuilt = false;
+  let nextSamePathBackslashNative: Int32Array | null = null;
+  let nextSamePathBackslashJson: Int32Array | null = null;
   let domainLiteralInterior: Uint8Array | null = null;
   // ONE lazy next-unescaped-close array shared by the interior guard and scanUnquotedEnd's literal
   // absorption. Built at most once per path pass, only when the text actually contains "@[" (O(n)).
@@ -820,6 +1356,25 @@ function redactPathsWithAuthorityPlaceholders(
       if (text.indexOf("@[") >= 0) domainLiteralClose = buildNextUnescapedCloseBracket(text);
     }
     return domainLiteralClose;
+  };
+  const samePathBackslashNative = (): Int32Array => {
+    if (nextSamePathBackslashNative === null) {
+      nextSamePathBackslashNative = buildNextSamePathBackslashOnLine(text, false);
+    }
+    return nextSamePathBackslashNative;
+  };
+  const samePathBackslashJson = (): Int32Array => {
+    if (nextSamePathBackslashJson === null) {
+      nextSamePathBackslashJson = buildNextSamePathBackslashOnLine(text, true);
+    }
+    return nextSamePathBackslashJson;
+  };
+  const oddQuoteOnLine = (): Int32Array => {
+    if (!nextOddQuoteBuilt) {
+      nextOddQuoteBuilt = true;
+      nextOddQuoteOnLine = buildNextOddQuoteOnLine(text);
+    }
+    return nextOddQuoteOnLine!;
   };
   while (i < n) {
     const kind = detectPathStart(text, i, authorityPlaceholders);
@@ -842,6 +1397,12 @@ function redactPathsWithAuthorityPlaceholders(
     }
     const openingQuote = i > 0 ? text[i - 1] : "";
     const quoted = openingQuote === "'" || openingQuote === '"';
+    // R10: a path is JSON-escaped when it is a doubled-backslash drive `X:\\…` or a four-backslash
+    // UNC `\\\\…`. jsonEscaped drives the unquoted `\"`/`'`-as-content rules; the unified closing
+    // index handles native and JSON double-quoted paths alike (rule 2).
+    const jsonEscaped =
+      (kind === "drive" && text[i + 2] === "\\" && text[i + 3] === "\\") ||
+      (kind === "unc" && text[i] === "\\" && text[i + 1] === "\\" && text[i + 2] === "\\" && text[i + 3] === "\\");
     let end = -1;
     if (quoted) {
       if (openingQuote === '"') {
@@ -853,16 +1414,35 @@ function redactPathsWithAuthorityPlaceholders(
       }
     }
     if (end <= i) {
-      if (kind === "unc" && text[i + 2] === "[") {
+      // R8/R11: native `\\?\...` / `\\.\...` and JSON-escaped `\\\\?\\...` namespaces. Native
+      // `\\?\C:\...` keeps its legacy `\\` + `?\` split masking (win-extended vector + R4 compat),
+      // and the immediately following drive segment scans via `scanExtendedNamespaceEnd` (R11).
+      const jsonExtendedDevice = kind === "unc" && text[i] === "\\" && text[i + 1] === "\\" && text[i + 2] === "\\" && text[i + 3] === "\\" && text[i + 4] === "?" && text[i + 5] === "\\" && text[i + 6] === "\\";
+      const nativeExtendedDevice = kind === "unc" && text[i] === "\\" && text[i + 1] === "\\" && (text[i + 2] === "?" || text[i + 2] === ".") && text[i + 3] === "\\";
+      const nativeExtendedDriveCompat = nativeExtendedDevice && text[i + 2] === "?" && /^[A-Za-z]:[\\/]/.test(text.slice(i + 4, i + 7));
+      const nativeExtendedDriveTail = kind === "drive" && !jsonEscaped && i >= 4 && text.slice(i - 4, i) === "\\\\?\\";
+      // Raw bracketed host opens at i+2; a JSON-escaped bracketed host has four backslashes and
+      // opens at i+4 (`\\\\[fe80::1]\\\\share`). Both are consumed whole, then the tail is scanned
+      // from directly after the closing bracket.
+      const escapedBracketHost = text[i + 2] === "\\" && text.startsWith("\\\\\\\\", i) && text[i + 4] === "[";
+      if (jsonExtendedDevice) {
+        end = scanExtendedNamespaceEnd(text, i + 7, literalClose(), true, samePathBackslashJson);
+      } else if (nativeExtendedDevice && !nativeExtendedDriveCompat) {
+        end = scanExtendedNamespaceEnd(text, i + 4, literalClose(), false, samePathBackslashNative);
+      } else if (nativeExtendedDriveTail) {
+        end = scanExtendedNamespaceEnd(text, i, literalClose(), false, samePathBackslashNative);
+      } else if (kind === "unc" && (text[i + 2] === "[" || escapedBracketHost)) {
         // R3-必修-2: a bracketed IPv6 UNC host must be consumed WHOLE. isWindowsUncStart already
         // validated a non-empty "[...]" host (no backslash/whitespace inside) followed by "\share".
         // Consume the paired bracket host, then continue the ordinary unquoted scan over the share
         // tail, instead of stopping at "[" and masking only the two leading backslashes.
-        let j = i + 3;
+        let j = text[i + 2] === "[" ? i + 3 : i + 5;
         while (j < n && text[j] !== "]") j += 1;
-        end = j < n ? scanUnquotedEnd(text, j + 1, literalClose()) : scanUnquotedEnd(text, i, literalClose());
+        end = j < n
+          ? scanUnquotedEnd(text, j + 1, literalClose(), jsonEscaped, jsonEscaped ? null : oddQuoteOnLine())
+          : scanUnquotedEnd(text, i, literalClose(), jsonEscaped, jsonEscaped ? null : oddQuoteOnLine());
       } else {
-        end = scanUnquotedEnd(text, i, literalClose());
+        end = scanUnquotedEnd(text, i, literalClose(), jsonEscaped, jsonEscaped ? null : oddQuoteOnLine());
       }
     }
     if (end <= i) {
@@ -2261,6 +2841,16 @@ function collectAllowedPackageIntervals(text: string): AtomicInterval[] {
 }
 
 /**
+ * Hard left boundary for atomic placeholder backoff. Whitespace and container punctuation end the
+ * raw-key prefix; URL/path/shell structural separators are also boundaries so `https://[REDACTED]`
+ * or `?[REDACTED]` never glue URL syntax to the interval. Sensitive assignment key syntax
+ * (`PGPASSWORD=`, `token=`, `--password=`, `api_key:`) contains none of these characters.
+ */
+function isAtomicLeftBoundary(ch: string): boolean {
+  return isWhitespace(ch) || /\s/u.test(ch) || "'\"`()[]{};,<>/\\?@&#|".includes(ch);
+}
+
+/**
  * Single pass over the converged output collecting indivisible spans:
  *   1. rendered placeholders (path/home/credential/email and active network placeholders),
  *   2. preserved P2 package coordinates (not replaced by placeholders),
@@ -2270,11 +2860,34 @@ function collectAllowedPackageIntervals(text: string): AtomicInterval[] {
  */
 function collectAtomicIntervals(text: string, placeholders: readonly string[]): AtomicInterval[] {
   const intervals: AtomicInterval[] = [];
+  // Run starts under isAtomicLeftBoundary, built lazily once in O(n) on the first placeholder hit.
+  // Every occurrence then gets its left-absorption start in O(1); scanning left independently per
+  // occurrence could be quadratic for custom all-run placeholders (e.g. `ip`) in a long run.
+  let atomicRunStart: Int32Array | null = null;
+  const runStartAt = (pos: number): number => {
+    if (atomicRunStart === null) {
+      const starts = new Int32Array(text.length);
+      let current = 0;
+      for (let p = 0; p < text.length; p += 1) {
+        if (p > 0 && isAtomicLeftBoundary(text[p - 1]!)) current = p;
+        starts[p] = current;
+      }
+      atomicRunStart = starts;
+    }
+    return atomicRunStart[pos]!;
+  };
   for (const placeholder of placeholders) {
     if (placeholder.length === 0) continue;
     let idx = text.indexOf(placeholder);
     while (idx >= 0) {
-      intervals.push({ start: idx, end: idx + placeholder.length });
+      // The right edge stays strictly at the rendered placeholder end: a placeholder is complete
+      // once the cut reaches it, and it must never swallow the tail after it (20KB anti-collapse).
+      // The left edge absorbs the adjacent non-boundary run glued to the placeholder (sensitive
+      // assignment syntax such as `PGPASSWORD=`, `token=`, `--password=`, `api_key:`), up to the
+      // nearest isAtomicLeftBoundary character. A cut inside that prefix or the placeholder
+      // therefore backs off the whole raw-key token, while a cut at the placeholder end keeps the
+      // complete key=[placeholder] form.
+      intervals.push({ start: runStartAt(idx), end: idx + placeholder.length });
       idx = text.indexOf(placeholder, idx + placeholder.length);
     }
   }
