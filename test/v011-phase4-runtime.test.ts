@@ -74,10 +74,15 @@ test("scheduled command validation before logRun records arguments; CLI and prev
   const f = fixture(t);
   const cli = f.run(["evolve", "--mode", privateText]);
   assert.equal(cli.status, 1);
-  assert.match(cli.stderr, new RegExp(privateText));
+  // 218-A / AE-Z2-03: the top-level catch now uses the shared redactCliErrorText funnel. A long
+  // token-like invalid flag value is credential-over-masked to [REDACTED] instead of being
+  // echoed verbatim (safe over-redaction); the diagnostic still names the invalid option.
+  assert.doesNotMatch(cli.stderr, new RegExp(privateText));
+  assert.match(cli.stderr, /Invalid --mode/);
   assert.equal(fs.existsSync(f.paths.runsLogFile), false);
   const preview = f.run(["evolve", "--mode", privateText, "--trigger=scheduler", "--dry-run"]);
   assert.equal(preview.status, 1);
+  assert.doesNotMatch(preview.stderr, new RegExp(privateText));
   assert.equal(fs.existsSync(f.paths.runsLogFile), false);
   const scheduled = f.run(["evolve", "--mode", privateText], undefined, "scheduler");
   assert.equal(scheduled.status, 1);

@@ -226,7 +226,12 @@ test("AE-03 redactRemoteText still masks URL tokens/passwords, token usernames, 
   assert.ok(pathToken.startsWith("***@github.com:org/private/"));
   assert.doesNotMatch(pathToken, /fixturePathSecret/);
   const embeddedEmail = redactRemoteText("git@github.com:org/ops@example.com/repo.git");
-  assert.ok(embeddedEmail.includes("github.com:org/"));
+  // 218-A / 217-M master (Z2-SHARED-03): RFC 5322 atext includes `/`, so an embedded email
+  // glued after a SCP-style path segment is scanned together with that segment and safely
+  // over-masks `org/ops@example.com` as a whole. The transport host prefix and repo suffix
+  // survive and no address fragment leaks; ordinary SCP remotes without `@` are unchanged.
+  assert.ok(embeddedEmail.startsWith("***@github.com:"), `host prefix stays: ${embeddedEmail}`);
+  assert.ok(embeddedEmail.endsWith("/repo.git"), `repo suffix stays: ${embeddedEmail}`);
   assert.doesNotMatch(embeddedEmail, /ops@example\.com/);
 });
 

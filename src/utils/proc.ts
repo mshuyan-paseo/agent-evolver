@@ -4,7 +4,15 @@ import crypto from "node:crypto";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { getEnvCaseInsensitive, isWindows } from "./platform.js";
-import { parentDeathDetected, posixTreeTargets, signalPosixTargets } from "./posix-tree.js";
+import {
+  decodeWorkerCapturedTargets,
+  parentDeathDetected,
+  posixTreeTargets,
+  resolvePosixFallbackTargets,
+  signalPosixTargets,
+  WORKER_CONTROL_WORDS,
+  type PosixTreeTargets,
+} from "./posix-tree.js";
 import fs from "node:fs";
 import path from "node:path";
 import { quoteWindowsNativeArg, windowsCmdInvocation, CMD_SWITCHES, withUtf8CodePageLine } from "./windows-batch.mjs";
@@ -225,6 +233,8 @@ let finished = false;
 let escalation = null;
 let timer = null;
 let abortPoll = null;
+let pendingResult = null;
+let capturedTargets = null;
 const heartbeat = setInterval(() => { Atomics.add(state, 1, 1); }, 500);
 function decode(buf) {
   const utf8 = buf.toString("utf8");
@@ -235,7 +245,7 @@ function decode(buf) {
 function abortErrorResult(stdout, stderr) {
   return { ok: false, error: { message: "The operation was aborted", name: "AbortError", code: "ABORT_ERR", status: null, signal: killSignal, stdout: stdout, stderr: stderr } };
 }
-function finish(result) {
+function finalize(result) {
   if (finished) return;
   finished = true;
   clearInterval(heartbeat);
@@ -246,6 +256,36 @@ function finish(result) {
   catch (e) { Atomics.store(state, 0, 2); }
   Atomics.notify(state, 0);
 }
+function finish(result) {
+  if (finished || pendingResult) return;
+  // fix 218-A / AE-Z2-01: a fast-exiting root (e.g. stdio: "ignore") closes immediately after
+  // SIGTERM, while its detached grandchildren are still alive. finish() used to cancel the only
+  // SIGKILL escalation and report the result; hold the terminal result until the escalation
+  // timer has sent SIGKILL to the captured targets.
+  if (escalation) { pendingResult = result; return; }
+  finalize(result);
+}
+function publishCapturedTargets(targets) {
+  if (!targets) return;
+  try {
+    // fix 218-A / AE-Z2-01: publish the FIRST snapshot into the shared Int32Array control block
+    // (same layout as posix-tree.ts WORKER_TARGETS_* constants) so the synchronous main-thread
+    // supervision loop can reuse it for its hard-deadline fallback even after the root is gone.
+    const maxEntries = 64;
+    const pgidCountSlot = 5;
+    const pidCountSlot = 6;
+    const pgidBase = 7;
+    const pidBase = 7 + maxEntries;
+    const pgids = Array.isArray(targets.pgids) ? targets.pgids.slice(0, maxEntries) : [];
+    const pids = Array.isArray(targets.pids) ? targets.pids.slice(0, maxEntries) : [];
+    if (state.length < pidBase + maxEntries) return;
+    for (let i = 0; i < pgids.length; i += 1) Atomics.store(state, pgidBase + i, pgids[i]);
+    for (let i = 0; i < pids.length; i += 1) Atomics.store(state, pidBase + i, pids[i]);
+    // Publish counts last: the main thread only reads entries after it observes a positive count.
+    Atomics.store(state, pidCountSlot, pids.length);
+    Atomics.store(state, pgidCountSlot, pgids.length);
+  } catch (e) {}
+}
 function killTree(child) {
   const pid = child.pid;
   if (typeof pid !== "number" || pid <= 0) return;
@@ -255,6 +295,8 @@ function killTree(child) {
     try { spawnSync(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 8000 }); } catch (e) {}
     try { child.kill("SIGKILL"); } catch (e) {}
   } else {
+    // One escalation per child: timeout / abort / overflow may call killTree more than once.
+    if (escalation) return;
     // fix-51d G4-01 (Layer B): the runner may spawn its OWN detached grandchildren
     // (separate process groups) that kill(-pid) alone cannot reach. Require the shared
     // posix-tree module and sweep the full descendant tree via ps while the ppid chain
@@ -263,17 +305,35 @@ function killTree(child) {
     try { pt = require(workerData.posixTreePath); } catch (e) { pt = null; }
     if (pt) {
       const first = pt.posixTreeTargets(pid);
+      if (first) capturedTargets = first;
+      publishCapturedTargets(first);
       pt.signalPosixTargets(first, pid, "SIGTERM");
       escalation = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) {
-          pt.signalPosixTargets(pt.posixTreeTargets(pid) || first, pid, "SIGKILL");
+        escalation = null;
+        try {
+          // fix 218-A / AE-Z2-01: escalate from the FIRST captured snapshot regardless of root
+          // liveness; only rescan while the root is still alive (a dead root cannot lead a ppid
+          // BFS to descendants re-parented to init).
+          const rootAlive = child.exitCode === null && child.signalCode === null;
+          const rescan = rootAlive ? pt.posixTreeTargets(pid) : null;
+          const targets = typeof pt.resolvePosixEscalationTargets === "function"
+            ? pt.resolvePosixEscalationTargets(rootAlive, rescan, capturedTargets || first)
+            : (rootAlive && rescan ? rescan : (capturedTargets || first));
+          pt.signalPosixTargets(targets, pid, "SIGKILL");
+        } catch (e) {
+          try { pt.signalPosixTargets(capturedTargets || first, pid, "SIGKILL"); } catch (e2) {}
+        } finally {
+          if (pendingResult) { const result = pendingResult; pendingResult = null; finalize(result); }
         }
       }, 1000);
     } else {
       try { process.kill(-pid, "SIGTERM"); } catch (e) { try { child.kill("SIGTERM"); } catch (e2) {} }
       escalation = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) {
+        escalation = null;
+        try {
           try { process.kill(-pid, "SIGKILL"); } catch (e) { try { child.kill("SIGKILL"); } catch (e2) {} }
+        } finally {
+          if (pendingResult) { const result = pendingResult; pendingResult = null; finalize(result); }
         }
       }, 1000);
     }
@@ -395,8 +455,13 @@ interface ExecWorkerError {
 }
 type ExecWorkerResult = { ok: true; stdout: string } | { ok: false; error: ExecWorkerError };
 
-/** Last-resort tree kill from the calling thread when the worker stops responding. */
-function killTreeFromMain(pid: number): void {
+/**
+ * Last-resort tree kill from the calling thread when the worker stops responding.
+ * fix 218-A / AE-Z2-01: `capturedTargets` is the first descendant snapshot the worker published
+ * into the shared control block before escalating. Reusing it keeps detached grandchildren
+ * reachable even when the root already exited and a fresh ppid BFS from its pid finds nothing.
+ */
+function killTreeFromMain(pid: number, capturedTargets: PosixTreeTargets | null = null): void {
   if (!Number.isInteger(pid) || pid <= 0) return;
   if (isWindows()) {
     const systemRoot = process.env.SystemRoot;
@@ -404,7 +469,11 @@ function killTreeFromMain(pid: number): void {
     try { spawnSync(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 8000 }); } catch { /* best effort */ }
   } else {
     // fix-51d G4-01: sweep detached descendant groups (ps BFS), not just -pid.
-    signalPosixTargets(posixTreeTargets(pid), pid, "SIGKILL");
+    // fix 218-A: prefer the worker-captured snapshot; only run a fresh BFS when none was captured.
+    const targets = capturedTargets
+      ? resolvePosixFallbackTargets(capturedTargets, null)
+      : resolvePosixFallbackTargets(null, posixTreeTargets(pid));
+    signalPosixTargets(targets, pid, "SIGKILL");
   }
   try { process.kill(pid, "SIGKILL"); } catch { /* best effort */ }
 }
@@ -412,7 +481,9 @@ function killTreeFromMain(pid: number): void {
 type ExecPlanOptions = ExecFileSyncOptions & { signal?: AbortSignal; windowsVerbatimArguments?: boolean; getPpid?: () => number; __testDelayAfterSpawnMs?: number; __testHeartbeatStaleMs?: number };
 
 function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions): string {
-  const sab = new SharedArrayBuffer(20); // 5 Int32 slots (0..4); slot 4 = spawning flag (fix-65d R2-G4-01)
+  // Slots 0..4: state/heartbeat/pid/abort/spawning (fix-65d R2-G4-01). Slots 5..: captured
+  // descendant snapshot relay (fix 218-A / AE-Z2-01), layout shared with posix-tree.ts.
+  const sab = new SharedArrayBuffer(WORKER_CONTROL_WORDS * 4);
   const state = new Int32Array(sab);
   const resultFile = path.join(os.tmpdir(), `evolver-exec-${process.pid}-${crypto.randomBytes(6).toString("hex")}.json`);
   const timeout = typeof execOpts.timeout === "number" && execOpts.timeout > 0 && Number.isFinite(execOpts.timeout)
@@ -475,7 +546,7 @@ function execPlanSync(command: string, args: string[], execOpts: ExecPlanOptions
     }
     if (!finishedByWorker) {
       if (pid !== 0) {
-        killTreeFromMain(pid);
+        killTreeFromMain(pid, decodeWorkerCapturedTargets(state));
       } else if (Atomics.load(state, 4) === 1 && !isWindows()) {
         // Extreme permanent spawn stall: the child's ppid is this process, so sweep
         // our own descendants (self PID/PGID excluded) to reach the unknown-pid child.
@@ -562,4 +633,13 @@ export function execCliSync(cmd: string, args: string[], opts?: ExecCliSyncOptio
     fullArgs = [...fullArgs.slice(0, -1), withUtf8CodePageLine(fullArgs[fullArgs.length - 1]!)];
   }
   return execPlanSync(command, fullArgs, { ...execOpts, signal, windowsVerbatimArguments: plan.viaShell });
+}
+
+/**
+ * Test-only (dispatch 218-A / AE-Z2-01): expose the real eval'd worker source so a
+ * host-independent VM harness can drive its timers, child events and posix-tree module with
+ * injected mocks on every platform (including Windows). Not a public API.
+ */
+export function __execWorkerSourceForTest(): string {
+  return EXEC_WORKER_SOURCE;
 }

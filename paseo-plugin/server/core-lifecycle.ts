@@ -405,7 +405,14 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
         if (!url.username && !url.password && !url.search && !url.hash) return address;
         url.username = url.password = url.search = url.hash = "";
         return url.href + suffix;
-      } catch { return "[来源地址]" + suffix; }
+      } catch {
+        // 218-A / 217-M master: the RFC 5322 atext `/` can over-mask a URL-path-embedded
+        // address into `https://[邮箱已隐藏]/…`; brackets in the host make a SECOND URL parse
+        // throw. Keep an already-masked URL token verbatim so cleanDetail stays idempotent
+        // (the shared funnel below still handles every other path/credential/email form).
+        if (/\[邮箱已隐藏\]|\[REDACTED\]|\[redacted\]|<email>|<redacted>|\[来源地址\]/.test(address)) return address;
+        return "[来源地址]" + suffix;
+      }
     });
   }).join("\n");
   // Shared path scanner first (whole spans, never a prefix-then-suffix leak). Markers let us

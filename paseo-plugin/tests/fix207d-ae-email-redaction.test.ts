@@ -45,8 +45,11 @@ test("AE-01 cleanBridgeDetail masks ordinary, plus-tag, URL-embedded, colon-note
     { input: `invalid account ${BOB}`, expects: ["invalid account", PLACEHOLDER] },
     { input: `contact ${ALICE}: note`, expects: [`contact ${PLACEHOLDER}: note`] },
     { input: `contact ${ALICE} token=${SECRET}`, expects: [`contact ${PLACEHOLDER}`, "token=[REDACTED]"] },
-    { input: `GET https://example.com/u/${ALICE}/profile failed`, expects: [`https://example.com/u/${PLACEHOLDER}/profile`, "failed"] },
-    { input: `see https://example.com/u/${BOB}/profile`, expects: [`https://example.com/u/${PLACEHOLDER}/profile`] },
+    // 218-A / 217-M master (Z2-SHARED-03): RFC 5322 atext includes `/`, so a URL-path-embedded
+    // address is scanned together with its preceding path and safely over-masks the whole
+    // path-bearing span (`https://[邮箱已隐藏]/profile`). No address fragment survives.
+    { input: `GET https://example.com/u/${ALICE}/profile failed`, expects: [`https://${PLACEHOLDER}/profile`, "failed"] },
+    { input: `see https://example.com/u/${BOB}/profile`, expects: [`https://${PLACEHOLDER}/profile`] },
     { input: `mailto:${ALICE}`, expects: [`mailto:${PLACEHOLDER}`] },
     { input: `contact ${ALICE}.`, expects: [`contact ${PLACEHOLDER}.`] },
   ];
@@ -93,7 +96,7 @@ test("AE-01 sanitizeForRpc masks e-mails in warnings/error/reason/raw text but k
   assert.ok(out.reason.includes("lookup failed for") && out.reason.includes(PLACEHOLDER), out.reason);
   assert.ok(out.error.includes("fatal for") && out.error.includes(PLACEHOLDER), out.error);
   assert.ok(out.warnings[0]!.includes("warn") && out.warnings[0]!.includes("token=[REDACTED]"), out.warnings[0]!);
-  assert.ok(out.warnings[1]!.includes(`https://example.com/u/${PLACEHOLDER}/profile`), out.warnings[1]!);
+  assert.ok(out.warnings[1]!.includes(`https://${PLACEHOLDER}/profile`), out.warnings[1]!);
   assert.ok(out.nested.detail.includes("nested failure for") && out.nested.detail.includes(PLACEHOLDER), out.nested.detail);
 
   const marks = {
@@ -124,7 +127,7 @@ test("AE-01 guardRpcThrows masks e-mails and credentials in rejected RPC message
     assert.ok(!error.message.includes(SECRET), `rejected RPC message leaked credential -> ${error.message}`);
     assert.ok(error.message.includes("publish failed for"), "failure reason survives: " + error.message);
     assert.ok(error.message.includes("token=[REDACTED]"), error.message);
-    assert.ok(error.message.includes(`https://example.com/u/${PLACEHOLDER}/profile`), error.message);
+    assert.ok(error.message.includes(`https://${PLACEHOLDER}/profile`), error.message);
     return true;
   });
 });
@@ -260,7 +263,7 @@ test("AE-01 report watcher error logs and outgoing report notifications mask e-m
   assert.ok(body.length <= 300, "notification body keeps its 300-character budget");
   assertEmailMasked(body, "report notification body");
   assert.ok(body.includes("发布完成") && body.includes("详见"), "notification wording survives: " + body);
-  assert.ok(body.includes(`https://example.com/u/${PLACEHOLDER}/report`), "URL-embedded e-mail in notification masked: " + body);
+  assert.ok(body.includes(`https://${PLACEHOLDER}/report`), "URL-embedded e-mail in notification masked: " + body);
   assert.ok(body.includes("token=[REDACTED]") && !body.includes(SECRET), "credential in notification masked: " + body);
   assert.equal(sent[0]!.title, "【fixture-host】新的进化报告");
   assert.equal(sent[0]!.key, report.id);

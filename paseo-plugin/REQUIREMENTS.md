@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-24`（派单 215-A / 阶段二收敛根治：EMAIL-01 同步 213-M 共享母版与 292 条向量，`cleanDetail` 删除窄句点补偿与凭据先行预脱敏，插件与根 CLI 对句末 `.`/`-`/省略点/Markdown/CJK 紧邻/长本地部/长域名标签邮箱整封遮蔽且资产/版本号不误伤；Z2-211-09 报告监视 `logged` 去重集合在 watch 重建/轮询恢复成功时清空；Z2-211-08 根 README 最低 Paseo 版本对齐 `0.22.4+`；版本保持 `0.14.2`。历史更新：`2026-12-24`（派单 207-D：AE-01 生产脱敏漏斗普通邮箱遮蔽并横扫 RPC/工具/日志/通知出口；AE-02 插件子包 SDK `@getpaseo/plugin` 精确对齐 `0.22.4`、`requirements.paseo` 底线 `>=0.22.4`；前次 152-A / 137-C 验收返工 R3）
+- 最后更新：`2026-12-24`（派单 218-A / 阶段二终轮收敛根治：同步 217-M 共享母版与 353 条向量并重建根 `src/generated/private-text-redaction.ts`/`dist/`；AE-Z2-01 根 POSIX 同步执行器以首次捕获 targets/PGID 执行 SIGKILL 升级、finish 不在子孙清理确认前取消升级、主线程兜底复用共享内存快照；AE-Z2-02 报告监视按来源去重，watch 重建连续失败期间干净扫描不再清空日志去重键；AE-Z2-03 根 CLI 顶层 catch/`context.warn`/`emitWarnings` 统一收口 `redactCliErrorText`；版本保持 `0.14.2`）。历史更新：`2026-12-24`（派单 215-A / 阶段二收敛根治：EMAIL-01 同步 213-M 共享母版与 292 条向量，`cleanDetail` 删除窄句点补偿与凭据先行预脱敏，插件与根 CLI 对句末 `.`/`-`/省略点/Markdown/CJK 紧邻/长本地部/长域名标签邮箱整封遮蔽且资产/版本号不误伤；Z2-211-09 报告监视 `logged` 去重集合在 watch 重建/轮询恢复成功时清空；Z2-211-08 根 README 最低 Paseo 版本对齐 `0.22.4+`；版本保持 `0.14.2`。历史更新：`2026-12-24`（派单 207-D：AE-01 生产脱敏漏斗普通邮箱遮蔽并横扫 RPC/工具/日志/通知出口；AE-02 插件子包 SDK `@getpaseo/plugin` 精确对齐 `0.22.4`、`requirements.paseo` 底线 `>=0.22.4`；前次 152-A / 137-C 验收返工 R3）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -254,7 +254,7 @@
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: cleanBridgeContent masks quoted space paths in the home and configured private dirs`
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: cleanBridgeContent keeps non-home example paths (existing policy unchanged)`
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: text redaction keeps URLs, MIME words and commands (no over-mask regressions)`
-  - `tests/d144-redaction.test.ts` :: `D144: all 292 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+- `tests/d144-redaction.test.ts` :: `D144: all 353 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-01: quoted apostrophe, bracket and multi-word paths are masked whole in errors`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-01 content: long display content masks quoted apostrophe home/source paths`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-02: known-source replacement happens after whole quoted path masking`
@@ -409,6 +409,30 @@
   - `tests/ui-structure/r33-tool-library-ui.test.ts` :: `G3-AE-03 HostCard still displays referenced tool record after the tool manual is deleted`
   - `tests/ui-browser/verify-ui.mjs` :: `G3-AE-03 deleting a referenced tool keeps its host profile record visible without empty placeholder`
 
+### REQ-15：派单 218-A 217-M 母版同步、根 POSIX 进程树 SIGKILL 升级、报告监视按来源去重与根 CLI 全出口脱敏
+- 状态：`active`
+- 来源：用户原始指令（2026-12-24 派单 218-A，依据 `artifacts/self-check-204/final-zero-216-z2.md` Z2-SHARED-01/02/03、AE-Z2-01/02/03）。**未发版**：仅推 `origin dev`，不改 `main`、不打 tag、不改版本号（根与插件保持 `0.14.2`）。
+- 原始需求：插件与根 CLI 同源携带 217-M 共享脱敏母版（353 条向量）并重建根生成件；根 POSIX 同步执行器在根先退出时仍须对首次捕获的 detached 子孙执行 SIGKILL 升级且 finish 不得取消升级；报告监视 `logged` 去重只能在 watch 真正恢复（成功建立 watcher）或 poll 真正恢复时按来源重置，连续 watch 重建失败期间干净扫描仍只记一条日志；根 CLI 顶层 catch、`context.warn`、`emitWarnings` 不得绕过共享脱敏。
+- 验收场景与真实宿主契约：
+  1. `paseo-plugin/shared/private-text-redaction.ts` 与 `tests/fixtures/path-redaction-vectors.json` 经 `sync-gates --apply --repos agent-evolver` 同步到 217-M（353 条），向量计数测试 `tests/d144-redaction.test.ts`/`tests/fix137c-r3-path-vectors.test.ts` 更新为 353；根 `scripts/sync-shared-redaction.mjs` 重新生成 `src/generated/private-text-redaction.ts`（同源正文）并 `npm run build` 重建 `dist/`。`cleanBridgeDetail` 与根 `redactCliErrorText` 对连字符后缀、ASCII+IDN 域、atext 与引号本地部整封遮蔽且不误伤资产/版本号；217-M atext `/` 使 URL 路径内嵌地址安全过遮为 `https://[邮箱已隐藏]/…` 时，`paseo-plugin/server/core-lifecycle.ts` 对已含占位符的 URL token 在二次 URL 解析失败时原样保留（不再改写 `[来源地址]`），保证 `cleanBridgeDetail` 幂等；`fix207d-ae-email-redaction.test.ts`、`test/push-check.test.ts` 与 `test/v011-phase4-runtime.test.ts` 的旧期望按新母版过遮口径同步。
+  2. **AE-Z2-01**：`src/utils/proc.ts` worker 捕获首次 `posixTreeTargets` 作为 `capturedTargets`，SIGTERM 后 1s 升级无条件使用首次快照（仅根仍存活时才 rescan；rescan 空/失败回落快照），`finish()` 在有挂起 escalation 时只暂存结果、待 SIGKILL 发送后 finalize；首次快照通过共享 `Int32Array` 控制块（`posix-tree.ts` `WORKER_TARGETS_*` 布局）同步发布，主线程硬截止兜底 `killTreeFromMain` 复用已捕获 targets，仅未捕获时才重新 BFS。Windows 上以真实生成的 worker 源码在 VM 注入假 timers/child/posix-tree 模拟“根快速退出 + 抗 SIGTERM 孙进程”，所有断言在所有平台执行、不 skip。
+  3. **AE-Z2-02**：`paseo-plugin/server/report-notifications.ts` 的 `logged` 分为 `watch`/`scan`/`poll` 三个来源集合；`bind()` 返回布尔值仅在健康 watcher 建立/确认时为 true 并清空 watch 键；干净读扫描只清 scan 键，不再清空 watch 键；poll 成功只清 poll 键且 `rate_limited` 不视为恢复。连续两次 watch 重建失败期间读扫描成功仅 1 条日志，第 3 次真正恢复后再失败才重记。
+  4. **AE-Z2-03**：`src/cli.ts` 顶层 catch 改用 `redactCliErrorText`（不再使用旧 `redactText`）；`src/cli/context.ts` `warn` 与 `src/sync/syncer.ts` `emitWarnings` 及 raw warning 注入点统一经 `redactCliErrorText` 脱敏限长。真实 `spawnSync(dist/cli.js, …)` 顶层未知命令覆盖 `alice!@example.com.`、`alice@example.com-please`、`alice@example.中国`、`alice&bob@example.com`、`"alice ops"@example.com` 并保持 `icon@2x.webp` 可读；真实 warn 注入（run-log 持久化失败，错误含带邮箱的私有数据目录路径）确认 Warning 与 Error 均无路径/邮箱明文。长 token 形非法参数值经共享凭据启发式安全过遮为 `[REDACTED]`（`test/v011-phase4-runtime.test.ts` 不再要求 CLI 原样回显该值，仍断言不写入 run log）。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/fix218a-ae-email-redaction.test.ts` :: `218-A (217-M master): AE cleanBridgeDetail masks hyphen-suffix, ASCII+IDN, atext and quoted-string emails whole`
+  - `tests/fix218a-ae-email-redaction.test.ts` :: `218-A (217-M master): AE keeps asset multipliers and semver coordinates readable`
+  - `tests/fix218a-ae-watch-log-dedupe.test.ts` :: `AE-Z2-02 (no-notifications): two failed watch rebuilds with clean read scans log once; the third healthy rebuild re-arms logging`
+  - `tests/fix218a-ae-watch-log-dedupe.test.ts` :: `AE-Z2-02 (no-reports): two failed watch rebuilds with clean read scans log once; the third healthy rebuild re-arms logging`
+  - `tests/fix218a-ae-watch-log-dedupe.test.ts` :: `AE-Z2-02: a successful poll recovery clears only poll-source keys, never a persisting watch error`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01 pure helpers: escalation prefers a live-root rescan but never drops the first captured snapshot`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01 worker: a fast-exiting root no longer cancels SIGKILL escalation of captured detached grandchildren`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01 worker: a still-live root is rescanned once for new descendants and SIGKILL follows the fresh snapshot`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `AE-Z2-01 worker: a live root whose rescan is unavailable still escalates the first captured snapshot`
+  - `../test/fix218a-root-cli-redaction.test.ts` :: `218-A (217-M master): root redactCliErrorText masks hyphen-suffix, ASCII+IDN, atext and quoted-string emails`
+  - `../test/fix218a-root-cli-redaction.test.ts` :: `218-A (AE-Z2-03): real dist/cli.js top-level unknown command masks every email shape and keeps icon@2x.webp readable`
+  - `../test/fix218a-root-cli-redaction.test.ts` :: `218-A (AE-Z2-03): real dist/cli.js warn-injection path masks private path and email inside run-log failure warnings`
+
 ## 非目标与显式取舍
 
 - 本插件只操作本机守护进程；其他设备通过规则仓库获取更新，不向其他主机派发同步（OVERVIEW 明示）。
@@ -417,6 +441,8 @@
 - 本次 51-D 仅推 dev，不发版、不改版本号/清单版本前缀、不动 main、不打 tag、不安装/重载插件或重启 Paseo。
 
 ## 需求变更记录
+
+- `2026-12-24`（派单 218-A / 阶段二终轮收敛根治，基线 dev `71e409c` / 根与插件 v0.14.2，仅推 dev 不发版、不改版本号、不打 tag、不安装/重载线上插件）：**217-M 母版同步** `sync-gates --apply --repos agent-evolver` 同步 `paseo-plugin/shared/private-text-redaction.ts` 与 353 条向量；`scripts/sync-shared-redaction.mjs`/`npm run build` 重建根 `src/generated/private-text-redaction.ts` 与 `dist/`（`template_sha256=dbf9a776…`）；向量计数测试更新 353；新增插件 `tests/fix218a-ae-email-redaction.test.ts` 与根 `test/fix218a-ae-proc-tree-escalation.test.ts`/`test/fix218a-root-cli-redaction.test.ts` 的红/绿证据见 `artifacts/self-check-204/fix-218a/`。**217-M overmask 适配**：`paseo-plugin/server/core-lifecycle.ts` 对 `https://[邮箱已隐藏]/…` 等已遮 URL token 在二次 URL 解析失败时原样保留，保持 `cleanBridgeDetail` 幂等；`fix207d-ae-email-redaction.test.ts`、`test/push-check.test.ts`、`test/v011-phase4-runtime.test.ts` 的 URL 路径内嵌邮箱/SCP 内嵌邮箱/长 token 形非法参数值期望按 217-M 安全过遮与共享凭据启发式更新。**AE-Z2-01**：`src/utils/posix-tree.ts` 新增 `WORKER_TARGETS_*` 共享内存布局、`decodeWorkerCapturedTargets`、`resolvePosixEscalationTargets`、`resolvePosixFallbackTargets`；`src/utils/proc.ts` worker 在 SIGTERM 时捕获并发布首次 targets，1s 后无条件以首次快照 SIGKILL 升级（仅根存活才 rescan），`finish` 在 escalation 挂起时延迟 finalize；主线程 `killTreeFromMain` 复用共享控制块解码的已捕获 targets。旧 dist 上新增回归红（`red-218a-ae-root-cli-and-generated.log`），重建后 VM 模拟回归 + 现有 proc-tree 测试绿。**AE-Z2-02**：`paseo-plugin/server/report-notifications.ts` `logged` 按 watch/scan/poll 分源，`bind(): boolean` 仅真实健康 watcher 恢复才清 watch 键；旧 HEAD 文件上新增 `tests/fix218a-ae-watch-log-dedupe.test.ts` 2/3 红（`red-218a-ae-z2-02-watch-dedupe.log`），修复后绿。**AE-Z2-03**：`src/cli.ts` 顶层 catch 改用 `redactCliErrorText`，`src/cli/context.ts` `warn` 与 `src/sync/syncer.ts` `emitWarnings`/raw warning 注入点统一收口；真实子进程顶层未知命令与 run-log 失败 warn 注入回归旧 dist 红 → 重建后绿（`green-218a-ae-targeted.log` 根 23 pass/插件 23 pass）。REQ-15 与绑定、根 `CHANGELOG.md` 同步。
 
 - `2026-12-24`（派单 215-A / 阶段二收敛根治，基线 dev `e0091a4` / 根与插件 v0.14.2，仅推 dev 不发版、不改版本号、不打 tag、不提交日志）：**EMAIL-01** `sync-gates --apply --repos agent-evolver` 同步 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json` 到 213-M 母版（292 条）；`paseo-plugin/server/core-lifecycle.ts` 删除 `EMAIL_SENTENCE_END`/`EMAIL_DOT_MARK` 本地句点窄补偿与 `redactCredentialText` 凭据先行预脱敏，`cleanDetail` 唯一一次 `redactPrivateText` 完成结构化凭据→整封邮箱→长秘密串→800 字截断，长本地部/长域名标签邮箱不再被截成 `[REDACTED]@example.com`，句末 `.`/`-`/省略点/Markdown/反引号/中文紧邻/弯引号/`o'brien@`/`alice!@` 全部整封遮为 `[邮箱已隐藏]` 且保留外部标点，`icon@2x.webp`/`left-pad@1.3.0-rc` 等不误伤；根 `scripts/sync-shared-redaction.mjs` 重新生成 `src/generated/private-text-redaction.ts`（一行头+同源正文）并重建 `dist/`，根 `redactCliErrorText` 以 `<EMAIL>` 同步覆盖 800 字边界；`marks[].email`/accountId/reason/markedAt/runId/provider 白名单保持原样，仅 `detail`/`error` 脱敏。新增插件 `tests/fix215a-ae-email-redaction.test.ts` 4 条、根 `test/fix215a-root-cli-email-redaction.test.ts` 3 条；红基线旧共享件插件 5/6 红、旧生成副本根 3/3 红，修复后插件定向 16/16 绿、根定向 9/9 绿。**Z2-211-09** `paseo-plugin/server/report-notifications.ts`：`logged` 去重集合在 `bind` 成功建立 `io.watch`、干净扫描（无通知依赖/无最新报告或无需通知）及 `pollReportNotifications` 成功完成时清空，持续同一故障仍只记一次、`rate_limited` 不视为恢复；新增 `tests/fix215a-ae-watch-log-recovery.test.ts` 2 条（旧代码 2/2 红，修复后 2/2 绿）。**Z2-211-08** 根 `README.md` 最低 Paseo `0.20.3+` 改为 `0.22.4+`（与清单 `>=0.22.4` 一致）；向量计数测试与 REQUIREMENTS 绑定同步 292。根 `CHANGELOG.md` Unreleased 追加本轮记录。证据日志在 `artifacts/self-check-204/fix-215a/`（不入 Git）。
 - `2026-12-23`（fix-154 终审三处修复

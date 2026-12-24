@@ -47,6 +47,7 @@ import {
 } from "../utils/git.js";
 import { withFileLockSync } from "../utils/lock.js";
 import { appendRunLog, resolveRunTrigger } from "../utils/run-log.js";
+import { redactCliErrorText } from "../utils/safe-error-text.js";
 import { antigravityHookPresent, claudeHookPresent } from "./hooks.js";
 import { readPendingRuleConflicts, updatePendingRuleConflict, type PendingRuleConnection } from "./conflict-state.js";
 import { pruneRuleDirectoryRecoveries, ruleDirectoryRecoveryRoot, snapshotRuleDirectory } from "./directory-recovery.js";
@@ -211,9 +212,11 @@ function installedTargetsMatch(
   }
 }
 
-function emitWarnings(warnings: string[], opts?: SyncNowOptions): void {
+function emitWarnings(warnings: string[], opts?: SyncNowOptions, homeDirs: readonly string[] = []): void {
   if (!opts?.quiet && warnings.length > 0) {
-    process.stderr.write(warnings.map((w) => `Warning: ${w}`).join("\n") + "\n");
+    // 218-A / AE-Z2-03: every warning line is an exit of the root CLI; route it through the
+    // shared redaction funnel (paths/credentials/emails + 800 cap), never raw stderr.
+    process.stderr.write(warnings.map((w) => `Warning: ${redactCliErrorText(w, { homeDirs })}`).join("\n") + "\n");
   }
 }
 
@@ -723,7 +726,7 @@ async function retryPendingRollbackLocked(config: EvolverConfig, paths: EvolverP
     // SY-07: keep the existing version and retry record, but never swallow the
     // failure silently — surface a structured warning like the drift check does.
     warnings.push("Pending rule rollback retry failed; the existing version and retry record are retained: " +
-      ((error as Error).message.split("\n")[0] ?? "unknown error"));
+      redactCliErrorText((error as Error).message.split("\n")[0] ?? "unknown error", { homeDirs: [paths.homeDir, paths.evolverHome] }));
   }
 }
 
@@ -846,7 +849,7 @@ async function syncRulesWithReconciliationAttempt(
     } catch (error) {
       // SY-07: retain the pending snapshot, but report why the retry failed.
       warnings.push("Pending rule connection retry failed; the pending snapshot is retained and existing subscriptions may still sync: " +
-        ((error as Error).message.split("\n")[0] ?? "unknown error"));
+        redactCliErrorText((error as Error).message.split("\n")[0] ?? "unknown error", { homeDirs: [paths.homeDir, paths.evolverHome] }));
     }
   }
   const view = config.syncModel;
@@ -967,7 +970,8 @@ export async function reconcilePublishedPack(
             result.warnings.push("Reconciled release not deployed to: " + synced.incompleteTargets.join(", "));
           }
         } catch (error) {
-          result.warnings.push("Reconciled release is local but deployment failed: " + (error as Error).message);
+          result.warnings.push("Reconciled release is local but deployment failed: " +
+            redactCliErrorText(error, { homeDirs: [paths.homeDir, paths.evolverHome] }));
         }
       }
       if (result.status === "skipped" && !result.warnings.length) {
@@ -977,7 +981,7 @@ export async function reconcilePublishedPack(
     });
   } catch (error) {
     return { status: "failed", pushed: false, aiMergedFiles: [], autoMergedFiles: [],
-      warnings: ["Publication push could not start: " + (error as Error).message] };
+      warnings: ["Publication push could not start: " + redactCliErrorText(error, { homeDirs: [paths.homeDir, paths.evolverHome] })] };
   }
 }
 
@@ -1051,7 +1055,7 @@ function syncNowUnlocked(
         remoteBranch = branch;
       } catch (error) {
         if (!hasUsableLocalPack(localRepo)) throw error;
-        warnings.push("Remote pack not activated (" + (error as Error).message + "); falling back to local pack");
+        warnings.push("Remote pack not activated (" + redactCliErrorText(error, { homeDirs: [paths.homeDir, paths.evolverHome] }) + "); falling back to local pack");
       }
     }
   }
@@ -1077,7 +1081,7 @@ function syncNowUnlocked(
     const checkedAt = preserveCheckTime ? prevState.lastCheckedAt : new Date().toISOString();
     writeJsonAtomic(paths.syncStateFile, { ...prevState, lastCheckedAt: checkedAt,
       remoteHash, lastRemoteTag, remoteSource, remoteBranch, remoteRetryPending });
-    emitWarnings(warnings, opts);
+    emitWarnings(warnings, opts, [paths.homeDir, paths.evolverHome]);
     return {
       skipped: true,
       reason: "up-to-date",
@@ -1159,7 +1163,7 @@ function syncNowUnlocked(
     }
   }
 
-  emitWarnings(warnings, opts);
+  emitWarnings(warnings, opts, [paths.homeDir, paths.evolverHome]);
   return {
     skipped: false,
     pulled,

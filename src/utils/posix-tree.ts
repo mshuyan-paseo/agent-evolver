@@ -32,6 +32,60 @@ export function parsePosixPsTable(text: string): PosixProcRow[] {
 
 export interface PosixTreeTargets { pgids: number[]; pids: number[]; }
 
+/*
+ * fix 218-A / AE-Z2-01: shared-memory relay layout for the FIRST descendant snapshot captured
+ * by the worker's SIGTERM/kill escalation. The main thread's supervision loop is synchronous
+ * (Atomics.wait), so worker `postMessage` events cannot be consumed while it waits; the worker
+ * publishes the captured PGIDs/PIDs into the same Int32Array control block instead. Slots 0..4
+ * keep their existing meaning (state/heartbeat/pid/abort/spawning).
+ */
+export const WORKER_TARGETS_MAX_ENTRIES = 64;
+export const WORKER_TARGETS_PGID_COUNT_SLOT = 5;
+export const WORKER_TARGETS_PID_COUNT_SLOT = 6;
+export const WORKER_TARGETS_PGID_BASE_SLOT = 7;
+export const WORKER_TARGETS_PID_BASE_SLOT = WORKER_TARGETS_PGID_BASE_SLOT + WORKER_TARGETS_MAX_ENTRIES;
+export const WORKER_CONTROL_WORDS = WORKER_TARGETS_PID_BASE_SLOT + WORKER_TARGETS_MAX_ENTRIES;
+
+/** Read the worker-published first snapshot from the shared control block; null when none captured. */
+export function decodeWorkerCapturedTargets(slots: ArrayLike<number>): PosixTreeTargets | null {
+  if (!slots || slots.length < WORKER_CONTROL_WORDS) return null;
+  const clamp = (value: number): number => (Number.isInteger(value) && value > 0 ? Math.min(value, WORKER_TARGETS_MAX_ENTRIES) : 0);
+  const pgidCount = clamp(Number(slots[WORKER_TARGETS_PGID_COUNT_SLOT]));
+  const pidCount = clamp(Number(slots[WORKER_TARGETS_PID_COUNT_SLOT]));
+  if (pgidCount === 0 && pidCount === 0) return null;
+  const pgids: number[] = [];
+  const pids: number[] = [];
+  for (let i = 0; i < pgidCount; i += 1) pgids.push(Number(slots[WORKER_TARGETS_PGID_BASE_SLOT + i]));
+  for (let i = 0; i < pidCount; i += 1) pids.push(Number(slots[WORKER_TARGETS_PID_BASE_SLOT + i]));
+  return { pgids, pids };
+}
+
+/**
+ * Pure SIGKILL-escalation target choice aligned with the plugin-side cli-process.ts.
+ * A rescan is trusted only while the root is still alive; once the root has exited (close fires
+ * early because it had no stdio pipes) its children are re-parented and a fresh ppid BFS from the
+ * dead root cannot find detached grandchildren. The FIRST captured snapshot is then authoritative.
+ */
+export function resolvePosixEscalationTargets(
+  rootAlive: boolean,
+  rescan: PosixTreeTargets | null,
+  captured: PosixTreeTargets | null,
+): PosixTreeTargets | null {
+  if (rootAlive && rescan) return rescan;
+  return captured ?? rescan;
+}
+
+/**
+ * Pure main-thread hard-deadline fallback choice: reuse the targets the worker already captured
+ * for its escalation; only fall back to a fresh ps BFS when the worker never captured any.
+ */
+export function resolvePosixFallbackTargets(
+  captured: PosixTreeTargets | null,
+  live: PosixTreeTargets | null,
+): PosixTreeTargets | null {
+  return captured ?? live;
+}
+
 /**
  * Pure BFS over the ppid chain: rootPid + ALL descendants (incl. detached groups).
  * Safety: never target pid <= 1, selfPid, or selfPgid (the caller's own group).

@@ -8,6 +8,7 @@ import { installScheduler } from "../sync/scheduler.js";
 import type { EvolutionScope, EvolverConfig, RunLogCommand, RunLogEntry, RunTrigger, SchedulerBackend } from "../types.js";
 import { appendRunLog, recordRuntimeMetadata, resolveRunTrigger } from "../utils/run-log.js";
 import { logErrorMessage, messageOf, readPackageVersion, rejectUnsupportedDryRun, textFlag, versionAt, type ParsedFlags } from "./args.js";
+import { redactCliErrorText } from "../utils/safe-error-text.js";
 
 type RunOutcome = Pick<RunLogEntry, "summary" | "status" | "error" | "details" | "versionAfter" | "runnerFailure">;
 
@@ -52,7 +53,12 @@ export function createCliContext(cmd: string, parsed: ParsedFlags, cliEntryPath:
     globalVersion: () => versionAt(path.join(expandTilde(context.config.pack.localRepo, paths.homeDir), "manifest.json")),
     install: (backend, refreshExisting) => installScheduler(context.config, paths, { backend, cliEntryPath, refreshExisting }),
     warn: (messages) => {
-      for (const message of messages) process.stderr.write("Warning: " + message + "\n");
+      // 218-A / AE-Z2-03: warnings carry raw error messages (run-log persistence, scheduler
+      // reload, sync/evolve notices). Every warning exits through the shared CLI funnel so
+      // private paths, credentials and emails can never reach stderr verbatim.
+      for (const message of messages) {
+        process.stderr.write("Warning: " + redactCliErrorText(message, { homeDirs: [paths.homeDir, paths.evolverHome] }) + "\n");
+      }
     },
     logRun: (command, options, execute) => logRun(context, command, options, execute, beginLogRun),
   };

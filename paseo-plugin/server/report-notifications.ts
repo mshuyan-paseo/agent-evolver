@@ -125,12 +125,15 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
   // R1-2: the latest bridge opts from the read callback, so fs/watch errors are
   // redacted with the effective data home (env/default resolution before first read).
   let bridge: EvolverBridgeOptions | undefined;
-  const logged = new Set<string>();
+  // fix 218-A / AE-Z2-02: dedupe keys are scoped by failure source. A watch rebuild failure
+  // can only be forgiven by a genuinely healthy watcher (bind() === true), never by a clean
+  // read scan, a clean "no report" poll, or a poll recovery of a different source.
+  const logged: Record<"watch" | "scan" | "poll", Set<string>> = { watch: new Set(), scan: new Set(), poll: new Set() };
   const active = () => !abort.signal.aborted;
 
-  function log(error: unknown) {
+  function log(source: keyof typeof logged, error: unknown) {
     const message = cleanBridgeDetail(error instanceof Error ? error.message : String(error), bridge);
-    if (!logged.has(message)) { logged.add(message); io.error(message); }
+    if (!logged[source].has(message)) { logged[source].add(message); io.error(message); }
   }
   function closeWatch() {
     const old = watched;
@@ -140,7 +143,7 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
   function restart(error: unknown) {
     if (!active()) return;
     closeWatch();
-    log(error);
+    log("watch", error);
     if (rebuild) return;
     const delay = rebuildCount < rebuildDelays.length ? rebuildDelays[rebuildCount++]! : recoveryIntervalMs;
     rebuild = io.after(() => { rebuild = undefined; check(); }, delay);
@@ -156,7 +159,8 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
     retry = undefined;
     retryCount = 0;
   }
-  function bind(directory: string) {
+  /** Returns true ONLY when a healthy watcher for this directory is established/confirmed. */
+  function bind(directory: string): boolean {
     const next = path.resolve(directory);
     if (target !== next) {
       closeWatch();
@@ -166,10 +170,13 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
       clearRetry();
       target = next;
     }
-    if (rebuild) return;
+    if (rebuild) return false;
     try {
       const dir = watchableParent(next);
-      if (watched?.dir === dir) return;
+      if (watched?.dir === dir) {
+        logged.watch.clear();
+        return true;
+      }
       closeWatch();
       const current = { dir, close: (() => {}) as Stop };
       watched = current;
@@ -182,10 +189,11 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
       }, (error) => { if (watched === current) restart(error); });
       // A successful rebuild restores the full backoff budget for future failures.
       rebuildCount = 0;
-      // Z2-211-09: recovery also resets the error-log dedupe set, so a failure
+      // Z2-211-09: recovery also resets the watch-source dedupe keys, so a watch failure
       // that recurs after a healthy watch was rebuilt is reported again.
-      logged.clear();
-    } catch (error) { restart(error); }
+      logged.watch.clear();
+      return true;
+    } catch (error) { restart(error); return false; }
   }
 
   async function drain() {
@@ -200,27 +208,27 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
           if (nextBridge) bridge = nextBridge;
           if (!active()) return;
           bind(directory);
-          if (!scan || !notifications) { logged.clear(); continue; }
+          if (!scan || !notifications) { logged.scan.clear(); continue; }
           const newest = newestReportFileId(directory);
           const state = notifications.readState();
+          logged.scan.clear();
           if (!newest || (state?.lastNotifiedReportId && compareReportIds(newest, state.lastNotifiedReportId) <= 0)) {
             if (!newest && !state) notifications.advance({}, null);
             clearRetry();
-            logged.clear();
             continue;
           }
           try {
             if (await pollReportNotifications(notifications, active) === "rate_limited") reschedule();
-            else { clearRetry(); logged.clear(); }
+            else { clearRetry(); logged.poll.clear(); }
           } catch (error) {
             if (!active()) return;
-            log(error);
+            log("poll", error);
             // Invalid metadata or an invalid schema is not a transient delivery failure.
             if (!(error instanceof SyntaxError) && !(error instanceof Error && error.name === "ZodError")) reschedule();
           }
         } catch (error) {
           if (active()) {
-            log(error);
+            log("scan", error);
             if (["EBUSY", "EMFILE", "ENFILE", "EAGAIN", "EINTR"].includes((error as NodeJS.ErrnoException).code ?? "")) reschedule();
           }
         }

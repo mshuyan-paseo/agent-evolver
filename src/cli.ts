@@ -1,10 +1,9 @@
 #!/usr/bin/env node
-import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { inspectInvocation, readPackageVersion } from "./cli/invocation.js";
-import { redactText } from "./collect/redactor.js";
 import { resolveStatePaths } from "./paths.js";
 import type { ScheduledEntryStage } from "./types.js";
+import { redactCliErrorText } from "./utils/safe-error-text.js";
 import { appendStoredRunLog, RUN_LOG_COMMANDS, RUN_TRIGGERS } from "./utils/run-log-storage.js";
 
 const cliEntryPath = fileURLToPath(import.meta.url);
@@ -35,15 +34,15 @@ async function main(): Promise<void> {
 main().catch((error: unknown) => {
   process.exitCode = 1;
   if (!scheduled || logRunStarted) {
-    // G3-133-AE-02 + dispatch 144: an uncaught fs/config error embeds absolute private
-    // paths (and possibly credentials). redactText now delegates path masking to the shared
-    // master scanner; the collector credential labeler keeps invalid-argument guidance
-    // readable (short hyphenated option values are not mistaken for long secrets).
-    const rawMessage = error instanceof Error ? error.message : String(error);
+    // G3-133-AE-02 + dispatch 144 + dispatch 218-A (AE-Z2-03): an uncaught fs/config/unknown
+    // command error embeds absolute private paths, credentials or emails. Route the top-level
+    // catch through the SAME shared-master funnel as every other root CLI exit
+    // (redactCliErrorText -> generated 217-M private-text-redaction) instead of the legacy
+    // collector redactText, which leaked RFC-atext/hyphen emails and over-masked icon@2x.webp.
     const homeFlag = typeof flags["evolver-home"] === "string" && flags["evolver-home"].trim() ? flags["evolver-home"] : undefined;
-    const safe = redactText(rawMessage, {
-      homeDir: os.homedir(), workspaceRoots: homeFlag ? [homeFlag] : [],
-      maskUnknownHomes: true, unknownMountLabel: "<HOME>", maxLen: 800, truncateMode: "head",
+    const safe = redactCliErrorText(error, {
+      homeDirs: homeFlag ? [homeFlag] : [],
+      maxLength: 800,
     });
     process.stderr.write(`Error: ${safe}\n`);
     return;
