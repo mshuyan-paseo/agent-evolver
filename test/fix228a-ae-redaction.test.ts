@@ -103,3 +103,41 @@ test("229-1 (原228-A AE-R2): private hosts and IPv4/IPv6 identifiers away from 
   assert.equal(sanitizePublicRollbackReason("plain reason"), "plain reason");
   assert.equal(sanitizePublicRollbackReason("   "), "Automated rollback");
 });
+
+// Dispatch 246-R76 final master (f4a21091…): closes first-round [修复引入-1]. A bare compressed
+// private IPv6 with multiple hextets immediately after `@` must be swallowed whole by the e-mail
+// span in BOTH root exits, never leaving `:3456:789a::1` / `:abcd::1` tails. This is a regression
+// lock only: AE contains no local regex patch for this behavior.
+test("246-R76 [修复引入-1关闭]: bare multi-hextet private IPv6 adjacent to @ is masked whole without tail residue in root redactCliErrorText and sanitizePublicRollbackReason", () => {
+  const cases: Array<[string, string, string]> = [
+    ["alice@fd12:3456:789a::1", "<EMAIL>", "<email>"],
+    ["contact alice@fd12:3456:789a::1 now", "contact <EMAIL> now", "contact <email> now"],
+    ["owner alice@fe80:abcd::1", "owner <EMAIL>", "owner <email>"],
+    ["mail alice@fd12:3456:789a::1 and bob@fe80:abcd::1 now", "mail <EMAIL> and <EMAIL> now", "mail <email> and <email> now"],
+  ];
+  for (const [raw, cliExpected, rollbackExpected] of cases) {
+    const cli = redactCliErrorText(raw);
+    const rollback = sanitizePublicRollbackReason(raw);
+    assert.equal(cli, cliExpected, `root CLI exact whole-address mask for ${raw}`);
+    assert.equal(rollback, rollbackExpected, `public rollback exact whole-address mask for ${raw}`);
+    for (const [exitName, out] of [["redactCliErrorText", cli], ["sanitizePublicRollbackReason", rollback]] as const) {
+      for (const fragment of ["3456", "789a", "abcd", "::1", "alice", "fd12", "fe80"]) {
+        assert.ok(!out.includes(fragment), `${exitName} leaked ${fragment} from ${raw}: ${out}`);
+      }
+      // The placeholder is not half-masked followed by an IPv6 tail (`<EMAIL>:...` / `<email>:...`).
+      assert.ok(!/<(?:EMAIL|email)>:/.test(out), `${exitName} left a colon tail after placeholder: ${out}`);
+    }
+    assert.equal(redactCliErrorText(cli), cli, `redactCliErrorText idempotent for ${raw}`);
+    assert.equal(sanitizePublicRollbackReason(rollback), rollback, `sanitizePublicRollbackReason idempotent for ${raw}`);
+  }
+  // Normal e-mail plus HTTP-style port remains fully readable as a port while the address is masked whole.
+  assert.equal(redactCliErrorText("alice@example.com:8080"), "<EMAIL>:8080");
+  assert.equal(sanitizePublicRollbackReason("alice@example.com:8080"), "<email>:8080");
+  assert.equal(redactCliErrorText("server alice@example.com:8080 refused"), "server <EMAIL>:8080 refused");
+  assert.equal(sanitizePublicRollbackReason("server alice@example.com:8080 refused"), "server <email>:8080 refused");
+  assert.equal(redactCliErrorText("<EMAIL>:8080"), "<EMAIL>:8080");
+  assert.equal(sanitizePublicRollbackReason("<email>:8080"), "<email>:8080");
+  for (const out of [redactCliErrorText("alice@example.com:8080"), sanitizePublicRollbackReason("alice@example.com:8080")]) {
+    assert.ok(!out.includes("alice") && !out.includes("example.com"));
+  }
+});

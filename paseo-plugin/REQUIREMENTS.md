@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-25`（派单 246-R85 归零复审 r2 / AE 自身归零；基线 dev `c437a76` / 根与插件 `0.14.2`：R85 首轮必修-1结构校验、必修-2 Unconfirmed 立即终态与建议1–3已通过 r2 复核；家-pc全量同步的 PK-F7 与 project-evolution 夹具路径别名已修正；r2 唯一残留必修已在 `src/pack/push-check.ts` 的结构校验之后追加单一共享母版语义凭据闸（不启 network、无平行凭据正则），AKIA/ASIA/glpat/sk-proj/xoxb/AIza/ghp/JWT 凭据形主机在 SCP、URL readiness、remoteDisplay/detail/guidance 与插件桥接端到端全部隐藏，合法主机正例保持；详见 REQ-25。共享脱敏母版/向量未改未同步，待主控最终母版复审归零后统一同步；未发版/重载。）
+- 最后更新：`2026-12-25`（派单 246-R76 最终母版同步 / AE 自身与脱敏接入均归零；基线 dev `46069a3` / 根与插件 `0.14.2`：仅对 `agent-evolver` 执行 `sync-gates --apply` 同步终审最终母版 `f4a21091ec7c377127a47db64de3fc86d623747a70a004141cf3da848bd72291`（560 向量不变），仓级 `sync-gates --check` 0 violations；根 `npm run build` 重建生成件 `eb61ea42…` 与 `dist/`，两套 `--check` PASS；首轮待最终母版关闭项 `[修复引入-1]`（裸多 hextet 私网 IPv6 紧邻 @：`alice@fd12:3456:789a::1`、`alice@fe80:abcd::1`）由 R76 共享语义整段遮罩，根 `redactCliErrorText`/`sanitizePublicRollbackReason` 与插件 `cleanBridgeDetail` 回归均零尾段/二遍幂等，`alice@example.com:8080` 根出口保留 `:8080` 不回归。详见 REQ-26；AE 无本地 regex 补丁，未触碰其他仓或顶层 `scripts/` 源文件，未发版/重载；后续完整全量/发版由主控流程执行。）
 - 前次更新：`2026-12-24`（派单 228-A 阶段二，两仓基线 dev `8a4dff1` / 根与插件 v0.14.2：阶段一 AE-R1/R2/R3/R4 已随本阶段提交推送 `origin dev`，不改版本号/不发版/不装插件。阶段二：`isEmailAdjacent` 边界正则改为 `/@(?:\[(?:IPv6:)?|(?:[A-Za-z0-9_-]+\.)*)$/i` 覆盖 `alice@[IPv6:fe80::1]` 等带标签 IPv6 域字面量（旧谓词红→新谓词绿，公开回滚输出整封 `<email>`）；执行 `node scripts/sync-gates.mjs --apply --repos agent-evolver,antigravity-accounts` 仅精准同步两仓 228-M 母版（SHA-256 `13a1fb26…`，487 条向量 `a494b1f3…`），根 `npm run build` 重建 `src/generated/private-text-redaction.ts`（`a50b0400…`）与 `dist/` 且 `sync-shared-redaction --check` PASS；真实 `dist/cli.js` 顶层 catch、`context.warn` 与插件 `cleanDetail` 对合成闭合 PEM（含 12 字 `<32` 末行）与未闭合截断 PEM 整块遮蔽、零头尾/末行泄漏；向量计数测试 475→487 并更新标题（逐条说明见 REQ-21）；阶段一关于 PEM 复验的暂留说明已全部清除。前次 224-A 阶段二，基线 dev `ff78e95` / 根与插件 v0.14.2：经 `sync-gates --apply --repos agent-evolver,antigravity-accounts` 精准同步 224-M 共享脱敏母版到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`（475 条向量，444→475）；根 `npm run build` 经 `scripts/sync-shared-redaction.mjs` 重建 `src/generated/private-text-redaction.ts` 并重编 `dist/`，插件/根现有脱敏与向量测试更新计数与标题后全部保持绿；仅提交并推送 `origin dev`，不改版本号（根与插件保持 `0.14.2`）。前次 224-A 阶段一：AE-01 `paseo-plugin/server/core-lifecycle.ts` `stopTree` 不再以“根进程组已退出”跳过 SIGKILL 升级，改为等待首次快照全部 PID/PGID 退出，宽限期后对“首次快照 ∪ 根存活时重扫”升级并再次确认全部退出，否则抛 `LifecycleStopError`；新增行为级 `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` 6 条先红后绿，并横扫根与插件其他终止入口确认无同类门控；仅改工作树不提交/不推送，真实 Linux 复测待主控；前次 220-A 阶段二：经 `sync-gates --apply` 同步 220-M 共享脱敏母版（SHA-256 `f165b1e5…`，444 条向量）到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`，根生成副本与 `dist/` 由 `npm run build` 重建；插件 `cleanBridgeDetail` 与根 CLI `redactCliErrorText` 经真实生产出口补齐 220-M 回归（引号内含 @ 整封、域字面量、`alice@example.网站优化` 保留“优化”、`alice@example.mov` 整封、`clip@2x.mov` 原样可读），旧 217-M 副本先红、同步后绿；向量计数断言/标题更新 444，全套门禁通过并推 `origin dev`；版本保持根/插件 `0.14.2`。前次 220-A 阶段一：AE-Z2-01-R1 并集树杀与 AE-CLI-01 init 告警漏斗；218-A：217-M 同步）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
@@ -680,6 +680,23 @@
   - `../test/push-check.test.ts` :: `246-R85 [必修-1]: unsafe or malformed SCP host tokens are hidden with the fixed placeholder and never leak query/fragment/credential-shaped bytes`
   - `../test/push-check.test.ts` :: `246-R85 [必修-1]: unsafe SCP hosts are also rejected from guidance/detail/remoteDisplay across CLI readiness results`
   - `tests/fix246r85-scp-host.test.ts` :: `246-R85 [必修-1]: malicious SCP host tokens are hidden by root redactRemoteText and stay hidden through plugin cleanBridgeDetail`
+
+### REQ-26：派单 246-R76 最终共享脱敏母版同步与首轮 `[修复引入-1]` 关闭（裸私网 IPv6 紧邻 @）
+- 状态：`active`
+- 来源：用户原始指令（2026-12-25 放行同步；R76 最终母版经独立只读终审必修0/修复引入0；AE 业务代码 `46069a3` 亦 R3 终审 0/0）。仅操作 `agent-evolver`，版本保持 `0.14.2`；未触碰其他仓或顶层 `scripts/` 源文件，未发版、改 main/tag、安装重载插件。
+- 原始需求：精准同步终审最终母版 `f4a21091…`，重建根生成副本/dist；用最终母版的共享语义关闭首轮 `[修复引入-1]`：裸多 hextet 私网 IPv6 紧邻 `@` 时不得只遮 `@` 前邮箱而泄漏 `:3456:789a::1`/`:abcd::1` 尾段；AE 不自写本地 regex 补丁、不私改母版。
+- 验收场景与真实宿主契约：
+  1. 在 `paseo-plugins-repos` 仅运行 `node scripts/sync-gates.mjs --apply --repos agent-evolver`（exit 0，`1 repo(s)`）；插件 `shared/private-text-redaction.ts` SHA-256 `f4a21091ec7c377127a47db64de3fc86d623747a70a004141cf3da848bd72291`，向量 SHA-256 仍 `dcb110af…`/560 条；`node scripts/sync-gates.mjs --check --repos agent-evolver` PASS `1 repo(s) aligned`、0 violations。
+  2. 根 `npm run build` 经 `scripts/sync-shared-redaction.mjs` 从插件冻结母版重建 `src/generated/private-text-redaction.ts` 与 `dist/`（生成件 SHA-256 `eb61ea42…`）；`sync-shared-redaction --check` PASS `f4a21091…`，`sync-tree-termination --check` PASS `b1f5ec09…`。
+  3. **关闭 `[修复引入-1]`**：同步前旧母版实测根 `redactCliErrorText("contact alice@fd12:3456:789a::1 now")` → `contact <EMAIL>:3456:789a::1 now`、`sanitizePublicRollbackReason("owner alice@fe80:abcd::1")` → `owner <email>:abcd::1`（`evidence/final-sync/02-pre-sync-bare-ipv6-probe.log`）。同步最终 R76 后根两出口分别整段输出 `<EMAIL>`/`<email>`（如 `contact <EMAIL> now`、`owner <email>`），输出零 `3456`/`789a`/`abcd`/`::1`/`alice`/`fd12`/`fe80` 残留，二遍严格幂等；无 `<EMAIL>:`/`<email>:` 半遮尾段。插件 `cleanBridgeDetail` 对裸地址经既有源地址守卫整段输出 `[来源地址]`、零 hextet/`::1`/`alice` 残留且幂等；合法方括号 `[fd12:3456:789a::1]` 仍为 `[邮箱已隐藏]`，普通 `alice@example.com` 仍 `[邮箱已隐藏]`。
+  4. 正常端口形态不回归：根 `alice@example.com:8080` 仍输出 `<EMAIL>:8080`/`<email>:8080`，`server alice@example.com:8080 refused` 仍 `<EMAIL>:8080`/`<email>:8080` 且幂等；插件既有带冒号 `user@host:port` 源地址守卫仍整段 `[来源地址]`（不暴露地址但仍按既有边界行为，未改生产逻辑）。
+  5. 裸 IPv6 修复完全来自终审最终母版 `f4a21091…`；AE 仅新增回归测试/文档并同步冻结母版，无本地 regex 或私改。四条既有边界（百分号编码 local、全角 `＠`、CFWS 注释、`alice@10.0.0`）仍按母版已披露范围，不因本次同步宣称扩展。
+- 验证级别：`auto`
+- 自动化验证：
+  - `../test/fix228a-ae-redaction.test.ts` :: `246-R76 [修复引入-1关闭]: bare multi-hextet private IPv6 adjacent to @ is masked whole without tail residue in root redactCliErrorText and sanitizePublicRollbackReason`
+  - `tests/fix228a-ae-redaction.test.ts` :: `246-R76 [修复引入-1关闭]: bare multi-hextet private IPv6 adjacent to @ is masked whole in plugin cleanBridgeDetail without tail residue`
+  - `../test/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R2): private hosts and IPv4/IPv6 identifiers away from e-mails are still masked whole`
+  - `tests/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R1 plugin): cleanBridgeDetail masks internal domains and private addresses via declared shared policy after whole e-mails`
 
 ## 非目标与显式取舍
 

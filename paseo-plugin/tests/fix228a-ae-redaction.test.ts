@@ -49,3 +49,36 @@ test("229-1 (原228-A AE-R1 plugin): declared network masking stays ahead of the
   }
   assert.equal(cleanBridgeDetail("plain message", OPTIONS), "plain message");
 });
+
+// Dispatch 246-R76 final master (f4a21091…): closes first-round [修复引入-1] on the plugin
+// boundary too. Bare compressed private IPv6 (`fd12:3456:789a::1`, `fe80:abcd::1`) immediately
+// after `@` must vanish whole with no hextet/`::1`/`alice` tail. AE plugin keeps its pre-existing
+// source-address guard for colon-suffixed `user@host:port` forms; that convention is asserted as-is.
+test("246-R76 [修复引入-1关闭]: bare multi-hextet private IPv6 adjacent to @ is masked whole in plugin cleanBridgeDetail without tail residue", () => {
+  const cases: Array<[string, string]> = [
+    ["alice@fd12:3456:789a::1", "[来源地址]"],
+    ["contact alice@fd12:3456:789a::1 now", "contact [来源地址] now"],
+    ["owner alice@fe80:abcd::1", "owner [来源地址]"],
+    ["mail alice@fd12:3456:789a::1 and bob@fe80:abcd::1 now", "mail [来源地址] and [来源地址] now"],
+  ];
+  for (const [raw, expected] of cases) {
+    const out = cleanBridgeDetail(raw, OPTIONS);
+    assert.equal(out, expected, `plugin exact whole-span mask for ${raw}`);
+    for (const fragment of ["3456", "789a", "abcd", "::1", "alice", "fd12", "fe80"]) {
+      assert.ok(!out.includes(fragment), `cleanBridgeDetail leaked ${fragment} from ${raw}: ${out}`);
+    }
+    assert.ok(!out.includes(":"), `no colon/IPv6 tail after placeholder: ${out}`);
+    assert.equal(cleanBridgeDetail(out, OPTIONS), out, `plugin idempotent for ${raw}`);
+  }
+  // Bracketed IPv6 literal e-mail is still a whole ordinary e-mail placeholder (not a bare leak).
+  assert.equal(cleanBridgeDetail("owner alice@[fd12:3456:789a::1]", OPTIONS), "owner [邮箱已隐藏]");
+  // Existing plugin boundary behavior is unchanged: plain e-mail is [邮箱已隐藏]; colon-suffixed
+  // user@host:port is consumed whole by the pre-existing source-address guard ([来源地址]).
+  assert.equal(cleanBridgeDetail("alice@example.com", OPTIONS), PLACEHOLDER);
+  assert.equal(cleanBridgeDetail("alice@example.com:8080", OPTIONS), "[来源地址]");
+  assert.equal(cleanBridgeDetail("server alice@example.com:8080 refused", OPTIONS), "server [来源地址] refused");
+  assert.equal(cleanBridgeDetail("[来源地址]", OPTIONS), "[来源地址]");
+  for (const out of [cleanBridgeDetail("alice@example.com:8080", OPTIONS), cleanBridgeDetail("mail alice@example.com:8080 now", OPTIONS)]) {
+    assert.ok(!out.includes("alice") && !out.includes("example.com") && !out.includes("@"), `normal e-mail:port masked without address residue: ${out}`);
+  }
+});
