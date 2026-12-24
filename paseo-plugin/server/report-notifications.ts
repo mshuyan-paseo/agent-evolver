@@ -182,6 +182,9 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
       }, (error) => { if (watched === current) restart(error); });
       // A successful rebuild restores the full backoff budget for future failures.
       rebuildCount = 0;
+      // Z2-211-09: recovery also resets the error-log dedupe set, so a failure
+      // that recurs after a healthy watch was rebuilt is reported again.
+      logged.clear();
     } catch (error) { restart(error); }
   }
 
@@ -197,17 +200,18 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
           if (nextBridge) bridge = nextBridge;
           if (!active()) return;
           bind(directory);
-          if (!scan || !notifications) continue;
+          if (!scan || !notifications) { logged.clear(); continue; }
           const newest = newestReportFileId(directory);
           const state = notifications.readState();
           if (!newest || (state?.lastNotifiedReportId && compareReportIds(newest, state.lastNotifiedReportId) <= 0)) {
             if (!newest && !state) notifications.advance({}, null);
             clearRetry();
+            logged.clear();
             continue;
           }
           try {
             if (await pollReportNotifications(notifications, active) === "rate_limited") reschedule();
-            else clearRetry();
+            else { clearRetry(); logged.clear(); }
           } catch (error) {
             if (!active()) return;
             log(error);

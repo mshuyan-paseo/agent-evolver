@@ -9,7 +9,7 @@ import {
   type CoreAutoUpgrade, type EvolverCoreInstallInput, type EvolverCoreInstallResult,
   type EvolverCoreUninstallInput, type EvolverCoreUninstallResult,
 } from "../shared/contracts.ts";
-import { redactCredentialText, redactPaths, redactPrivateText } from "../shared/private-text-redaction.ts";
+import { redactPaths, redactPrivateText } from "../shared/private-text-redaction.ts";
 import { compareSemver, pluginVersion } from "../shared/version.ts";
 import { asString, asStringArray, errorMessage, expandHome, isFile, isRecord, readLooseConfig, readManifest } from "./bridge-fs.ts";
 import { coreVersion, posixTreeTargets, resolveCliEntry, resolveCliInvocation, resolveDataHome, signalPosixTargets, unwrapWindowsCmdShim } from "./cli-process.ts";
@@ -33,11 +33,6 @@ const IS_WINDOWS = process.platform === "win32";
 const REMOTE_URL = /^(?:https?|ssh|git|file):\/\//i;
 const SCP_SOURCE = /^[^/\\\s]+@[^/\\:\s]+:[^\s]+$/;
 const EMAIL_PLACEHOLDER = "[邮箱已隐藏]";
-// The shared linear e-mail scanner treats a sentence-final period as part of the domain and
-// then rejects the match (TLD ends in a dot). Temporarily substitute those terminal periods
-// with a private-use marker so the shared pass sees the real address, then restore them.
-const EMAIL_SENTENCE_END = /(@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})(\.+)(?=$|[\s,;:!?)\]}"'…，。；：！？、）】」』》/])/g;
-const EMAIL_DOT_MARK = "\uE102";
 
 let lifecycleQueue = Promise.resolve();
 
@@ -465,14 +460,16 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
       mi += 1;
     }
   }
-  out = redactCredentialText(out, { credentialPlaceholder: "[REDACTED]" });
   if (known) out = out.replace(known, "[来源地址]");
   out = out.replace(/[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi, "[来源地址]");
-  const emailSafe = out.replace(EMAIL_SENTENCE_END, (_match, address: string, dots: string) => address + EMAIL_DOT_MARK.repeat(dots.length));
   // Dispatch 207-D (AE-01): every production error/warning/log/notification funnel ends here,
   // so ordinary e-mails are masked with the same shared linear scanner and placeholder as the
   // root CLI. Redaction stays before the strict 800-char cap (marker counted inside the limit).
-  out = redactPrivateText(emailSafe, {
+  // Dispatch 215-A (EMAIL-01): the 213-M shared master trims trailing `.`/`-` before TLD
+  // validation, so the former narrow sentence-end dot workaround and the credential-first
+  // pre-pass are gone: one pass orders structured credentials -> whole e-mails (including long
+  // local parts / domain labels) -> broad long-secret runs, exactly like the root CLI.
+  out = redactPrivateText(out, {
     mode: "all",
     homeDirs: [],
     redactEmails: true,
@@ -480,7 +477,7 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     maxLength: 800,
     truncationMarker: "…",
   });
-  return out.replaceAll(EMAIL_DOT_MARK, ".").trim();
+  return out.trim();
 }
 
 /**

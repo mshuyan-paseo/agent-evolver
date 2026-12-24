@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-24`（派单 207-D：AE-01 生产脱敏漏斗普通邮箱遮蔽并横扫 RPC/工具/日志/通知出口；AE-02 插件子包 SDK `@getpaseo/plugin` 精确对齐 `0.22.4`、`requirements.paseo` 底线 `>=0.22.4`；前次 152-A / 137-C 验收返工 R3）
+- 最后更新：`2026-12-24`（派单 215-A / 阶段二收敛根治：EMAIL-01 同步 213-M 共享母版与 292 条向量，`cleanDetail` 删除窄句点补偿与凭据先行预脱敏，插件与根 CLI 对句末 `.`/`-`/省略点/Markdown/CJK 紧邻/长本地部/长域名标签邮箱整封遮蔽且资产/版本号不误伤；Z2-211-09 报告监视 `logged` 去重集合在 watch 重建/轮询恢复成功时清空；Z2-211-08 根 README 最低 Paseo 版本对齐 `0.22.4+`；版本保持 `0.14.2`。历史更新：`2026-12-24`（派单 207-D：AE-01 生产脱敏漏斗普通邮箱遮蔽并横扫 RPC/工具/日志/通知出口；AE-02 插件子包 SDK `@getpaseo/plugin` 精确对齐 `0.22.4`、`requirements.paseo` 底线 `>=0.22.4`；前次 152-A / 137-C 验收返工 R3）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -106,10 +106,13 @@
 - 验收场景与真实宿主契约：
   1. 监听重建退避预算耗尽后退化为周期恢复，成功恢复重置预算。
   2. rate_limited 保持游标并周期重试；suppressed/deduplicated 推进游标且日志脱敏。
+  3. **Z2-211-09 恢复后日志去重重置（派单 215-A）**：`logged` 错误日志去重集合在成功重建 `io.watch`（恢复监听）以及轮询成功（`pollReportNotifications` 非 `rate_limited` 完成、无新报告/无需通知的干净扫描）时清空，使恢复后再次发生的同一故障文案重新输出到 `io.error`；持续未恢复的相同故障仍只输出一次不刷屏，`rate_limited` 不视为恢复。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/fix4-plugin-report-recovery.test.ts` :: `watch rebuild degrades to periodic recovery`
   - `tests/fix4-plugin-report-recovery.test.ts` :: `rate_limited degrades to periodic polling`
+  - `tests/fix215a-ae-watch-log-recovery.test.ts` :: `Z2-211-09: watch failure log dedupe resets after a successful watch rebuild, so the same failure logs again`
+  - `tests/fix215a-ae-watch-log-recovery.test.ts` :: `Z2-211-09: report poll failure log dedupe resets after a successful poll, so the same failure logs again`
 
 ### REQ-07：无系统定时后端时 Paseo 兜底调度串行运行
 - 状态：`active`
@@ -186,6 +189,7 @@
   10. 采集器键名判定统一到共享母版（派单 146，146-E）：共享 `private-text-redaction.ts`（新 SHA-256 `58e29410020bb707c3520ad3de4133b705f53e6b9eb8b01a5d458bf0d485d653`）导出既有 `isSensitiveKeyName`（并把既有 `credential/credentials` 采集契约并入敏感词尾），键值规则新增中文凭据标签 `密码 / 口令 / 密钥 / 令牌` + `：:=＝` + 值，值须为至少 4 个连续可打印 ASCII 非空白字符（`密码：未修改`、`密钥：见文档`、`口令：短` 不遮）；`redactText` 的 JSON 键、纯文本赋值、`--flag 值`、中文标签的键名敏感判定全部只调用共享 `isSensitiveKeyName`，删除 `src/utils/secret-patterns.ts` 的本地词表 `SECRET_KEY_VOCAB`、`SECRET_KEY_RE`、`SECRET_KEY_VALUE_RE`；保留本地 `SECRET_n` 编号、JSON 结构/数组映射、PEM/Bearer 令牌处理与既有短值/数字兼容。契约变更（已授权）：`sub_secret=…`、`non-token=…` 按敏感键遮（与共享一致，宁多遮）；`tokenizer / tokenCount / secretName / maxTokens / passwordless` 仍不遮。`verify-143m/probe-ae.mjs` 112 条合成样例由 67 漏降为 2 条约定例外（`mysql -p值`、`offer#offer=`）；新增 `../test/d146-collector-credential-redaction.test.ts` 2 条回归。
   11. 终审三处收口（fix-154，先红后绿，证据 `artifacts/self-check-133/fix-154/evidence-ae/`）：AE-01 工具库脚本字段由 `result-sanitize.ts` 单一 `SCRIPT_FIELD_POLICY` 生成 `tool.scripts[]` 与顶层 `scripts[]` 两套路径，功能字段（id/file/runtime/platforms[]/sideEffect/requiresAuth/verified/status/parameters[].name）在嵌套与界面实际消费的顶层均不改写，≥32 字符合法 kebab-case id（基线 40 字 `playwright-cli-launch-persistent-context`）经真实 `sanitizeForRpc("evolver.tool-library", …)` 保持原值；真实无头浏览器以替身宿主、经真实 server sanitizer 返回详情，长 id 脚本的停用/启用/删除请求均携带原 `scriptId`（不碰真实工具库）。逐 RPC 横扫另将 `evolver.project` 的 `data.snapshots[]`（界面直接回传为回滚/恢复标签）与旧核心 `data.pendingReviews[]` 字符串路径归为功能字段；其余 RPC 的回传字段逐项核对见报告表。AE-02 待审批规则正文归入 `content`：`evolver.inspect.pendingReviews[]` 的 `summary`、`principleChanges[]` 的 `title/playbook/trigger/actionText/antiPattern/selfCheck/demotedGuidance`、`changelogBullets[]`、`reportHighlights[]`，以及 `evolver.project` 的 `data.pendingReviews[]`/`data.reviewSummaries[]` 下的 `summary`、`principles[].title`；仍经 `cleanBridgeContent` 遮蔽令牌、密码、私有路径，但不套用 800 字错误截断与 `spawn`/`command failed` 行替换，1068 字正文与含 `spawn(` 的审批动作/触发条件原样保留。AE-03 根 CLI `src/pack/push-check.ts` 调用处识别 SCP `user@host:path`，显示值只保留主机（用户名一律 `***`，不暴露可能为令牌的传输用户名），路径仍独立经共享脱敏；`extractHost` 与认证/超时/主机指纹指导文案从真实传输端点取得主机（`git@github.com:org/repo.git` → `***@github.com:org/repo.git`，指导显示 `github.com`），URL 令牌/密码、查询串、令牌用户名、路径内嵌凭据/邮箱、普通邮箱仍遮蔽；只改本仓调用处，未改共享母版。
   12. 生产漏斗普通邮箱遮蔽与全出口横扫（fix-207d，派单 207-D，AE-01，先红后绿，红基线 `artifacts/self-check-204/fix-207d/agent-evolver/10-red-baseline-ae01-email.log` 8/8 红，绿日志 `11-green-ae01-email-focused.log` 8/8 绿）：`cleanDetail` 最终共享 `redactPrivateText` 启用 `redactEmails: true, emailPlaceholder: "[邮箱已隐藏]"`，普通邮箱 `alice@example.com`、`bob.smith+tag@corp.example.org`、`user@example.com: note`、URL 路径内嵌邮箱及句末句点邮箱（先以私有标记保护句末句点再交共享线性扫描器，还原句点）统一遮蔽；保持先脱敏后严格 800 字 `…` 截断（占位符自身跨帽也不残留邮箱片段）与幂等。RPC 成功返回 `warnings[]`/`error`/`reason`/嵌套展示文本与 `guardRpcThrows` 拒绝消息同源生效；真实 `createEvolverTools` 成功 `toResult` 与错误 `errorResult` 转录、真实 `syncMethodology` CLI stderr 失败、`autoUpgradeManagedCore` 结果与 failed 状态（`index.server.ts` 的 `console.error` 日志面）、`report-notifications` 真实监视错误日志与对外通知正文（`headline`/`autoHandling`/`needsAction` 经 `cleanBridgeDetail` 后再组装）均无普通邮箱泄露；凭据同时保持 `[REDACTED]`，失败原因与可读文案保留。功能白名单原样保留：`evolver.account-marks` 的 `marks[].email`（及 accountId/reason/markedAt/runId）不改写，仅非功能 `marks[].detail`/`error` 经漏斗脱敏。`cleanBridgeContent` 长展示内容按审计 AE-01 边界保持既有策略（home 路径、不截断、非家目录示例路径保留）；根 CLI 既有邮箱脱敏调用点已核验未改。AE-02 版本对齐：插件子包 `@getpaseo/plugin` 与传递 `@getpaseo/client`/`protocol`/`relay` 精确 `0.22.4`，`package-lock.json` 由 `npm install` 重新生成完整性并由安装树核验，`requirements.paseo` 抬升 `>=0.22.4`，`sync-gates --apply --repos agent-evolver` 同步本仓门禁脚本；根 `package.json`/`package-lock.json` 无 `@getpaseo/*` 依赖保持不动，根与插件版本号均保持 `0.14.2`。
+  13. **EMAIL-01 全邮箱形态收敛（派单 215-A，先红后绿，证据 `artifacts/self-check-204/fix-215a/`）**：`paseo-plugin/shared/private-text-redaction.ts` 与 `tests/fixtures/path-redaction-vectors.json` 经 `sync-gates --apply --repos agent-evolver` 同步 213-M 母版（292 条向量），`scripts/sync-shared-redaction.mjs` 重新生成根 `src/generated/private-text-redaction.ts`（一行生成头 + 逐字节同源正文）。`server/core-lifecycle.ts#cleanDetail` 删除本地 `EMAIL_SENTENCE_END`/`EMAIL_DOT_MARK` 窄句点补偿与 `redactCredentialText` 先行预脱敏，改由唯一 `redactPrivateText` 一次完成“结构化凭据 → 整封邮箱（含长本地部/长域名标签）→ 长秘密串 → 800 字严格截断”：`alice@example.com.`/`...`/`-`/`**...**`/反引号/中文紧邻/弯引号/`o'brien@`/`alice!@`/36 与 64 字本地部/40 字域名标签/数字域邮箱首部整封遮为 `[邮箱已隐藏]` 并保留外部标点，绝不再出现 `[REDACTED]@example.com` 半遮；`icon@2x.webp`、`sprite@3x.png`、`assets/icon@2x.png`、`left-pad@1.3.0-rc`、`mypkg@1.2.3-rc.1` 保持可读。根 CLI `src/utils/safe-error-text.ts` 经再生成的 `src/generated` 同源获得同一覆盖与 `<EMAIL>` 占位，800 字边界全段无本地部/域名残片；`marks[].email`（连同 accountId/reason/markedAt/runId/provider.available/provider.reason 白名单）保持原样，仅 `detail`/`error` 等非功能文本脱敏。插件新增 `tests/fix215a-ae-email-redaction.test.ts` 4 条，根新增 `../test/fix215a-root-cli-email-redaction.test.ts` 3 条；旧共享件/旧生成副本上插件 5/6 红（`20-ae-red-old-shared-and-watch.log`）、根 3/3 红（`22-ae-root-red-old-generated.log`），同步重建后插件定向 16/16 绿（`25-ae-green-targeted-plugin.log`）、根定向 9/9 绿（`27-ae-root-green-targeted.log`）。向量计数测试 `tests/d144-redaction.test.ts`/`tests/fix137c-r3-path-vectors.test.ts` 同步为 292。`README.md` 最低 Paseo 版本由历史 `0.20.3+` 对齐为 `0.22.4+`（Z2-211-08）。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/evolver-bridge.test.ts` :: `install redacts source variants, arbitrary SCP remotes, credentials and raw commands`
@@ -250,7 +254,7 @@
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: cleanBridgeContent masks quoted space paths in the home and configured private dirs`
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: cleanBridgeContent keeps non-home example paths (existing policy unchanged)`
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: text redaction keeps URLs, MIME words and commands (no over-mask regressions)`
-  - `tests/d144-redaction.test.ts` :: `D144: all 237 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+  - `tests/d144-redaction.test.ts` :: `D144: all 292 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-01: quoted apostrophe, bracket and multi-word paths are masked whole in errors`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-01 content: long display content masks quoted apostrophe home/source paths`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-02: known-source replacement happens after whole quoted path masking`
@@ -281,6 +285,13 @@
   - `tests/fix207d-ae-email-redaction.test.ts` :: `AE-01 real CLI stderr failure through syncMethodology masks e-mails`
   - `tests/fix207d-ae-email-redaction.test.ts` :: `AE-01 autoUpgradeManagedCore failure result and failed state log mask e-mails`
   - `tests/fix207d-ae-email-redaction.test.ts` :: `AE-01 report watcher error logs and outgoing report notifications mask e-mails`
+  - `tests/fix215a-ae-email-redaction.test.ts` :: `EMAIL-01 (215-A): AE cleanBridgeDetail masks sentence-final/dash/ellipsis/Markdown/CJK-adjacent and long-label emails completely`
+  - `tests/fix215a-ae-email-redaction.test.ts` :: `EMAIL-01 (215-A): AE cleanBridgeDetail masks before the strict 800-char cap at every straddling boundary`
+  - `tests/fix215a-ae-email-redaction.test.ts` :: `EMAIL-01 (215-A): AE cleanBridgeDetail keeps asset multipliers and semver package coordinates readable`
+  - `tests/fix215a-ae-email-redaction.test.ts` :: `EMAIL-01 (215-A): AE marks[].email stays functional business data while diagnostics around it are fully masked`
+  - `../test/fix215a-root-cli-email-redaction.test.ts` :: `EMAIL-01 (215-A): root CLI masks sentence-final/dash/ellipsis/Markdown/CJK-adjacent and long-label emails completely`
+  - `../test/fix215a-root-cli-email-redaction.test.ts` :: `EMAIL-01 (215-A): root CLI masks before the 800-char cap at every straddling boundary`
+  - `../test/fix215a-root-cli-email-redaction.test.ts` :: `EMAIL-01 (215-A): root CLI keeps asset multipliers and semver package coordinates readable`
 
 ### REQ-12：长耗时操作后台化、状态轮询与卸载即取消
 - 状态：`active`
@@ -407,7 +418,9 @@
 
 ## 需求变更记录
 
-- `2026-12-23`（fix-154 终审三处修复；修复提交与发版提交分开，证据 `artifacts/self-check-133/fix-154/evidence-ae/`，报告 `fix-154/report-154-ae.md`）：AE-01 `result-sanitize.ts` 以单一 `SCRIPT_FIELD_POLICY` 生成 `tool.scripts[]` 与顶层 `scripts[]` 的功能/内容分类，长 kebab 脚本 id 两个出口均不改写；逐 RPC 横扫补 `evolver.project.data.snapshots[]` 与旧核心 `data.pendingReviews[]` 字符串路径为功能字段。AE-02 全局 `evolver.inspect` 待审批摘要/规则正文/提案条目与项目 `evolver.project` 审批摘要/规则标题改走 `content`（仍遮蔽敏感值，不截断、不替换 `spawn(` 行）。AE-03 `src/pack/push-check.ts` 调用处保留 SCP 主机、一律隐藏传输用户名并独立脱敏路径，指导文案从真实端点取主机；共享母版与生成文件未改。同步 REQ-11 验收 11、REQ-14 验收 6 与新增 9 条测试绑定；`CHANGELOG.md` 记入本轮修复，版本号及发布说明由另一次 release 提交生成。
+- `2026-12-24`（派单 215-A / 阶段二收敛根治，基线 dev `e0091a4` / 根与插件 v0.14.2，仅推 dev 不发版、不改版本号、不打 tag、不提交日志）：**EMAIL-01** `sync-gates --apply --repos agent-evolver` 同步 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json` 到 213-M 母版（292 条）；`paseo-plugin/server/core-lifecycle.ts` 删除 `EMAIL_SENTENCE_END`/`EMAIL_DOT_MARK` 本地句点窄补偿与 `redactCredentialText` 凭据先行预脱敏，`cleanDetail` 唯一一次 `redactPrivateText` 完成结构化凭据→整封邮箱→长秘密串→800 字截断，长本地部/长域名标签邮箱不再被截成 `[REDACTED]@example.com`，句末 `.`/`-`/省略点/Markdown/反引号/中文紧邻/弯引号/`o'brien@`/`alice!@` 全部整封遮为 `[邮箱已隐藏]` 且保留外部标点，`icon@2x.webp`/`left-pad@1.3.0-rc` 等不误伤；根 `scripts/sync-shared-redaction.mjs` 重新生成 `src/generated/private-text-redaction.ts`（一行头+同源正文）并重建 `dist/`，根 `redactCliErrorText` 以 `<EMAIL>` 同步覆盖 800 字边界；`marks[].email`/accountId/reason/markedAt/runId/provider 白名单保持原样，仅 `detail`/`error` 脱敏。新增插件 `tests/fix215a-ae-email-redaction.test.ts` 4 条、根 `test/fix215a-root-cli-email-redaction.test.ts` 3 条；红基线旧共享件插件 5/6 红、旧生成副本根 3/3 红，修复后插件定向 16/16 绿、根定向 9/9 绿。**Z2-211-09** `paseo-plugin/server/report-notifications.ts`：`logged` 去重集合在 `bind` 成功建立 `io.watch`、干净扫描（无通知依赖/无最新报告或无需通知）及 `pollReportNotifications` 成功完成时清空，持续同一故障仍只记一次、`rate_limited` 不视为恢复；新增 `tests/fix215a-ae-watch-log-recovery.test.ts` 2 条（旧代码 2/2 红，修复后 2/2 绿）。**Z2-211-08** 根 `README.md` 最低 Paseo `0.20.3+` 改为 `0.22.4+`（与清单 `>=0.22.4` 一致）；向量计数测试与 REQUIREMENTS 绑定同步 292。根 `CHANGELOG.md` Unreleased 追加本轮记录。证据日志在 `artifacts/self-check-204/fix-215a/`（不入 Git）。
+- `2026-12-23`（fix-154 终审三处修复
+；修复提交与发版提交分开，证据 `artifacts/self-check-133/fix-154/evidence-ae/`，报告 `fix-154/report-154-ae.md`）：AE-01 `result-sanitize.ts` 以单一 `SCRIPT_FIELD_POLICY` 生成 `tool.scripts[]` 与顶层 `scripts[]` 的功能/内容分类，长 kebab 脚本 id 两个出口均不改写；逐 RPC 横扫补 `evolver.project.data.snapshots[]` 与旧核心 `data.pendingReviews[]` 字符串路径为功能字段。AE-02 全局 `evolver.inspect` 待审批摘要/规则正文/提案条目与项目 `evolver.project` 审批摘要/规则标题改走 `content`（仍遮蔽敏感值，不截断、不替换 `spawn(` 行）。AE-03 `src/pack/push-check.ts` 调用处保留 SCP 主机、一律隐藏传输用户名并独立脱敏路径，指导文案从真实端点取主机；共享母版与生成文件未改。同步 REQ-11 验收 11、REQ-14 验收 6 与新增 9 条测试绑定；`CHANGELOG.md` 记入本轮修复，版本号及发布说明由另一次 release 提交生成。
 
 - `2026-12-23`（派单 152-A 前置分批对齐，基线 dev `e9c9c10` / 插件 v0.14.1，仅推 dev 不发版）：本仓为双包结构，根 `package.json`/`package-lock.json` 仅 CLI 自身依赖（@types/node、typescript）无 `@getpaseo/*`，不动；`paseo-plugin/package.json` 的 devDependency `@getpaseo/plugin` 由精确 `0.22.2` 升精确 `0.22.3`，`paseo-plugin/package-lock.json` 同步；`paseo-plugin/paseo-plugin.json` 的 `requirements.paseo` 保持 `>=0.22.2`；插件 OVERVIEW 现时态 SDK 叙述同步、历史记录保留，根 CHANGELOG Unreleased 追加。未改业务代码/版本号/母版；本阶段只跑根与插件 typecheck、插件 build:check(本机 0.22.3)/check-docs/check-requirements，完整套件待主控安排。
 

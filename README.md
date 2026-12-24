@@ -12,7 +12,7 @@ agent-evolver 把编码助手会话和人工登记中的重复失误，提炼成
 
 ### 方式一 · Paseo 完整安装（推荐）
 
-适合已经使用 Paseo 的 Ubuntu/Linux 与 Windows 用户（要求 Paseo `0.20.3` 或更新版本）。在目标机器安装并启用 `agent-evolver` 插件后，全程可在 Paseo 图形界面完成核心安装、升级与体检：
+适合已经使用 Paseo 的 Ubuntu/Linux 与 Windows 用户（要求 Paseo `0.22.4` 或更新版本（与插件清单 `requirements.paseo >=0.22.4` 一致））。在目标机器安装并启用 `agent-evolver` 插件后，全程可在 Paseo 图形界面完成核心安装、升级与体检：
 
 ```sh
 # 在线直接安装插件（Ubuntu / Linux / Windows 通用）
