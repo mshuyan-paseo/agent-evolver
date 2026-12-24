@@ -25,7 +25,14 @@ test("G4-01B parsePsTable parses valid rows, ignores blank lines, and rejects an
   const rows = parsePsTable(["  100 1 100 Ss Thu Dec 24 22:00:00 2026", "101 100 101 S Thu Dec 24 22:00:00 2026", "", "   ", "103 100 103 S Thu Dec 24 22:00:00 2026"].join("\n"));
   assert.ok(rows !== null);
   assert.deepEqual(rows.map((r) => [r.pid, r.ppid, r.pgid, r.stat]), [[100, 1, 100, "Ss"], [101, 100, 101, "S"], [103, 100, 103, "S"]]);
-  for (const bad of ["abc 1 1", "0 1 1 S Thu Dec 24 22:00:00 2026", "101 100 101 S not-a-date", "garbage"]) {
+  for (const bad of [
+    "abc 1 1", "0 1 1 S Thu Dec 24 22:00:00 2026", "101 100 101 S not-a-date", "garbage",
+    "101 100 101 garbage Thu Dec 24 22:00:00 2026",
+    "101 100 101 Zgarbage Thu Dec 24 22:00:00 2026",
+    "101 100 101 - Thu Dec 24 22:00:00 2026",
+    "101 100 101 S Thu Feb 30 22:00:00 2026",
+    "101 100 101 S 0",
+  ]) {
     assert.equal(parsePsTable("100 1 100 Ss Thu Dec 24 22:00:00 2026\n" + bad), null, bad);
   }
 });

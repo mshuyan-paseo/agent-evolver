@@ -47,6 +47,16 @@ export function decodeWorkerTargetRelay(state: ArrayLike<number>): { targets: Ta
   return { targets, complete };
 }
 
+/**
+ * [246-R85 建议-3] Main-thread fallback verdict: an incomplete/overflowed SAB relay can NEVER
+ * report confirmed success, even if the best-effort termination of the partial targets returned
+ * ok. Otherwise preserve the synchronous driver's explicit Unconfirmed reason.
+ */
+export function relayTerminationFailure(complete: boolean, outcome: Outcome): string | undefined {
+  if (!complete) return "relay_incomplete";
+  return outcome.ok ? undefined : outcome.reason;
+}
+
 export { quoteWindowsCmdArg } from "./windows-batch.mjs";
 
 interface ExecutableOptions {
@@ -269,7 +279,9 @@ let abortPoll = null;
 let pendingResult = null;
 let terminationStarted = false;
 let terminationOutcome = null;
+let terminationReason = null;
 let childRef = null;
+const chunks = { stdout: [], stderr: [] };
 const heartbeat = setInterval(() => { Atomics.add(state, 1, 1); }, 500);
 function decode(buf) {
   const utf8 = buf.toString("utf8");
@@ -315,6 +327,21 @@ function markUnconfirmed(result, outcome) {
   }
   return result;
 }
+// Dispatch 246-R85 [必修-2]: synthesize the ORIGINAL trigger failure when terminateAsync reaches
+// Unconfirmed while the root is still alive and may never emit close. Category is taken from the
+// first stop reason (timeout/abort/overflow), never only from whichever flag happens to be set last.
+function triggerFailureResult(reason) {
+  const stdout = Buffer.concat(chunks.stdout).toString("utf8");
+  const stderr = decode(Buffer.concat(chunks.stderr));
+  if (reason === "abort") return abortErrorResult(stdout, stderr);
+  if (reason === "timeout") {
+    return { ok: false, error: { message: "spawnSync " + command + " ETIMEDOUT", code: "ETIMEDOUT", killed: true, status: null, signal: killSignal, stdout: stdout, stderr: stderr } };
+  }
+  if (reason === "overflow") {
+    return { ok: false, error: { message: "spawnSync " + command + " ENOBUFS", code: "ENOBUFS", killed: true, status: null, signal: killSignal, stdout: stdout, stderr: stderr } };
+  }
+  return { ok: false, error: { message: "spawnSync " + command + " terminated before producing a result", status: null, signal: null, stdout: stdout, stderr: stderr } };
+}
 function finish(result) {
   if (finished || pendingResult) return;
   // A stop was requested: never finalize before the single async termination driver reaches a terminal outcome.
@@ -322,23 +349,35 @@ function finish(result) {
   if (terminationOutcome && terminationOutcome.ok === false) result = markUnconfirmed(result, terminationOutcome);
   finalize(result);
 }
+function settleTermination(outcome) {
+  if (finished) return;
+  terminationOutcome = outcome && typeof outcome.ok === "boolean" ? outcome : { ok: false, reason: "termination_error" };
+  if (pendingResult) {
+    const result = pendingResult;
+    pendingResult = null;
+    finish(result);
+    return;
+  }
+  // Unconfirmed is terminal even without a child close: write the explicit structured error now.
+  // A later close/error is ignored by finished/pendingResult single-write guards. A confirmed
+  // outcome with no pendingResult still waits for the real close to deliver normal output.
+  if (terminationOutcome.ok === false) finish(triggerFailureResult(terminationReason));
+}
 function startTermination(reason) {
   if (terminationStarted) return;
   terminationStarted = true;
+  terminationReason = reason;
   const pid = childRef && typeof childRef.pid === "number" ? childRef.pid : 0;
-  if (pid <= 0) { terminationOutcome = { ok: false, reason: "relay_incomplete" }; if (pendingResult) { const r = pendingResult; pendingResult = null; finish(r); } return; }
+  if (pid <= 0) { settleTermination({ ok: false, reason: "relay_incomplete" }); return; }
   try {
     const running = tree.terminateAsync(pid, { reason: reason, onAppend: publishTargets });
     running.then(function (outcome) {
-      terminationOutcome = outcome && typeof outcome.ok === "boolean" ? outcome : { ok: false, reason: "termination_error" };
-      if (pendingResult) { const result = pendingResult; pendingResult = null; finish(result); }
+      settleTermination(outcome);
     }, function () {
-      terminationOutcome = { ok: false, reason: "termination_error" };
-      if (pendingResult) { const result = pendingResult; pendingResult = null; finish(result); }
+      settleTermination({ ok: false, reason: "termination_error" });
     });
   } catch (e) {
-    terminationOutcome = { ok: false, reason: "termination_error" };
-    if (pendingResult) { const result = pendingResult; pendingResult = null; finish(result); }
+    settleTermination({ ok: false, reason: "termination_error" });
   }
 }
 function spawnErrorResult(e) {
@@ -372,7 +411,6 @@ try {
     Atomics.store(state, 4, 0);
     const abortedAtSpawn = Atomics.load(state, 3) === 1;
     const maxBuffer = typeof opts.maxBuffer === "number" && opts.maxBuffer > 0 ? opts.maxBuffer : 1024 * 1024;
-    const chunks = { stdout: [], stderr: [] };
     const sizes = { stdout: 0, stderr: 0 };
     let overflow = false;
     let timedOut = false;
@@ -381,6 +419,7 @@ try {
     const collect = (name, stream) => {
       if (!stream) return;
       stream.on("data", (d) => {
+        if (finished) return;
         sizes[name] += d.length;
         if (sizes[name] > maxBuffer) { if (!overflow) { overflow = true; startTermination("overflow"); } return; }
         chunks[name].push(d);
@@ -396,6 +435,7 @@ try {
       else if (stdinMode === "pipe") child.stdin.end();
     }
     child.on("error", (e) => {
+      if (finished) return;
       spawnError = e;
       setTimeout(() => { if (!finished) finish(spawnErrorResult(e)); }, 1000);
     });
@@ -407,9 +447,11 @@ try {
       if (Atomics.load(state, 3) === 1 && !aborted) { aborted = true; startTermination("abort"); }
     }, 50);
     child.on("close", (code, signal) => {
+      if (finished) return;
       if (timer) { clearTimeout(timer); timer = null; }
       if (abortPoll) { clearInterval(abortPoll); abortPoll = null; }
       if (spawnError) { finish(spawnErrorResult(spawnError)); return; }
+      if (terminationStarted && terminationReason) { finish(triggerFailureResult(terminationReason)); return; }
       const stdout = Buffer.concat(chunks.stdout).toString("utf8");
       const stderr = decode(Buffer.concat(chunks.stderr));
       if (aborted) { finish(abortErrorResult(stdout, stderr)); return; }
@@ -453,8 +495,7 @@ function terminateFromMain(pid: number, state: Int32Array, reason: "unresponsive
     reason,
     ...(relay.targets.length > 0 ? { initial: relay.targets } : {}),
   });
-  if (!relay.complete) return "relay_incomplete";
-  return outcome.ok ? undefined : outcome.reason;
+  return relayTerminationFailure(relay.complete, outcome);
 }
 
 /** 极端永久 spawn 卡死且 worker 始终未公布 PID：POSIX 下以本进程直接子进程为根逐个走同一同步兜底。 */

@@ -16,7 +16,7 @@ interface FakeTimer { fn: () => void; ms: number; cleared: boolean; kind: "timeo
 interface TerminationCall { pid: number; options: { reason: string; onAppend?: (added: Array<{ pid: number; pgid: number; start: number }>) => void }; }
 interface Outcome { ok: boolean; reason?: string; live?: number; captured?: number; escalated?: boolean; }
 
-function runWorker(timeout = 5000) {
+function runWorker(timeout: number | undefined = 5000) {
   const sab = new SharedArrayBuffer(WORKER_CONTROL_WORDS * 4);
   const state = new Int32Array(sab);
   const timers: FakeTimer[] = [];
@@ -31,7 +31,10 @@ function runWorker(timeout = 5000) {
       return new Promise<Outcome>((resolve) => { resolveTermination = resolve; });
     },
   };
-  const child = Object.assign(new EventEmitter(), { pid: 4100, stdout: null, stderr: null, stdin: null, kill(): boolean { return true; }, unref(): void {} });
+  const stdout = new EventEmitter();
+  const stderr = new EventEmitter();
+  const stdin = Object.assign(new EventEmitter(), { end(): void {} });
+  const child = Object.assign(new EventEmitter(), { pid: 4100, stdout, stderr, stdin, kill(): boolean { return true; }, unref(): void {} });
   const workerData = {
     command: process.execPath, args: [], sab,
     resultFile: "/virtual/evolver-exec-result.json",
@@ -71,11 +74,21 @@ function runWorker(timeout = 5000) {
   vm.createContext(context);
   vm.runInContext(__execWorkerSourceForTest(), context, { filename: "evolver-exec-worker.js" });
   return {
-    state, written, calls, child, timers,
+    state, written, calls, child, timers, stdout, stderr,
     triggerTimeout() {
+      assert.equal(typeof timeout, "number");
       const due = timers.filter((t) => t.kind === "timeout" && t.ms === timeout && !t.cleared);
       assert.equal(due.length, 1, "worker installed exactly one timeout timer");
       due[0]!.fn();
+    },
+    triggerAbort() {
+      Atomics.store(state, 3, 1);
+      const due = timers.filter((t) => t.kind === "interval" && t.ms === 50 && !t.cleared);
+      assert.equal(due.length, 1, "worker always installed its 50ms abort poll");
+      due[0]!.fn();
+    },
+    triggerOverflow() {
+      stdout.emit("data", Buffer.alloc(1024 * 1024 + 1, 65));
     },
     async resolve(outcome: Outcome) {
       assert.ok(resolveTermination, "worker must have called terminateAsync");
@@ -133,6 +146,27 @@ test("AE-Z2-01 worker → 229-2: Unconfirmed outcome is surfaced explicitly on t
   assert.match(result.error.message, /未能确认进程树已终止（targets_alive）/);
 });
 
+test("246-R85 [建议-3]: real worker publishTargets caps at 64 relay entries and sets sticky overflow on the 65th append", async () => {
+  const w = runWorker();
+  w.triggerTimeout();
+  const onAppend = w.calls[0]!.options.onAppend!;
+  assert.equal(typeof onAppend, "function");
+  const added = Array.from({ length: 65 }, (_, i) => ({ pid: 6100 + i, pgid: 6200 + i, start: BASE + i }));
+  onAppend(added);
+  const decoded = decodeWorkerTargetRelay(w.state);
+  assert.equal(decoded.targets.length, 64, "relay physically stores only the first 64 targets");
+  assert.equal(decoded.complete, false, "65th target sets the sticky overflow flag");
+  assert.deepEqual(decoded.targets[0], { pid: 6100, pgid: 6200, start: BASE });
+  assert.deepEqual(decoded.targets[63], { pid: 6163, pgid: 6263, start: BASE + 63 });
+  // Overflow is sticky and later appends never overwrite/count beyond capacity.
+  onAppend([{ pid: 6200, pgid: 6300, start: BASE + 100 }]);
+  const again = decodeWorkerTargetRelay(w.state);
+  assert.equal(again.targets.length, 64);
+  assert.equal(again.complete, false);
+  assert.equal(again.targets.some((target) => target.pid === 6200), false);
+  await w.resolve({ ok: true, captured: 64, escalated: true });
+});
+
 test("229-2 worker source no longer embeds any kill/BFS/escalation implementation", () => {
   const source = __execWorkerSourceForTest();
   for (const forbidden of ["publishCapturedTargets", "resolvePosixEscalationTargets", "unionTargets", "killTree", "signalPosixTargets", "posixTreeTargets", "spawnSync(taskkill"]) {
@@ -140,4 +174,62 @@ test("229-2 worker source no longer embeds any kill/BFS/escalation implementatio
   }
   assert.match(source, /tree\.terminateAsync\(pid,\s*\{\s*reason:\s*reason,\s*onAppend:\s*publishTargets\s*\}\)/);
   assert.match(source, /terminationOutcome\.ok === false/);
+});
+
+// Dispatch 246-R85 [必修-2]: the root may survive even SIGKILL and therefore NEVER emit close.
+// An Unconfirmed terminal Outcome must synthesize/finalize the original trigger error immediately
+// (no 60s hard-deadline wait, no infinite wait when no timeout) and stay single-write.
+async function assertUnconfirmedWithAliveRoot(scenario: {
+  timeout: number | undefined; reason: string; code: string; nameField: string | undefined; killed: boolean | undefined;
+  trigger: (w: ReturnType<typeof runWorker>) => void;
+}): Promise<void> {
+  const w = runWorker(scenario.timeout);
+  scenario.trigger(w);
+  assert.equal(w.calls.length, 1, "one async termination driver call");
+  assert.equal(w.calls[0]!.options.reason, scenario.reason);
+  // The fixture child never emits close/error: it behaves like an unkillable root.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(w.written.length, 0, "nothing is finalized while terminateAsync is pending");
+  assert.equal(Atomics.load(w.state, 0), 0);
+  await w.resolve({ ok: false, reason: "targets_alive", live: 1 });
+  assert.equal(w.written.length, 1, "Unconfirmed finalizes immediately even without pendingResult/close");
+  assert.equal(Atomics.load(w.state, 0), 1, "worker reports a terminal result to main");
+  const firstWrite = w.written[0]!.data;
+  const result = JSON.parse(firstWrite) as { ok: boolean; error: { message: string; name?: string; code?: string; killed?: boolean; terminationUnconfirmed?: boolean; terminationReason?: string } };
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, scenario.code, "original trigger error category preserved");
+  assert.equal(result.error.name, scenario.nameField);
+  assert.equal(result.error.killed, scenario.killed);
+  assert.equal(result.error.terminationUnconfirmed, true);
+  assert.equal(result.error.terminationReason, "targets_alive");
+  assert.match(result.error.message, /未能确认进程树已终止（targets_alive）/);
+  assert.equal(w.calls.length, 1, "never re-enters termination after finalization");
+  // Late child events must never produce a second result file/state transition.
+  w.child.emit("close", null, "SIGKILL");
+  w.child.emit("error", Object.assign(new Error("late-child-error"), { code: "EPIPE" }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(w.written.length, 1, "late close/error is ignored after finalize");
+  assert.equal(w.written[0]!.data, firstWrite, "terminal result is byte-identical single write");
+  assert.equal(Atomics.load(w.state, 0), 1);
+}
+
+test("246-R85 [必修-2] finite timeout: Unconfirmed with a still-alive root (no close) writes immediately, preserves original error category, and stays single-write", async () => {
+  await assertUnconfirmedWithAliveRoot({
+    timeout: 5000, reason: "timeout", code: "ETIMEDOUT", nameField: undefined, killed: true,
+    trigger: (w) => w.triggerTimeout(),
+  });
+});
+
+test("246-R85 [必修-2] abort without timeout: Unconfirmed with a still-alive root (no close) writes immediately, preserves original error category, and stays single-write", async () => {
+  await assertUnconfirmedWithAliveRoot({
+    timeout: undefined, reason: "abort", code: "ABORT_ERR", nameField: "AbortError", killed: undefined,
+    trigger: (w) => w.triggerAbort(),
+  });
+});
+
+test("246-R85 [必修-2] overflow without timeout: Unconfirmed with a still-alive root (no close) writes immediately, preserves original error category, and stays single-write", async () => {
+  await assertUnconfirmedWithAliveRoot({
+    timeout: undefined, reason: "overflow", code: "ENOBUFS", nameField: undefined, killed: true,
+    trigger: (w) => w.triggerOverflow(),
+  });
 });

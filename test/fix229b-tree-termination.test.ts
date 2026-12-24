@@ -16,6 +16,7 @@ import {
   WORKER_TARGET_START_HIGH_BASE,
   WORKER_TARGET_START_LOW_BASE,
   decodeWorkerTargetRelay,
+  relayTerminationFailure,
 } from "../dist/utils/proc.js";
 
 test("229-2 根生成副本与插件唯一手写规范源逐字节一致（仅生成头不同）", () => {
@@ -48,6 +49,15 @@ test("229-2 SAB relay: append-only targets decode exact start ms; overflow flag 
   assert.equal(overflowed.targets.length, 2, "已写入的目标仍可尽力清理，但不能冒充完整集合");
   state[WORKER_TARGET_COUNT_SLOT] = 65;
   assert.deepEqual(decodeWorkerTargetRelay(state), { targets: [], complete: false });
+});
+
+test("246-R85 [建议-3]: incomplete/overflowed relay never reports success even when best-effort partial termination returned ok", () => {
+  const ok = { ok: true as const, captured: 3, escalated: true };
+  assert.equal(relayTerminationFailure(true, ok), undefined, "complete relay + confirmed termination is the only success");
+  assert.equal(relayTerminationFailure(false, ok), "relay_incomplete", "partial success is forced to explicit unconfirmed");
+  assert.equal(relayTerminationFailure(false, { ok: false, reason: "ps_unavailable" }), "relay_incomplete", "relay incompleteness has precedence");
+  assert.equal(relayTerminationFailure(true, { ok: false, reason: "targets_alive", live: 2 }), "targets_alive");
+  assert.equal(relayTerminationFailure(true, { ok: false, reason: "taskkill_unverified" }), "taskkill_unverified");
 });
 
 test("229-2 proc.ts 只有一处终止接入：worker 用 terminateAsync，仅主线程失联兜底用 terminateSync", () => {

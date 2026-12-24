@@ -603,7 +603,7 @@
 - 来源：用户原始指令（2026-12-25 派单 229-2 阶段二放行；实施依据 `artifacts/self-check-204/redesign-229/impl-229-1/IMPLEMENTATION-229-1.md` §5、§7.2 及审核通过的 R85 229-2 接入）。**未发版**：仅普通提交并推送 `origin/dev`，根/插件保持 `0.14.2`，不改 `main`/tag、不安装或重载插件；新母版只经 `sync-gates --apply --repos agent-evolver` 精准写入本仓，顶层 `scripts/` 与其他仓库未触碰。
 - 原始需求：把最终 229-1 母版（`70c3f6ab…`、1,689 行/76,101 B）与 560 条共享向量（`dcb110af…`）同步进 AE，并删除 228-A 自建的内网 pre/post 实现，根 CLI 错误出口、根公开回滚原因与插件核心错误出口统一改用共享母版的声明式 `network` 策略；SCP 诊断改用结构化“只显示主机”格式化，旧的独立 collector 本轮保留为明确待办；重建根生成件与 `dist/`，更新受影响测试/计数/文档但不得删减或弱化隐私 `mustNotContain` 断言。
 - 验收场景与真实宿主契约：
-  1. **精准同步与重建**：仅运行 `node scripts/sync-gates.mjs --apply --repos agent-evolver`（exit 0，`1 repo(s)`）。插件 `shared/private-text-redaction.ts` SHA-256 `70c3f6abe7fc12ebbf4ea32269afcc7ed1c73404fdad4809de2a7cce48f0ba8f`；`tests/fixtures/path-redaction-vectors.json` SHA-256 `dcb110af748cc42c63794c2e4fc6e9cf71c2c0580aa26a21a2a2e4971685524d`、560 条；`npm run build` 重建 `src/generated/private-text-redaction.ts`（含生成头）与 `dist/`，`sync-shared-redaction --check` PASS `70c3f6ab…`；229-2 的 `tree-termination` 生成副本同时重建且 `sync-tree-termination --check` PASS `7765c057…`。
+  1. **精准同步与重建**：仅运行 `node scripts/sync-gates.mjs --apply --repos agent-evolver`（exit 0，`1 repo(s)`）。插件 `shared/private-text-redaction.ts` SHA-256 `70c3f6abe7fc12ebbf4ea32269afcc7ed1c73404fdad4809de2a7cce48f0ba8f`；`tests/fixtures/path-redaction-vectors.json` SHA-256 `dcb110af748cc42c63794c2e4fc6e9cf71c2c0580aa26a21a2a2e4971685524d`、560 条；`npm run build` 重建 `src/generated/private-text-redaction.ts`（含生成头）与 `dist/`，`sync-shared-redaction --check` PASS `70c3f6ab…`；229-2 的 `tree-termination` 生成副本同时重建且 `sync-tree-termination --check` PASS `b1f5ec09…`（246-R85 加固后；加固前为 `7765c057…`）。
   2. **AE 声明式网络策略**：根 `src/utils/safe-error-text.ts`、`paseo-plugin/server/core-lifecycle.ts` 与 `src/pack/publish.ts` 各以**单次**共享母版调用完成终止脱敏；传入 `network:{internalHosts:true,ipv4:"private",ipv6:"private",internalHostPlaceholder:"<INTERNAL_HOST>",ipv4Placeholder:"<IP>",ipv6Placeholder:"<INTERNAL_HOST>"}`（公开回滚沿用 `<host>`/`<ip>`/`<ip>` 与 `<redacted>/<email>/<path>`）；根/插件删除手工网络后处理、本地 PEM 正则与 `slice+…` 手工截断，长度帽由母版 `maxLength`+`truncationMarker:"…"` 内部最后执行（800 字，marker 计入，占位符/P2 边界安全回退）。228-A 新增的 `src/utils/private-network.ts`、`paseo-plugin/shared/private-network.ts` 及全部生产/夹具引用已删除。`cleanBridgeContent` 继续显式 `mode:"home"`（新母版默认仍遮邮箱）。
   3. **SCP 结构化显示（U7）**：`src/pack/push-check.ts` `redactRemoteText` 对含路径的 `user@host:path` 直接返回结构化主机 token（如 `github.com`），不输出用户名、路径、query 或旧 `***@github.com:<path>`，也不把该返回值回流通用脱敏；无用户 `host:path`、URL、普通邮箱与 prose 仍走共享母版。插件 `evolver.push-check` 桥接再脱敏后 `remoteDisplay` 保持纯主机不变，同一详情内的密码/私密路径仍遮罩。
   4. **语义更新不削弱隐私**：共享母版 U1 固定闭集使句点/连字符/破折号/星号/单引号/左反引号及紧贴中文随整段吞并；U2/P2 仅放行唯一合法 npm 包坐标形态，旧资源/倍率/文件名和非 P2 版本期望按批准决定反转为遮蔽。所有旧隐私 `mustNotContain` 保留（32 条与 U2 冲突的仅归档至 `supersededMustNotContain`，详见主控实现报告 §3）；AE 测试仅更新精确输出/标题并将原来“资源可读”的正向期望改为遮蔽且无残片，同时保留或加强原隐私/幂等断言。`d144-redaction` 与 `fix137c-r3-path-vectors` 计数/标题更新为 **560**。
@@ -630,6 +630,35 @@
   - `../test/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R2): private hosts and IPv4/IPv6 identifiers away from e-mails are still masked whole`
   - `../test/fix4-pack-secret-contract.test.ts` :: `sanitizePublicRollbackReason masks shared credentials and email/path/private-network data in one shared call`
   - `../test/push-check.test.ts` :: `229-1 U7 redactRemoteText formats SCP remotes as structured host-only and never surfaces username or path`
+
+### REQ-24：派单 246-R85 独立审查 AE 自身必修修复与低风险加固
+- 状态：`active`
+- 来源：用户原始指令（2026-12-25 派单 246-R85，依据 `artifacts/self-check-204/redesign-229/review-r85-diff.md`）。**未发版**：仅改 `agent-evolver` 工作树并普通提交推送 `origin/dev`，根/插件保持 `0.14.2`，不改 `main`/tag、不安装或重载插件。**不改共享脱敏母版/向量、不运行 `sync-gates --apply`**（顶层母版已被 239-R76 更新，待复审归零后由主控统一同步）。
+- 原始需求：修净 AE 可自行修复的两项必修并落实低风险测试/安全加固；`[修复引入-1] alice@fd12:3456:789a::1` 由主控在共享母版统一根治，AE 严禁加本地 regex 补丁或私改母版，本轮不处理且不宣称已修。
+- 验收场景与真实宿主契约：
+  1. **必修-1 SCP 主机 token 严格校验**：`src/pack/push-check.ts` 仅允许返回严格安全主机：ASCII LDH 主机名/标签（总长≤253、标签1–63、不以 `-` 首尾）、标准无前导零点分 IPv4（4 段 0–255）或合法 `[IPv6]` 字面量（`node:net isIP===6`，禁止 `%` zone 及非 IPv6）；一切 `? # % = / \ _ @ :` 等或畸形标签/坏 IP/伪 IPv6 捕获返回固定 `***`，不进入通用脱敏原样回流。`extractHost` 对 URL 与 SCP 使用同一安全判定，不安全返回 `null`，guidance 用通用远端回退而不回显恶意宿主；普通 URL/邮箱/prose 仍走共享母版。
+  2. **必修-2 根 Worker Unconfirmed 立即终态**：`terminateAsync` 兑现 `{ok:false, reason}` 且无 `pendingResult`（根仍存活、永不 `close`）时，worker 立即按首次停止原因合成原触发错误（`timeout→ETIMEDOUT/killed`、`abort→AbortError/ABORT_ERR`、`overflow→ENOBUFS/killed`，保留已收集 stdout/stderr），经 `markUnconfirmed` 写 `terminationUnconfirmed:true`、`terminationReason:reason` 并 `finish`；有限 timeout 不再多等 60 秒，无 timeout 的 abort/overflow 不再永久阻塞；迟到 `close/error` 因 `finished/pendingResult` 单写闸不产生第二次落盘。确认成功但无 pending 仍等待真实 close。
+  3. **建议-1 严格进程表**：规范源 `parsePsTable` 校验 C-locale `stat` 状态/标志词法与真实日历（往返字段+星期匹配），`garbage/-/Zgarbage/Sgarbage/S?`、`Feb 30`、错星期、非法时分秒、1970 前及 `0` 均令整表 `null`；非法 `Z*` 不再享 zombie 豁免。
+  4. **建议-2 共享入口安全闸**：`TreeTermination` 对非整数/≤1/自身 PID/已提供自身 PGID 的根直接 `capture_missing` 且不采用 initial targets、不发退化组信号；`terminateSync`/`terminateAsync` 在 POSIX 与 Windows 分支前统一拒绝，Windows 返回 `taskkill_unverified` 且不启动 taskkill；`sendSignal` 拒绝 value≤1/非整数。
+  5. **建议-3 测试诚实度**：插件 `fix229b` 使用真正 deferred 的 `terminateAsync` 替身，证明 `runCli`/`childOutput` 在 driver 未 settle 前保持 pending（真实异步延迟后仍 pending）、显式 settle 后才拒绝；根 VM 驱动真实 worker `onAppend` 写满 64 后第65个置 sticky overflow；`relayTerminationFailure` 锁定中继不完整时绝不报成功；新增真实自建 Node 子进程直测实际 `terminateAsync` 与 `terminateSync`；不改共享母版、不伪造旧红。
+- 验证级别：`auto`
+- 自动化验证：
+  - `../test/push-check.test.ts` :: `246-R85 [必修-1]: redactRemoteText returns only validated ASCII host, standard IPv4 or bracketed IPv6 SCP host tokens`
+  - `../test/push-check.test.ts` :: `246-R85 [必修-1]: unsafe or malformed SCP host tokens are hidden with the fixed placeholder and never leak query/fragment/credential-shaped bytes`
+  - `../test/push-check.test.ts` :: `246-R85 [必修-1]: unsafe SCP hosts are also rejected from guidance/detail/remoteDisplay across CLI readiness results`
+  - `tests/fix246r85-scp-host.test.ts` :: `246-R85 [必修-1]: malicious SCP host tokens are hidden by root redactRemoteText and stay hidden through plugin cleanBridgeDetail`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `246-R85 [必修-2] finite timeout: Unconfirmed with a still-alive root (no close) writes immediately, preserves original error category, and stays single-write`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `246-R85 [必修-2] abort without timeout: Unconfirmed with a still-alive root (no close) writes immediately, preserves original error category, and stays single-write`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `246-R85 [必修-2] overflow without timeout: Unconfirmed with a still-alive root (no close) writes immediately, preserves original error category, and stays single-write`
+  - `../test/fix218a-ae-proc-tree-escalation.test.ts` :: `246-R85 [建议-3]: real worker publishTargets caps at 64 relay entries and sets sticky overflow on the 65th append`
+  - `../test/fix229b-tree-termination.test.ts` :: `246-R85 [建议-3]: incomplete/overflowed relay never reports success even when best-effort partial termination returned ok`
+  - `../test/fix51d-proc-ppid.test.ts` :: `G4-01B parsePsTable parses valid rows, ignores blank lines, and rejects any malformed non-empty row as whole null`
+  - `tests/fix51d-posix-tree.test.ts` :: `246-R85 [建议-1]: parsePsTable validates stat vocabulary and real calendar dates, so Zgarbage/normalized dates invalidate the whole table`
+  - `tests/fix51d-posix-tree.test.ts` :: `246-R85 [建议-2]: unsafe roots (0/1/-1/selfPid/selfPgid) never emit degenerate group signals or enter sync/async/Windows drivers`
+  - `tests/fix246r85-tree-drivers.test.ts` :: `246-R85 [建议-3]: real terminateAsync stops an own Node child and confirms its terminal Outcome`
+  - `tests/fix246r85-tree-drivers.test.ts` :: `246-R85 [建议-3]: real terminateSync stops an own Node child and confirms its terminal Outcome`
+  - `tests/fix229b-tree-termination.test.ts` :: `229-2 runCli：异步驱动 Unconfirmed 显式上报且等终态后才拒绝，不吞成普通超时`
+  - `tests/fix229b-tree-termination.test.ts` :: `229-2 core-lifecycle childOutput：Unconfirmed 映射 LifecycleStopError 显式拒绝，不进入成功回执分支`
 
 ## 非目标与显式取舍
 

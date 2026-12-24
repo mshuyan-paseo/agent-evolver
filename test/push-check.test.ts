@@ -217,6 +217,71 @@ test("229-1 U7 redactRemoteText formats SCP remotes as structured host-only and 
   assert.equal(redactRemoteText(once), once);
 });
 
+test("246-R85 [必修-1]: redactRemoteText returns only validated ASCII host, standard IPv4 or bracketed IPv6 SCP host tokens", () => {
+  const safe: Array<[string, string]> = [
+    ["git@github.com:org/repo.git", "github.com"],
+    ["deploy@gitlab.internal:team/rules.git", "gitlab.internal"],
+    ["git@build-01.example-corp.test:org/r.git", "build-01.example-corp.test"],
+    ["git@192.168.1.10:team/rules.git", "192.168.1.10"],
+    ["git@0.0.0.0:team/rules.git", "0.0.0.0"],
+    ["git@[2001:db8::1]:org/repo.git", "[2001:db8::1]"],
+    ["git@[FE80:0:0:0:0:0:0:1]:org/repo.git", "[FE80:0:0:0:0:0:0:1]"],
+    ["git@[::ffff:192.0.2.1]:org/repo.git", "[::ffff:192.0.2.1]"],
+  ];
+  for (const [raw, expected] of safe) {
+    assert.equal(redactRemoteText(raw), expected, `safe structured host token for ${raw}`);
+  }
+});
+
+test("246-R85 [必修-1]: unsafe or malformed SCP host tokens are hidden with the fixed placeholder and never leak query/fragment/credential-shaped bytes", () => {
+  // These forms match the SCP-shaped `user@candidate:path` syntax; a token that is not a provably
+  // safe ASCII hostname / standard IPv4 / bracketed IPv6 literal is replaced by the fixed `***`.
+  const structuredUnsafe = [
+    "alice@host?foo=TOPSECRET:path",
+    "alice@host#TOPSECRET:path",
+    "alice@[host?foo=TOPSECRET]:path",
+    "alice@[host/SECRET]:path",
+    "alice@ghp_ABCDEF123456789012345678901234567890:path",
+    "alice@host%2FSECRET:path",
+    "alice@host=TOPSECRET:path",
+    "alice@-bad.example:path",
+    "alice@bad-.example:path",
+    "alice@bad_label.example:path",
+    "alice@host..example:path",
+    "alice@.example:path",
+    "alice@999.1.1.1:path",
+    "alice@01.2.3.4:path",
+    "alice@[not-ipv6]:path",
+    "alice@[192.168.1.1]:path",
+    "alice@[fe80::1%eth0]:path",
+    `alice@${"a".repeat(64)}.example:path`,
+  ];
+  for (const raw of structuredUnsafe) {
+    const out = redactRemoteText(raw);
+    assert.equal(out, "***", `unsafe SCP target must be hidden whole: ${raw} -> ${out}`);
+    for (const fragment of ["TOPSECRET", "SECRET", "ghp_ABCDEF", "host?", "host#", "host/", "host=", "%2F", "not-ipv6", "fe80::1", "192.168.1.1", "bad.example", "bad_label", "999.1.1.1", "01.2.3.4", "alice@"]) {
+      assert.ok(!out.includes(fragment), `unsafe SCP target leaked ${fragment}: ${raw} -> ${out}`);
+    }
+    assert.equal(redactRemoteText(out), out, `fixed placeholder is idempotent for ${raw}`);
+  }
+  // Forms that do not even match the structured SCP shape (slash/backslash/second `@`/missing `]`)
+  // stay on the shared general-redactor path; they are still fully masked (never returned raw).
+  const generalRedactorMasked: Array<[string, string]> = [
+    ["alice@host/SECRET:path", "***:***"],
+    ["alice@host\\SECRET:path", "***:***"],
+    ["alice@user@host:path", "***:path"],
+    ["alice@[::1:path", "***"],
+  ];
+  for (const [raw, expected] of generalRedactorMasked) {
+    const out = redactRemoteText(raw);
+    assert.equal(out, expected, `non-SCP malformed target is masked by shared general rules: ${raw}`);
+    for (const fragment of ["TOPSECRET", "SECRET", "host/SECRET", "host\\SECRET", "user@host", "alice@", "::1"]) {
+      assert.ok(!out.includes(fragment), `malformed target leaked ${fragment}: ${raw} -> ${out}`);
+    }
+    assert.equal(redactRemoteText(out), out, `masked output is idempotent for ${raw}`);
+  }
+});
+
 test("AE-03 redactRemoteText still masks URL tokens/passwords, token usernames, query secrets, private paths and embedded e-mails", () => {
   assert.equal(redactRemoteText("https://token@github.com/org/repo.git"), "https://***@github.com/org/repo.git");
   assert.equal(
@@ -256,6 +321,33 @@ test("AE-03 push-check guidance names the real SCP host and display keeps it for
   assert.ok(result.guidance?.includes("请在 github.com 配置本机 SSH 公钥"), "guidance must name github.com instead of a masked placeholder: " + result.guidance);
   assert.ok(!result.detail.includes("git@github.com"), "the transport username must not be printed verbatim");
   assert.doesNotMatch(result.detail, /org\/rules\.git|\*\*\*@github\.com/, "SCP path and old ***@host:path shape must not be emitted");
+});
+
+test("246-R85 [必修-1]: unsafe SCP hosts are also rejected from guidance/detail/remoteDisplay across CLI readiness results", (t) => {
+  const { config, paths, initRepo } = fixture(t);
+  initRepo();
+  for (const malicious of [
+    "alice@host?foo=TOPSECRET:path",
+    "alice@host#TOPSECRET:path",
+    "alice@[host/SECRET]:path",
+    "alice@ghp_ABCDEF123456789012345678901234567890:path",
+  ]) {
+    config.pack.remoteUrl = malicious;
+    const result = checkPackPushReadiness(config, paths, {
+      runPushDryRun: () => {
+        throw Object.assign(new Error("Permission denied (publickey)"), { stderr: "Permission denied (publickey)." });
+      },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "auth_required", result.detail);
+    assert.equal(result.remoteDisplay, "***", `unsafe display hidden for ${malicious}`);
+    const output = [result.remoteDisplay, result.detail, result.guidance].filter(Boolean).join("\n");
+    for (const fragment of ["TOPSECRET", "SECRET", "ghp_ABCDEF", "host?", "host#", "host/SECRET", "alice@"]) {
+      assert.ok(!output.includes(fragment), `CLI readiness leaked ${fragment} for ${malicious}: ${output}`);
+    }
+    assert.ok(!/请在\s+(?:host\?|host#|host\/|ghp_|alice@)/.test(result.guidance ?? ""), `guidance must not name unsafe host: ${result.guidance}`);
+    assert.ok(!result.guidance?.includes("host?foo") && !result.guidance?.includes("host#TOPSECRET") && !result.guidance?.includes("host/SECRET"), `guidance contains unsafe host: ${result.guidance}`);
+  }
 });
 
 test("origin push endpoint and early repository failures have accurate sanitized results", (t) => {

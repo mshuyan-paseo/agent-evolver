@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { captureClosure, parsePsTable, signalPlan, verifiedLive, type PsRow } from "../shared/tree-termination.ts";
+import { TreeTermination, captureClosure, parsePsTable, signalPlan, terminateAsync, terminateSync, verifiedLive, type PsRow } from "../shared/tree-termination.ts";
 
 const SELF_PID = 5000;
 const SELF_PGID = 5000;
@@ -74,4 +74,80 @@ test("G4-01 empty table captures nothing (r3/capture_missing replaces old root-P
   assert.deepEqual(targets.map((t) => t.pid), [100]);
   assert.deepEqual(verifiedLive(targets, zombieRows), []);
   assert.deepEqual(signalPlan(targets, zombieRows, SELF_PID, SELF_PGID), { pids: [], pgids: [] });
+});
+
+test("246-R85 [建议-1]: parsePsTable validates stat vocabulary and real calendar dates, so Zgarbage/normalized dates invalidate the whole table", () => {
+  const valid = [
+    "  100     1   100 Ss Thu Dec 24 22:00:00 2026",
+    "  101   100   101 S<l+ Thu Dec 24 22:00:00 2026",
+    "  102   100   100 R+ Thu Dec 24 22:00:00 2026",
+    "  103   100   100 D Thu Dec 24 22:00:00 2026",
+    "  104   100   100 T Thu Dec 24 22:00:00 2026",
+    "  105   100   100 t Thu Dec 24 22:00:00 2026",
+    "  106   100   100 Z+ Thu Dec 24 22:00:00 2026",
+  ].join("\n");
+  const rows = parsePsTable(valid);
+  assert.ok(rows !== null, "documented POSIX/Linux/BSD state codes and common flags stay accepted");
+  assert.deepEqual(rows.map((r) => r.stat), ["Ss", "S<l+", "R+", "D", "T", "t", "Z+"]);
+  const badLines = [
+    "101 100 101 garbage Thu Dec 24 22:00:00 2026",
+    "101 100 101 - Thu Dec 24 22:00:00 2026",
+    "101 100 101 Zgarbage Thu Dec 24 22:00:00 2026",
+    "101 100 101 Sgarbage Thu Dec 24 22:00:00 2026",
+    "101 100 101 S? Thu Dec 24 22:00:00 2026",
+    "101 100 101 S Thu Feb 30 22:00:00 2026",
+    "101 100 101 S Fri Dec 24 22:00:00 2026",
+    "101 100 101 S Thu Dec 24 25:00:00 2026",
+    "101 100 101 S Thu Dec 24 22:00:00 1969",
+    "101 100 101 S 0",
+    "101 100 101 S not-a-date",
+  ];
+  const goodPrefix = "100 1 100 Ss Thu Dec 24 22:00:00 2026\n";
+  for (const bad of badLines) {
+    assert.equal(parsePsTable(goodPrefix + bad), null, `any invalid non-empty row invalidates whole table: ${bad}`);
+  }
+  // A syntactically valid zombie row remains a zombie only after the stat vocabulary check passed.
+  const zombies = parsePsTable("106 100 100 Z<g Thu Dec 24 22:00:00 2026");
+  assert.equal(zombies, null, "invalid modifier after Z is not eligible for zombie exemption");
+});
+
+test("246-R85 [建议-2]: unsafe roots (0/1/-1/selfPid/selfPgid) never emit degenerate group signals or enter sync/async/Windows drivers", async () => {
+  const selfPid = 5000;
+  const selfPgid = 6000;
+  for (const rootPid of [0, 1, -1, selfPid, selfPgid, 1.5, Number.NaN]) {
+    const engine = new TreeTermination(rootPid, { selfPid, selfPgid, initial: [{ pid: 6100, pgid: 6100, start: BASE }] });
+    const first = engine.requestStop("timeout", 0, null);
+    assert.deepEqual(first.signals, [], `no degenerate group signal for rootPid=${rootPid}`);
+    assert.deepEqual(first.added, []);
+    assert.deepEqual(first.outcome, { ok: false, reason: "capture_missing" });
+    assert.equal(engine.phase, "unconfirmed");
+    assert.equal(engine.captured.length, 0, "unsafe root also ignores caller-supplied initial targets");
+    assert.deepEqual(engine.requestStop("abort", 10, null), { signals: [], added: [], done: true, outcome: first.outcome });
+    assert.deepEqual(engine.tick(20, null), { signals: [], added: [], done: true, outcome: first.outcome });
+
+    let touched = 0;
+    const syncOutcome = terminateSync(rootPid, {
+      platform: "linux", selfPid, selfPgid, reason: "timeout",
+      readTable: () => { touched += 1; return null; },
+      send: () => { touched += 1; }, sleep: () => { touched += 1; },
+    });
+    assert.deepEqual(syncOutcome, { ok: false, reason: "capture_missing" });
+    const asyncOutcome = await terminateAsync(rootPid, {
+      platform: "linux", selfPid, selfPgid, reason: "timeout",
+      readTable: async () => { touched += 1; return null; },
+      send: () => { touched += 1; }, sleep: async () => { touched += 1; },
+    });
+    assert.deepEqual(asyncOutcome, { ok: false, reason: "capture_missing" });
+    const winSync = terminateSync(rootPid, {
+      platform: "win32", selfPid, selfPgid, reason: "dispose",
+      now: () => { touched += 1; return 0; }, sleep: () => { touched += 1; }, send: () => { touched += 1; },
+    });
+    assert.deepEqual(winSync, { ok: false, reason: "taskkill_unverified" });
+    const winAsync = await terminateAsync(rootPid, {
+      platform: "win32", selfPid, selfPgid, reason: "dispose",
+      now: () => { touched += 1; return 0; }, sleep: async () => { touched += 1; }, send: () => { touched += 1; },
+    });
+    assert.deepEqual(winAsync, { ok: false, reason: "taskkill_unverified" });
+    assert.equal(touched, 0, `unsafe rootPid=${rootPid} must be rejected before any table read, sleep, signal or taskkill`);
+  }
 });

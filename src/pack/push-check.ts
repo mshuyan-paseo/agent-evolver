@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { isIP } from "node:net";
 import { expandTilde, type EvolverPaths } from "../paths.js";
 import type { EvolverConfig } from "../types.js";
 import { redactPrivateText } from "../generated/private-text-redaction.js";
@@ -50,6 +51,34 @@ export interface PushReadinessOptions {
   }) => void;
 }
 
+const SCP_DNS_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+
+/**
+ * [246-R85 必修-1] Only provably safe host tokens may leave the structured SCP formatter.
+ * Accepted: ASCII LDH hostname/labels (<=253 chars, labels 1..63), canonical dotted-decimal
+ * IPv4 (0..255, no octal-looking leading zeros), or a bracketed RFC-style IPv6 literal.
+ * Everything else (query/fragment/percent/equal/slash/backslash/underscore/credential-shaped
+ * tokens, zone IDs, bad labels or malformed brackets) is NOT a safe host and must never be
+ * returned raw by redactRemoteText or inserted into guidance.
+ */
+function isSafeScpHostToken(candidate: string): boolean {
+  if (!candidate || candidate.length > 262) return false;
+  if (candidate.startsWith("[") || candidate.endsWith("]")) {
+    if (!candidate.startsWith("[") || !candidate.endsWith("]")) return false;
+    const inner = candidate.slice(1, -1);
+    if (!inner || inner.length > 45 || !/^[0-9A-Fa-f:.]+$/.test(inner)) return false;
+    return isIP(inner) === 6;
+  }
+  if (candidate.includes("[") || candidate.includes("]")) return false;
+  const labels = candidate.split(".");
+  if (labels.every((label) => /^\d+$/.test(label))) {
+    if (labels.length !== 4) return false;
+    return labels.every((label) => /^(?:0|[1-9]\d{0,2})$/.test(label) && Number(label) <= 255);
+  }
+  if (candidate.length > 253) return false;
+  return labels.every((label) => SCP_DNS_LABEL.test(label));
+}
+
 /**
  * Strip embedded URL credentials, Bearer headers, and common VCS tokens before
  * surfacing messages. The aggressive display-layer rules are kept (whole URL
@@ -74,7 +103,9 @@ export function redactRemoteText(text: string): string {
     const pathPart = userEnd > 0 ? display.slice(userEnd + separator.length) : "";
     // SCP paths never start with whitespace; this keeps prose such as
     // "alice@example.com: note" on the shared e-mail-masking path.
-    if (userEnd > 0 && pathPart.length > 0 && !/^\s/.test(pathPart)) return scp[1]!;
+    if (userEnd > 0 && pathPart.length > 0 && !/^\s/.test(pathPart)) {
+      return isSafeScpHostToken(scp[1] ?? "") ? scp[1]! : "***";
+    }
   }
   return redactPrivateText(display, {
     mode: "all",
@@ -102,12 +133,14 @@ function extractHost(remote: string): string | null {
   const trimmed = remote.trim();
   if (/^(?:https?|ssh):\/\//i.test(trimmed)) {
     try {
-      return new URL(trimmed).hostname || null;
+      const host = new URL(trimmed).hostname;
+      return host && isSafeScpHostToken(host) ? host : null;
     } catch {
       return null;
     }
   }
-  return scpRemote.exec(trimmed)?.[1] ?? null;
+  const host = scpRemote.exec(trimmed)?.[1];
+  return host && isSafeScpHostToken(host) ? host : null;
 }
 
 function asErrorText(value: unknown): string {
@@ -318,9 +351,10 @@ export function checkPackPushReadiness(
   const remoteTarget = remoteDisplayUrl(packDir, destination);
   const protocol = detectRemoteProtocol(remoteTarget);
   const remoteDisplay = redactRemoteText(remoteTarget);
-  // AE-03: derive the diagnostic host from the transport endpoint itself. remoteDisplay
-  // is already redacted (and old cores may return only "***:path"); guidance still names
-  // the real host, while extractHost returns only the host and never URL userinfo/tokens.
+  // AE-03 / 246-R85: derive the diagnostic host from the transport endpoint itself, using the
+  // same strict safe-host validator as redactRemoteText. Safe hosts may be named in guidance;
+  // malformed/credential-shaped host positions yield null and guidance uses a generic fallback.
+  // Neither remoteDisplay nor guidance ever surfaces URL userinfo/tokens/query/fragment bytes.
   const host = protocol === "https" || protocol === "ssh" ? extractHost(remoteTarget) : null;
 
   const srcRef = refExists(packDir, `refs/heads/${branch}`)

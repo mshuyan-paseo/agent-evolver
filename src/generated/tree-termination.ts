@@ -127,6 +127,34 @@ export function sameInstance(pid: number, start: number, row: PsRow): boolean {
   return row.pid === pid && Math.abs(row.start - start) <= START_TOLERANCE_MS;
 }
 
+// [246-R85 建议-1] Validate the C-locale `stat` vocabulary before a leading Z may earn zombie
+// exemption. First character is a POSIX/Linux/BSD state code; trailing chars are kernel/ps flags.
+const PS_STAT_RE = /^[DIRSTtWXZPIU][<>{}+N*Lslx!]*$/;
+const PS_LSTART_RE = /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})$/;
+const PS_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+const PS_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+/** Strict C-locale `ps lstart` calendar check: rejects Date.parse normalization (Feb 30, "0", ...). */
+function parsePsLstart(raw: string): number | null {
+  const m = PS_LSTART_RE.exec(raw.trim());
+  if (!m) return null;
+  const weekday = PS_WEEKDAYS.indexOf(m[1] as (typeof PS_WEEKDAYS)[number]);
+  const month = PS_MONTHS.indexOf(m[2] as (typeof PS_MONTHS)[number]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  const year = Number(m[7]);
+  if (weekday < 0 || month < 0 || year < 1970 || year > 9999) return null;
+  if (day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+  const date = new Date(year, month, day, hour, minute, second, 0);
+  if (date.getFullYear() !== year || date.getMonth() !== month || date.getDate() !== day ||
+      date.getHours() !== hour || date.getMinutes() !== minute || date.getSeconds() !== second ||
+      date.getDay() !== weekday) return null;
+  const start = date.getTime();
+  return Number.isFinite(start) ? start : null;
+}
+
 /**
  * 解析 `ps -eo pid=,ppid=,pgid=,stat=,lstart=`。空行忽略；只要出现任何无法解析的非空行
  * （列数/数字/stat/时间非法），整张表返回 null（调用方按 ps 不可用处理），绝不静默丢弃该行，
@@ -141,16 +169,24 @@ export function parsePsTable(text: string): PsRow[] | null {
     const pid = Number(m[1]);
     const ppid = Number(m[2]);
     const pgid = Number(m[3]);
-    const start = Date.parse(m[5]);
+    const stat = m[4];
+    if (!PS_STAT_RE.test(stat)) return null;
+    const start = parsePsLstart(m[5]);
     if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(ppid) || !Number.isInteger(pgid)) return null;
-    if (!Number.isFinite(start)) return null;
-    rows.push({ pid, ppid, pgid, stat: m[4], start });
+    if (start === null) return null;
+    rows.push({ pid, ppid, pgid, stat, start });
   }
   return rows;
 }
 
 function safeTargetPid(pid: number, selfPid: number): boolean {
   return Number.isInteger(pid) && pid > 1 && pid !== selfPid;
+}
+
+// [246-R85 建议-2] Shared entry-point gate for the degenerate/Windows drivers: never signal a
+// root that is non-integer/<=1, our own PID, or our own process group (when known/provided).
+function safeRootPid(rootPid: number, selfPid: number, selfPgid?: number): boolean {
+  return Number.isInteger(rootPid) && rootPid > 1 && rootPid !== selfPid && (selfPgid === undefined || rootPid !== selfPgid);
 }
 
 /**
@@ -276,6 +312,7 @@ export class TreeTermination {
   private readonly rootPid: number;
   private readonly selfPid: number;
   private readonly fixedSelfPgid: number | undefined;
+  private readonly unsafeRoot: boolean;
   private readonly policy: TerminationPolicy;
   private readonly targets: Target[] = [];
   private _phase: Phase = "running";
@@ -291,8 +328,9 @@ export class TreeTermination {
     this.rootPid = rootPid;
     this.selfPid = opts.selfPid ?? process.pid;
     this.fixedSelfPgid = opts.selfPgid;
+    this.unsafeRoot = !safeRootPid(rootPid, this.selfPid, this.fixedSelfPgid);
     this.policy = { ...DEFAULT_POLICY, ...opts.policy };
-    for (const target of opts.initial ?? []) pushUniqueTarget(this.targets, { ...target });
+    if (!this.unsafeRoot) for (const target of opts.initial ?? []) pushUniqueTarget(this.targets, { ...target });
   }
 
   get phase(): Phase { return this._phase; }
@@ -337,6 +375,8 @@ export class TreeTermination {
     if (this._outcome) return { signals: [], added: [], done: true, outcome: this._outcome };
     if (this._phase !== "running") return { signals: [], added: [], nextPollMs: this.policy.pollMs, done: false };
     this.reason = reason;
+    // No signal may be constructed for an unsafe root, even when the process table is unavailable.
+    if (this.unsafeRoot) return this.finish({ ok: false, reason: "capture_missing" });
     const view = this.normalize(rows);
     if (!view) {
       this.degraded = true;
@@ -413,6 +453,8 @@ function sleepSync(ms: number): void {
 }
 
 export function sendSignal(cmd: SignalCommand): void {
+  // Defence in depth for the exported raw primitive: never deliver kill(-1/0/1) or a non-PID.
+  if (!Number.isInteger(cmd.value) || cmd.value <= 1) return;
   try {
     process.kill(cmd.kind === "group" ? -cmd.value : cmd.value, cmd.signal);
   } catch { /* 目标已消失或无权：尽力投递，由下一轮观察裁决。 */ }
@@ -460,6 +502,9 @@ export function terminateSync(rootPid: number, opts: SyncTerminationOptions = {}
   const platform = opts.platform ?? process.platform;
   const now = opts.now ?? Date.now;
   const sleep = opts.sleep ?? sleepSync;
+  if (!safeRootPid(rootPid, opts.selfPid ?? process.pid, opts.selfPgid)) {
+    return { ok: false, reason: platform === "win32" ? "taskkill_unverified" : "capture_missing" };
+  }
   if (platform === "win32") return windowsStopSync(rootPid, policy, now, sleep);
   const read = opts.readTable ?? readPsSync;
   const send = opts.send ?? sendSignal;
@@ -520,6 +565,9 @@ export async function terminateAsync(rootPid: number, opts: AsyncTerminationOpti
   const platform = opts.platform ?? process.platform;
   const now = opts.now ?? Date.now;
   const sleep = opts.sleep ?? ((ms: number) => wait(ms));
+  if (!safeRootPid(rootPid, opts.selfPid ?? process.pid, opts.selfPgid)) {
+    return { ok: false, reason: platform === "win32" ? "taskkill_unverified" : "capture_missing" };
+  }
   if (platform === "win32") return windowsStopAsync(rootPid, policy, now, sleep);
   const read = opts.readTable ?? readPsAsync;
   const send = opts.send ?? sendSignal;
