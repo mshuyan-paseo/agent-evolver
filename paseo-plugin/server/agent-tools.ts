@@ -46,7 +46,7 @@ export type EvolverToolCapabilities = PluginSessionOpenCapabilities;
 
 /**
  * The evolver tools this open may deliver: none when tools are off, otherwise minus the disabled names.
- * `capabilities` arrived in Paseo 0.21.3 and is guaranteed by the declared `>=0.22.0` floor; the
+ * `capabilities` arrived in Paseo 0.21.3 and is guaranteed by the declared `>=0.22.4` floor; the
  * fully capable default is kept as zero-cost defense-in-depth for any open request omitting it.
  */
 export function selectEvolverTools(

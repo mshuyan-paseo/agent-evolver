@@ -1,7 +1,7 @@
 /**
  * verify:ui — real-browser DOM render + real-click E2E gate (dispatch 82-B1, R26 G3).
  *
- * Runs the REAL agent-evolver settings screen inside the faithful Paseo 0.22.2
+ * Runs the REAL agent-evolver settings screen inside the faithful Paseo 0.22.4
  * PageLayout + Modal.Content shell (tests/ui-browser/browser-host.jsx) in
  * headless Chromium/Edge via playwright-core. Covers the fix-51d font-scale
  * requirement with REAL computed styles (getComputedStyle), the host modal

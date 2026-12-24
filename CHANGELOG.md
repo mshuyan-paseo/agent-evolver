@@ -1,5 +1,13 @@
 # 更新日志
 
+## Unreleased
+
+- 派单 207-D（fix-207d，仅推 dev 不发版，版本号保持 `0.14.2` / 插件 `0.14.2`）：
+  - AE-01（必修，先红后绿，证据 `artifacts/self-check-204/fix-207d/agent-evolver/`，不入 Git）：`paseo-plugin/server/core-lifecycle.ts` 的 `cleanDetail` 最终共享 `redactPrivateText` 启用 `redactEmails: true, emailPlaceholder: "[邮箱已隐藏]"`，普通邮箱（`alice@example.com`、`bob.smith+tag@corp.example.org`、`user@example.com: note`、URL 路径内嵌邮箱）统一遮蔽；句末句点先以私有标记保护、经共享线性扫描器遮蔽后还原，避免 `alice@example.com.` 漏出。保持先脱敏后严格 800 字 `…` 截断（占位符自身跨帽也不残留片段）与幂等；凭据仍为 `[REDACTED]`，失败原因保留。
+  - 全出口横扫：RPC 成功返回 `warnings[]`/`error`/`reason`/嵌套展示文本与 `guardRpcThrows` 拒绝消息经同一漏斗自动生效；真实 `createEvolverTools` 成功 `toResult`/错误 `errorResult` 转录、真实 `syncMethodology` CLI stderr 失败、`autoUpgradeManagedCore` 结果与 failed 状态（`index.server.ts` `console.error` 日志面）全部复查。`report-notifications.ts` 的监视错误日志沿用 `cleanBridgeDetail`，对外通知正文的 `headline`/`autoHandling`/`needsAction` 补经 `cleanBridgeDetail` 后再组装，保持 300 字上限与既有文案。`evolver.account-marks` 的 `marks[].email` 等功能字段白名单原样保留（仅 `marks[].detail`/`error` 等非功能文本脱敏）；`cleanBridgeContent` 长展示内容按审计 AE-01 边界保持既有策略；根 CLI 既有邮箱脱敏调用点已核验，未改动。
+  - AE-02：`paseo-plugin/package.json` 的 `@getpaseo/plugin` 由精确 `0.22.3` 升 `0.22.4`，`npm install` 重新生成 `paseo-plugin/package-lock.json` 并同步安装树（`@getpaseo/plugin`、`client`、`protocol`、`relay` 均 `0.22.4`，保留 semver 传递依赖，完整性由 npm 生成）；`paseo-plugin/paseo-plugin.json` 的 `requirements.paseo` 升 `>=0.22.4`；根 `package.json`/`package-lock.json` 无 `@getpaseo/*` 依赖保持不动。`sync-gates --apply --repos agent-evolver` 只同步本仓 `scripts/check-docs.mjs` 与 `scripts/check-host-compile.mjs` 的母版更新，未改母版脚本。同步 `paseo-plugin/OVERVIEW.md` 现时态底线/开发 SDK、`server/types.ts`、`server/agent-tools.ts` 与 `index.server.ts` 底线注释、`tests/ui-browser/verify-ui.mjs` 顶部说明；历史条目保留。
+  - 测试：新增 `paseo-plugin/tests/fix207d-ae-email-redaction.test.ts` 8 条，全部调用真实生产导出（`cleanBridgeDetail`、`sanitizeForRpc`、`guardRpcThrows`、真实 agent tools、`syncMethodology`、`autoUpgradeManagedCore`、`startReportWatching`/`pollReportNotifications`）且不手传 `redactEmails`；旧代码红基线 8/8 红，修复后 8/8 绿。插件 `REQUIREMENTS.md` 顶栏与 REQ-11 新增验收 12 及 8 条测试绑定。
+
 ## v0.14.2（2026-12-23）
 
 - fix-154（终审三处修复：AE-01 长脚本 id 回传、AE-02 待审批规则正文、AE-03 SCP 主机可见性）：

@@ -23,6 +23,9 @@ const summary: Record<ReportOutcome, string> = {
 
 function notificationSummary(item: ReportMetadata): string {
   return [item.headline, item.autoHandling, item.needsAction].filter((part): part is string => !!part)
+    // Dispatch 207-D (AE-01): notification bodies are user-visible display text; route every
+    // report field through the same error/warning funnel before composing the pushed body.
+    .map((part) => cleanBridgeDetail(part))
     .map((part) => /[。！？.!?]$/.test(part) ? part : part + "。").join("");
 }
 

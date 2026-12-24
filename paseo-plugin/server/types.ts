@@ -1,6 +1,6 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 
-/** The Paseo SDK surface a plugin handler receives (verified against @getpaseo/plugin 0.22.2). */
+/** The Paseo SDK surface a plugin handler receives (verified against @getpaseo/plugin 0.22.4). */
 export type PaseoApi = PluginHandlerContext["paseo"];
 
 export interface EvolverBridgeOptions {

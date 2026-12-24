@@ -32,6 +32,12 @@ const SHIM_MARKER = "agent-evolver-managed-shim";
 const IS_WINDOWS = process.platform === "win32";
 const REMOTE_URL = /^(?:https?|ssh|git|file):\/\//i;
 const SCP_SOURCE = /^[^/\\\s]+@[^/\\:\s]+:[^\s]+$/;
+const EMAIL_PLACEHOLDER = "[邮箱已隐藏]";
+// The shared linear e-mail scanner treats a sentence-final period as part of the domain and
+// then rejects the match (TLD ends in a dot). Temporarily substitute those terminal periods
+// with a private-use marker so the shared pass sees the real address, then restore them.
+const EMAIL_SENTENCE_END = /(@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})(\.+)(?=$|[\s,;:!?)\]}"'…，。；：！？、）】」』》/])/g;
+const EMAIL_DOT_MARK = "\uE102";
 
 let lifecycleQueue = Promise.resolve();
 
@@ -462,15 +468,26 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   out = redactCredentialText(out, { credentialPlaceholder: "[REDACTED]" });
   if (known) out = out.replace(known, "[来源地址]");
   out = out.replace(/[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi, "[来源地址]");
-  // Shared strict cap: the truncation marker is counted inside the 800-char limit.
-  return redactPrivateText(out, { mode: "all", homeDirs: [], maxLength: 800, truncationMarker: "…" }).trim();
+  const emailSafe = out.replace(EMAIL_SENTENCE_END, (_match, address: string, dots: string) => address + EMAIL_DOT_MARK.repeat(dots.length));
+  // Dispatch 207-D (AE-01): every production error/warning/log/notification funnel ends here,
+  // so ordinary e-mails are masked with the same shared linear scanner and placeholder as the
+  // root CLI. Redaction stays before the strict 800-char cap (marker counted inside the limit).
+  out = redactPrivateText(emailSafe, {
+    mode: "all",
+    homeDirs: [],
+    redactEmails: true,
+    emailPlaceholder: EMAIL_PLACEHOLDER,
+    maxLength: 800,
+    truncationMarker: "…",
+  });
+  return out.replaceAll(EMAIL_DOT_MARK, ".").trim();
 }
 
 /**
  * R1-2 (dispatch 137-C rework): the unified redaction exit for every bridge error /
  * warning surface. Resolves the EFFECTIVE data home (opts.evolverHome →
  * AGENT_EVOLVER_HOME → ~/.agent-evolver, ~ expanded) plus the configured cliPath as
- * private sources, then delegates to cleanDetail — credential/URL masking, the
+ * private sources, then delegates to cleanDetail — credential/URL/e-mail masking, the
  * redact-before-cap order and the 800-char cap are all preserved. Exits that cannot
  * see bridge opts pass undefined and still get the env/default home resolution.
  */
