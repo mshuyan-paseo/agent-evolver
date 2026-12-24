@@ -1,5 +1,5 @@
 /**
- * Dispatch 218-A — AE plugin carries the shared redaction master (353 vectors at 217-M; 444 at 220-M).
+ * Dispatch 218-A — AE plugin carries the shared redaction master (353 vectors at 217-M; 444 at 220-M; 475 at 224-M).
  * Covers the hyphen-suffix, ASCII+IDN domain, RFC 5322 atext and quoted-string local-part
  * regressions through the real production exit `cleanBridgeDetail`.
  */
@@ -51,7 +51,7 @@ test("218-A (217-M master): AE keeps asset multipliers and semver coordinates re
   }
 });
 
-test("220-M (444 vectors): AE cleanBridgeDetail masks quoted-@, domain-literal, Chinese-suffix and .mov addresses exactly, keeps clip@2x.mov readable", () => {
+test("220-M regressions under the 475-vector 224-M master: AE cleanBridgeDetail masks quoted-@, domain-literal, Chinese-suffix and .mov addresses exactly, keeps clip@2x.mov readable", () => {
   const cases: Array<[string, string]> = [
     ['"alice@example.com"@example.org', PLACEHOLDER],
     ["user@[192.168.1.1]", PLACEHOLDER],

@@ -1,7 +1,7 @@
 # Agent 自我进化 — 原始需求档案
 
 - 插件 ID：`agent-evolver`
-- 最后更新：`2026-12-24`（派单 220-A 阶段二：经 `sync-gates --apply` 同步 220-M 共享脱敏母版（SHA-256 `f165b1e5…`，444 条向量）到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`，根生成副本与 `dist/` 由 `npm run build` 重建；插件 `cleanBridgeDetail` 与根 CLI `redactCliErrorText` 经真实生产出口补齐 220-M 回归（引号内含 @ 整封、域字面量、`alice@example.网站优化` 保留“优化”、`alice@example.mov` 整封、`clip@2x.mov` 原样可读），旧 217-M 副本先红、同步后绿；向量计数断言/标题更新 444，全套门禁通过并推 `origin dev`；版本保持根/插件 `0.14.2`。前次 220-A 阶段一：AE-Z2-01-R1 并集树杀与 AE-CLI-01 init 告警漏斗；218-A：217-M 同步）
+- 最后更新：`2026-12-24`（派单 224-A 阶段二，基线 dev `ff78e95` / 根与插件 v0.14.2：经 `sync-gates --apply --repos agent-evolver,antigravity-accounts` 精准同步 224-M 共享脱敏母版到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`（475 条向量，444→475）；根 `npm run build` 经 `scripts/sync-shared-redaction.mjs` 重建 `src/generated/private-text-redaction.ts` 并重编 `dist/`，插件/根现有脱敏与向量测试更新计数与标题后全部保持绿；仅提交并推送 `origin dev`，不改版本号（根与插件保持 `0.14.2`）。前次 224-A 阶段一：AE-01 `paseo-plugin/server/core-lifecycle.ts` `stopTree` 不再以“根进程组已退出”跳过 SIGKILL 升级，改为等待首次快照全部 PID/PGID 退出，宽限期后对“首次快照 ∪ 根存活时重扫”升级并再次确认全部退出，否则抛 `LifecycleStopError`；新增行为级 `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` 6 条先红后绿，并横扫根与插件其他终止入口确认无同类门控；仅改工作树不提交/不推送，真实 Linux 复测待主控；前次 220-A 阶段二：经 `sync-gates --apply` 同步 220-M 共享脱敏母版（SHA-256 `f165b1e5…`，444 条向量）到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`，根生成副本与 `dist/` 由 `npm run build` 重建；插件 `cleanBridgeDetail` 与根 CLI `redactCliErrorText` 经真实生产出口补齐 220-M 回归（引号内含 @ 整封、域字面量、`alice@example.网站优化` 保留“优化”、`alice@example.mov` 整封、`clip@2x.mov` 原样可读），旧 217-M 副本先红、同步后绿；向量计数断言/标题更新 444，全套门禁通过并推 `origin dev`；版本保持根/插件 `0.14.2`。前次 220-A 阶段一：AE-Z2-01-R1 并集树杀与 AE-CLI-01 init 告警漏斗；218-A：217-M 同步）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -33,6 +33,9 @@
   5. Worker 在 spawn 后阻塞超过主线程 3s 兜底窗口（pid 尚未公布、spawning 标志置位）时，主线程不得直接 terminate Worker，须 grace 等待其公布 pid 后树杀或等其自杀至终态；已 spawn 的 detached 执行器绝不留孤儿（极端永久阻塞时 POSIX 兜底扫本进程后代，绝不误杀自身）。
 - 验证级别：`hybrid`
 - 自动化验证：
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: root exits on SIGTERM while a detached grandchild ignores it — SIGKILL still reaches the first snapshot and stopTree only resolves once it is gone`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: waits for a slow-but-tracked grandchild instead of returning when the root group empties`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: a target that survives SIGKILL makes stopTree reject after confirmation`
   - `tests/fix4-plugin-evolution-cancel.test.ts` :: `an external abort cancels the running evolution`
   - `tests/fix4-plugin-cli-tree-kill.test.ts` :: `timeout kills the direct child AND the grandchild tree`
   - `tests/fix4-plugin-cli-tree-kill.test.ts` :: `timeout kills a DETACHED grandchild`
@@ -254,7 +257,7 @@
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: cleanBridgeContent masks quoted space paths in the home and configured private dirs`
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: cleanBridgeContent keeps non-home example paths (existing policy unchanged)`
   - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: text redaction keeps URLs, MIME words and commands (no over-mask regressions)`
-- `tests/d144-redaction.test.ts` :: `D144: all 444 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+- `tests/d144-redaction.test.ts` :: `D144: all 475 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-01: quoted apostrophe, bracket and multi-word paths are masked whole in errors`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-01 content: long display content masks quoted apostrophe home/source paths`
   - `tests/d144-redaction.test.ts` :: `D144 AE-Z2-02: known-source replacement happens after whole quoted path masking`
@@ -465,9 +468,44 @@
   4. 先在旧 217-M `shared/private-text-redaction.ts` 副本上运行新增 220-M 用例：插件与根 CLI 各红（引号本地部只遮内层 `"[邮箱已隐藏]"@example.org` / `"<EMAIL>"@example.org` 等）；恢复 220-M 副本并重建 dist 后转绿。证据 `artifacts/self-check-204/fix-220a/stage2/`（不入 Git）。
 - 验证级别：`auto`
 - 自动化验证：
-  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M (444 vectors): AE cleanBridgeDetail masks quoted-@, domain-literal, Chinese-suffix and .mov addresses exactly, keeps clip@2x.mov readable`
-  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M (444 vectors): root CLI redactCliErrorText masks quoted-@, domain-literal, Chinese-suffix and .mov exactly and keeps clip@2x.mov readable`
-  - `tests/d144-redaction.test.ts` :: `D144: all 444 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M regressions under the 475-vector 224-M master: AE cleanBridgeDetail masks quoted-@, domain-literal, Chinese-suffix and .mov addresses exactly, keeps clip@2x.mov readable`
+  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 475-vector 224-M master: root CLI redactCliErrorText masks quoted-@, domain-literal, Chinese-suffix and .mov exactly and keeps clip@2x.mov readable`
+  - `tests/d144-redaction.test.ts` :: `D144: all 475 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+
+### REQ-18：派单 224-A 阶段一 POSIX 核心操作树按首次快照全量确认退出（AE-01）
+- 状态：`active`
+- 来源：用户原始指令（2026-12-24 派单 224-A 阶段一，依据 `artifacts/self-check-204/final-zero-224-z2.md` AE-01）。**未发版**：仅改 dev 工作树（不提交/不推送/不跑全套门禁），不改版本号（根与插件保持 `0.14.2`）。
+- 原始需求：`paseo-plugin/server/core-lifecycle.ts` `stopTree` 在 POSIX 上不得以“根进程组已退出”作为跳过 SIGKILL 升级的条件。SIGTERM 后在宽限期内等待首次快照中的全部 PID/PGID 退出；仍有存活则对“首次快照 ∪ 根存活时的重扫”发 SIGKILL，再确认全部退出，否则抛 `LifecycleStopError`；全部及时退出时不额外等待。横扫本仓其他终止进程入口确认无同类门控。
+- 验收场景与真实宿主契约：
+  1. 根因：旧实现 `waitForGroupExit` 只探测 `signalGroup(pid, 0)`；根收到 SIGTERM 立即退出使其进程组清空后 `if (!await waitForGroupExit(1500))` 为假，整个 SIGKILL 升级块被跳过，而首次快照中另立进程组的 detached 孙进程仍忽略 SIGTERM 存活，`stopTree` 正常 resolve。
+  2. 修法：新增 `posixTreeAlive(pid, targets)` 逐一探测根 PID/PGID 与首次快照全部 PGID/PID（ps 不可用时回落根 PID/PGID）；`waitForTargetsExit` 在 1500ms 宽限内等待首次快照全部退出，全部及时退出立即返回且不发 SIGKILL、不额外等待；超时仍有存活时 `rootAlive = pidAlive(pid)`，仅根存活才重扫，`resolvePosixEscalationTargets(rootAlive, rescan, targets)` 计算并集并发 SIGKILL；随后以该升级集合（包含首次快照与重扫新增目标）在 1000ms 内确认全部退出，否则抛 `LifecycleStopError("无法确认核心操作进程树 <pid> 已终止")`。
+  3. 行为级先红后绿：`tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` 用 esbuild 内存打包真实 `server/core-lifecycle.ts`（仅追加导出 `stopTree`），在注入的虚拟 POSIX 进程表/虚拟时钟边界上真正执行生产函数：根快退 + detached 孙忽略 SIGTERM（旧代码约 1ms 内 resolve、零 SIGKILL、孙仍存活 → 红；新代码 1500ms 宽限后向 -4102/4102 发 SIGKILL 并待其退出才 resolve → 绿）；根空组即返回但孙 200ms 后退出（旧代码提前 resolve → 红；新代码轮询至 t=+200ms 立即返回、零 SIGKILL）；存活目标抗 SIGKILL 时必须在宽限 + 确认窗共约 2500ms 后 reject（旧代码 resolve → 红）；全部即时退出零等待零升级；根存活期间新生子进程 B 与重扫丢失的首次快照 G 都进入 SIGKILL 并集。旧代码在最初 5 条上 3 红 2 绿；修复后补的第 6 条 ps 不可用回落边界回归（旧代码亦可过，用于守护新 liveness 回落）一并转绿，最终 6/6 绿。
+  4. 横扫：插件 `server/cli-process.ts` `killTree` 根存活轮询仅作重扫条件，之后无条件向并集发 SIGKILL；根 `src/utils/proc.ts` worker `killTree` 挂起升级定时器并在 `finish()` 持有结果，主线程 `killTreeFromMain` 仅作无响应兜底且直接对捕获 ∪ 重扫发 SIGKILL，`src/utils/posix-tree.ts` 纯目标选择；`server/status.ts` `execFile("git", …)` 与根同步 `execFileSync` 系统查询不保留可升级子进程树；其余 `spawn`（根 `src/sync/hooks.ts` 一次性后台同步、根 `launchd-sync-entry.ts` 子进程同步）无 `stopTree` 式“根组退出即跳过升级”门控，不属本缺陷入口，保持原样。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: root exits on SIGTERM while a detached grandchild ignores it — SIGKILL still reaches the first snapshot and stopTree only resolves once it is gone`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: waits for a slow-but-tracked grandchild instead of returning when the root group empties`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: all tracked targets exiting immediately returns without waiting or escalating`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: a target that survives SIGKILL makes stopTree reject after confirmation`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: ps unavailable falls back to the root PID/PGID and still escalates a root that ignores SIGTERM`
+  - `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts` :: `AE-01 stopTree: live root + detached grandchild lost from the rescan — escalation is first snapshot ∪ rescan and waits for the union`
+  - `tests/fix220a-posix-escalation-union.test.ts` :: `AE-Z2-01-R1 plugin wiring: killTree and stopTree both route SIGKILL through the shared union helper`
+
+### REQ-19：派单 224-A 阶段二 224-M 共享脱敏母版精准同步（475 向量）与根生成副本重建
+- 状态：`active`
+- 来源：用户原始指令（2026-12-24 派单 224-A 阶段二，承接阶段一验收与主控对 224-M 母版安全契约的最终裁决）。**未发版**：仅提交并推送 `origin dev`，不改 main/tag/版本号（根与插件保持 `0.14.2`），不安装/重载插件。
+- 原始需求：只操作 agent-evolver 与 antigravity-accounts，经 `node scripts/sync-gates.mjs --apply --repos agent-evolver,antigravity-accounts` 精准同步 2026-12-24 回写的 224-M 共享母版（475 条向量）到两仓，不得全局 apply、不得改顶层 `scripts/` 或母版本体；本仓同步插件副本与向量夹具，并通过 `npm run build` 的 `scripts/sync-shared-redaction.mjs` 重建根生成副本与构建产物。同步后两仓既有真实诊断/通知/CLI 脱敏出口与新增向量继续精确且幂等，测试计数/标题随 475 条向量更新；两仓各自跑全套门禁全绿后普通提交并推送 `origin dev`。
+- 验收场景与真实宿主契约：
+  1. `sync-gates.mjs --apply --repos agent-evolver,antigravity-accounts` exit 0，只写入两仓；`paseo-plugin/shared/private-text-redaction.ts` 与顶层 224-M 模板一致（模板 SHA-256 `615c3dcf769f8fb7aaf9472b0c93d21c8b6cdd598b8735f9b8ea9eeb2627d774`），`paseo-plugin/tests/fixtures/path-redaction-vectors.json` 更新为 475 条（217-M/220-M/224-M 组共存）。母版自身未改；224-M 强化邮箱默认遮蔽方向并对回调输出继续执行长密钥/截断安全管道。
+  2. 根 `npm run build` 执行 `scripts/sync-shared-redaction.mjs`（OK，template_sha256 `615c3dcf…` → `src/generated/private-text-redaction.ts` + generated header）并 `tsc -p tsconfig.json` exit 0；根 `src/generated/private-text-redaction.ts` 与插件母版同源更新，根构建产物/dist 重建后真实 `dist/cli.js` 子进程回归继续通过。
+  3. 既有测试按新向量集维护（仅计数/标题，不削弱断言）：`paseo-plugin/tests/d144-redaction.test.ts` 标题与计数 444→475（全量 mustNotContain/mustContain/幂等逐条断言保留）；`fix137c-r3-path-vectors.test.ts` 夹具计数断言 444→475（仍校验前 20 条截断边界）；`fix218a-ae-email-redaction.test.ts` 与根 `test/fix218a-root-cli-redaction.test.ts` 的 220-M 回归在 475 向量 224-M 母版下标题更新为 `220-M regressions under the 475-vector 224-M master`，原精确输出/幂等/零泄漏断言全部保持并通过。插件定向 `d144`/`fix137c-r3`/`fix218a-ae-email`/`fix215a-ae-email`/`fix207d-ae-email`/阶段一 AE-01 两文件共 35/35 pass；根定向 `fix218a-root-cli`/`d144-shared`/`fix215a-root-cli`/`fix220a-ae-cli-init-warning`/`fix218a-ae-proc-tree-escalation` 共 21/21 pass。
+  4. `node scripts/sync-gates.mjs --check --repos agent-evolver,antigravity-accounts` 0 violations；两仓全套门禁（typecheck/build:check/check-host-compile managed-install 若有/全量 npm test/check-requirements/check-docs/check-log-sanitize）经 `artifacts/self-check-133/suite-lock.mjs` 排队全绿后提交推送，证据在 `artifacts/self-check-204/fix-224a/stage2/`（不入 Git）。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/d144-redaction.test.ts` :: `D144: all 475 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
+  - `tests/fix137c-r3-path-vectors.test.ts` :: `R3: 20 unified vectors — plain redaction satisfies mustNotContain/mustContain/idempotence`
+  - `tests/fix218a-ae-email-redaction.test.ts` :: `220-M regressions under the 475-vector 224-M master: AE cleanBridgeDetail masks quoted-@, domain-literal, Chinese-suffix and .mov addresses exactly, keeps clip@2x.mov readable`
+  - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 475-vector 224-M master: root CLI redactCliErrorText masks quoted-@, domain-literal, Chinese-suffix and .mov exactly and keeps clip@2x.mov readable`
 
 ## 非目标与显式取舍
 
@@ -477,6 +515,10 @@
 - 本次 51-D 仅推 dev，不发版、不改版本号/清单版本前缀、不动 main、不打 tag、不安装/重载插件或重启 Paseo。
 
 ## 需求变更记录
+
+- `2026-12-24`（派单 224-A 阶段二，基线 dev `ff78e95` / 根与插件 v0.14.2，仅提交并推送 `origin dev`、不发版、不改版本号）：新增 REQ-19。执行 `node scripts/sync-gates.mjs --apply --repos agent-evolver,antigravity-accounts` 精准同步 224-M 共享母版到 `paseo-plugin/shared/private-text-redaction.ts` 与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`（475 条），顶层 `scripts/`/母版本体未改。根 `npm run build`：`sync-shared-redaction` OK（template_sha256 `615c3dcf…` → `src/generated/private-text-redaction.ts`）且 tsc exit 0，`dist/` 重编。本仓插件定向 35/35、根定向 21/21 全绿；更新 `d144-redaction`/`fix137c-r3`/`fix218a-ae-email`/根 `fix218a-root-cli-redaction` 计数与标题（444→475），未改任何行为断言。全套门禁最终结果见 `artifacts/self-check-204/fix-224a/stage2-report.md`。
+
+- `2026-12-24`（派单 224-A 阶段一，基线 dev `ff78e95` / 根与插件 v0.14.2，仅改工作树不提交/不推送、不发版、不改版本号）：新增 REQ-18。根因 `paseo-plugin/server/core-lifecycle.ts` `stopTree` 以根进程组存活作为 SIGKILL 升级门控，根收到 SIGTERM 快退后跳过升级，首次快照中的 detached 孙进程成为孤儿。修改 `stopTree`：新增 `posixTreeAlive`/`waitForTargetsExit` 以首次快照全部 PID/PGID 的存活性为准；1500ms 宽限内全部退出立即返回，仍有存活则对 `resolvePosixEscalationTargets(rootAlive, rescan, targets)`（首次快照 ∪ 仅根存活时的重扫）发 SIGKILL，并用 1000ms 确认升级集合全部退出，否则抛 `LifecycleStopError`。新增真实生产函数行为测试 `tests/fix224a-ae-stop-tree-snapshot-exit.test.ts`（esbuild 内存打包 + 虚拟 POSIX 进程表/虚拟时钟）：旧代码 3 红 2 绿，修复后含 ps 不可用回落边界共 6/6 绿；`tests/fix220a-posix-escalation-union.test.ts` 2/2 保持绿；证据 `artifacts/self-check-204/fix-224a/agent-evolver/`。横扫根/插件终止入口见 REQ-18 第 4 条，无其他同类门控。真实 Linux 进程树复测未在阶段一执行，留主控。
 
 - `2026-12-24`（派单 220-A 阶段二，基线 dev `514b520` / 根与插件 v0.14.2，仅推 `origin dev`、不发版、不改版本号）：经 `sync-gates --apply --repos agent-evolver` 同步 220-M 共享母版 `paseo-plugin/shared/private-text-redaction.ts`（SHA-256 `f165b1e5…`）与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`（SHA-256 `a711ddcb…`，444 条）；`npm run build` 重建根 `src/generated/private-text-redaction.ts` 与 `dist/`（阶段一 `context.warn` 与 POSIX 并集树杀保留）。既有脱敏测试补 220-M 组：插件 `tests/fix218a-ae-email-redaction.test.ts` 经 `cleanBridgeDetail`，根 `test/fix218a-root-cli-redaction.test.ts` 经 `redactCliErrorText`，对 `"alice@example.com"@example.org`、`user@[192.168.1.1]`、`alice@example.网站优化`（保留“优化”）、`alice@example.mov`、`clip@2x.mov`（原样）断言精确输出与幂等；旧 217-M 副本先红，同步后插件 15/15、根 4/4 绿；`d144-redaction.test.ts`/`fix137c-r3-path-vectors.test.ts` 计数断言与 D144 标题更新 444。新增 REQ-17 与绑定、根 `CHANGELOG.md` Unreleased 同步；证据 `artifacts/self-check-204/fix-220a/stage2/`（不入 Git）。
 

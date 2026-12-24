@@ -111,7 +111,7 @@ test("218-A (AE-Z2-03): real dist/cli.js warn-injection path masks private path 
   }
 });
 
-test("220-M (444 vectors): root CLI redactCliErrorText masks quoted-@, domain-literal, Chinese-suffix and .mov exactly and keeps clip@2x.mov readable", () => {
+test("220-M regressions under the 475-vector 224-M master: root CLI redactCliErrorText masks quoted-@, domain-literal, Chinese-suffix and .mov exactly and keeps clip@2x.mov readable", () => {
   const cases: Array<[string, string]> = [
     ['"alice@example.com"@example.org', "<EMAIL>"],
     ["user@[192.168.1.1]", "<EMAIL>"],

@@ -12,7 +12,7 @@ import {
 import { redactPaths, redactPrivateText } from "../shared/private-text-redaction.ts";
 import { compareSemver, pluginVersion } from "../shared/version.ts";
 import { asString, asStringArray, errorMessage, expandHome, isFile, isRecord, readLooseConfig, readManifest } from "./bridge-fs.ts";
-import { coreVersion, posixTreeTargets, resolveCliEntry, resolveCliInvocation, resolveDataHome, resolvePosixEscalationTargets, signalPosixTargets, unwrapWindowsCmdShim } from "./cli-process.ts";
+import { coreVersion, posixTreeTargets, resolveCliEntry, resolveCliInvocation, resolveDataHome, resolvePosixEscalationTargets, signalPosixTargets, unwrapWindowsCmdShim, type PosixTreeTargets } from "./cli-process.ts";
 import { belongsToRegisteredCore, managedInstallRegistration } from "./install-registration.ts";
 import type { EvolverBridgeOptions } from "./types.ts";
 
@@ -69,6 +69,25 @@ function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
 function pidAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+}
+
+function processGroupAlive(pgid: number): boolean {
+  try { return signalGroup(pgid, 0); }
+  catch { return true; }
+}
+
+/**
+ * fix 224-A / AE-01: liveness of the WHOLE tracked tree. The root often exits immediately
+ * on SIGTERM while a detached grandchild (its own PGID) ignores SIGTERM and keeps running,
+ * so the root PID/group alone proves nothing. Every PID and PGID from the snapshot is
+ * probed; the root PID/group are always included for the ps-unavailable fallback.
+ */
+function posixTreeAlive(pid: number, targets: PosixTreeTargets | null): boolean {
+  if (pidAlive(pid) || processGroupAlive(pid)) return true;
+  if (!targets) return false;
+  for (const pgid of targets.pgids) if (pgid !== pid && processGroupAlive(pgid)) return true;
+  for (const target of targets.pids) if (target !== pid && pidAlive(target)) return true;
+  return false;
 }
 
 type LockOwner = { pid: number; token: string; createdAt: number };
@@ -235,20 +254,26 @@ async function stopTree(pid: number): Promise<void> {
   // the full descendant tree via ps BFS (shared with cli-process) before signalling.
   const targets = posixTreeTargets(pid);
   signalPosixTargets(targets, pid, "SIGTERM");
-  const waitForGroupExit = async (ms: number) => {
+  // fix 224-A / AE-01: never treat "root group gone" as "tree gone". A fast-exiting root
+  // empties its own group at once while a detached grandchild (own PGID, first snapshot)
+  // may ignore SIGTERM. Wait for every tracked PID/PGID, escalate to SIGKILL on survivors,
+  // then confirm every target of the escalation set is gone. Timely exits return at once.
+  const waitForTargetsExit = async (tracked: PosixTreeTargets | null, ms: number) => {
     const deadline = Date.now() + ms;
-    while (signalGroup(pid, 0) && Date.now() < deadline) await delay(40);
-    return !signalGroup(pid, 0);
+    while (posixTreeAlive(pid, tracked) && Date.now() < deadline) await delay(40);
+    return !posixTreeAlive(pid, tracked);
   };
-  if (!await waitForGroupExit(1500)) {
-    // fix 220-A / AE-Z2-01-R1: escalation is the first snapshot ∪ live-root rescan, never a
-    // rescan-only replacement (a re-parented detached grandchild may be missing from rescan).
-    const rootAlive = pidAlive(pid);
-    const rescan = rootAlive ? posixTreeTargets(pid) : null;
-    signalPosixTargets(resolvePosixEscalationTargets(rootAlive, rescan, targets), pid, "SIGKILL");
-    if (!await waitForGroupExit(1000)) {
-      throw new LifecycleStopError("无法确认核心操作进程组 " + pid + " 已终止");
-    }
+  if (await waitForTargetsExit(targets, 1500)) return;
+  // fix 220-A / AE-Z2-01-R1: escalation is the first snapshot ∪ live-root rescan, never a
+  // rescan-only replacement (a re-parented detached grandchild may be missing from rescan).
+  const rootAlive = pidAlive(pid);
+  const rescan = rootAlive ? posixTreeTargets(pid) : null;
+  const escalation = resolvePosixEscalationTargets(rootAlive, rescan, targets);
+  signalPosixTargets(escalation, pid, "SIGKILL");
+  // The resolver returns the first snapshot (∪ rescan while the root was alive), so this
+  // confirmation covers both the original targets and descendants only the rescan saw.
+  if (!await waitForTargetsExit(escalation, 1000)) {
+    throw new LifecycleStopError("无法确认核心操作进程树 " + pid + " 已终止");
   }
 }
 
