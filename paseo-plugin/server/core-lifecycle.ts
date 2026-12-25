@@ -400,10 +400,13 @@ function scanUrlTokenEnd(value: string, start: number, special: boolean): number
   return i;
 }
 
-// ssh/git transport usernames (for example `git@github.com`) are ordinary non-secret URL shape;
-// preserve them byte-for-byte when no password/query/fragment is present.
+// 240-G-r4修复引入1: only fixed, well-known non-credential VCS transport usernames may be
+// preserved. Arbitrary usernames, service-account names or token-shaped values (`ghp_…`) are
+// never treated as ordinary transport shape.
+const TRANSPORT_USERNAMES = new Set(["git", "hg"]);
 const isTransportUsernameOnlyUrl = (url: URL): boolean =>
-  /^(?:ssh|git):$/i.test(url.protocol) && Boolean(url.username) && !url.password && !url.search && !url.hash;
+  /^(?:ssh|git):$/i.test(url.protocol) && TRANSPORT_USERNAMES.has(url.username.toLowerCase()) &&
+  !url.password && !url.search && !url.hash;
 
 function sanitizeMatchedUrlToken(raw: string, preceding: string): string {
   const suffix = trailingUrlSuffix(raw, preceding);
@@ -557,20 +560,45 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     }
   }
   if (known) out = out.replace(known, "[来源地址]");
-  // 240-G-r3修复引入R1: ordinary ssh/git transport usernames (`ssh://git@github.com`) are kept
-  // byte-for-byte, but the shared funnel treats `git@github.com` as an e-mail. Shield only the
-  // `username@` authority slice so network/host/path rules still run, then restore it exactly.
-  const transportUserinfoShields: string[] = [];
+  // 240-G-r4修复引入1: ordinary whitelisted ssh/git transport usernames (`git@`, `hg@`) are
+  // protected ONLY inside the raw authority (`://` up to the first `/`, `?` or `#`). Path `@`,
+  // e-mail/token segments, private paths and internal/private hosts always pass through the
+  // shared funnel. A private-use marker replaces just the raw authority `username@`; an inert
+  // delimiter after the URL keeps shared path masking from swallowing trailing ordinary text.
+  // Restoration is conditional: only when the shared funnel left exactly that URL body unchanged
+  // do we restore the original whitelisted transport prefix; otherwise the marker becomes the
+  // ordinary redacted-userinfo placeholder.
+  interface TransportShield { marker: string; delimiter: string; original: string; schemePrefix: string; remainder: string; }
+  const transportShields: TransportShield[] = [];
+  let transportShieldId = 0;
   out = out.replace(/(?<![A-Za-z0-9+._-])(?:ssh|git):\/\/[^\s"'<>\u2026]+/gi, (token) => {
     try {
       const url = new URL(token);
       if (!isTransportUsernameOnlyUrl(url)) return token;
-      const authorityStart = token.indexOf("://") + 3;
-      const at = token.lastIndexOf("@");
-      if (at <= authorityStart) return token;
-      const mark = `\uE200${transportUserinfoShields.length.toString(36)}\uE201`;
-      transportUserinfoShields.push(token.slice(authorityStart, at + 1));
-      return token.slice(0, authorityStart) + mark + token.slice(at + 1);
+      const schemeEnd = token.indexOf("://");
+      if (schemeEnd < 0) return token;
+      const authorityStart = schemeEnd + 3;
+      let authorityEnd = authorityStart;
+      while (authorityEnd < token.length && !/[/?#]/.test(token[authorityEnd]!)) authorityEnd += 1;
+      const rawAuthority = token.slice(authorityStart, authorityEnd);
+      const at = rawAuthority.indexOf("@");
+      if (at <= 0 || rawAuthority.indexOf("@", at + 1) !== -1) return token;
+      const rawUsername = rawAuthority.slice(0, at);
+      if (!TRANSPORT_USERNAMES.has(rawUsername.toLowerCase())) return token;
+      let id = transportShieldId;
+      let marker = `\uE200${id.toString(36)}\uE201`;
+      let delimiter = `[TAILMARK${id}]`;
+      while (out.includes(marker) || out.includes(delimiter)) {
+        id += 1;
+        marker = `\uE200${id.toString(36)}\uE201`;
+        delimiter = `[TAILMARK${id}]`;
+      }
+      transportShieldId = id + 1;
+      const original = rawAuthority.slice(0, at + 1);
+      const schemePrefix = token.slice(0, authorityStart);
+      const remainder = token.slice(authorityStart + at + 1);
+      transportShields.push({ marker, delimiter, original, schemePrefix, remainder });
+      return schemePrefix + marker + remainder + delimiter;
     } catch {
       return token;
     }
@@ -595,8 +623,18 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     maxLength: 800,
     truncationMarker: "…",
   });
-  for (const [index, value] of transportUserinfoShields.entries()) {
-    out = out.replaceAll(`\uE200${index.toString(36)}\uE201`, value);
+  for (const { marker, delimiter, original, schemePrefix, remainder } of transportShields) {
+    out = out.replaceAll(delimiter, "");
+    const markerCount = out.split(marker).length - 1;
+    if (markerCount === 0) continue;
+    let replacement = "[REDACTED]@";
+    if (markerCount === 1) {
+      const markerIndex = out.indexOf(marker);
+      const bodyUnchanged = out.slice(0, markerIndex).endsWith(schemePrefix) &&
+        out.slice(markerIndex + marker.length).startsWith(remainder);
+      if (bodyUnchanged) replacement = original;
+    }
+    out = out.replaceAll(marker, replacement);
   }
   return out.trim();
 }

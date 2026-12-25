@@ -142,15 +142,24 @@ const URL_SPECIAL_SCHEME_SOURCE = [
 const URL_ANY_SCHEME_SOURCE = String.raw`[A-Za-z](?:[\t\r\n]*[A-Za-z0-9+.-])*[\t\r\n]*:`;
 const URL_HIERARCHICAL_PREFIX_SOURCE = String.raw`${URL_ANY_SCHEME_SOURCE}${URL_CONTROL_GAP}\/${URL_CONTROL_GAP}\/${URL_CONTROL_GAP}`;
 const URL_USERINFO_PREFIX_SOURCE = String.raw`(?:(?:${URL_SPECIAL_SCHEME_SOURCE})[\/\\\t\r\n]*|${URL_HIERARCHICAL_PREFIX_SOURCE})`;
+const URL_USERNAME_NOCTRL_SOURCE = String.raw`(?:[^/\s:@\"{},]|[@])+`;
+const URL_USERNAME_SIMPLE_CTRL_SOURCE = String.raw`(?:[A-Za-z0-9_~%+-]|[\t\r\n])+`;
+const URL_USERNAME_TRAILING_CTRL_SOURCE = String.raw`[A-Za-z0-9._@~%+-]+[\t\r\n]+`;
+// 240-G-r4: quotes and raw ASCII spaces are legal WHATWG userinfo characters. A raw space or
+// quote is accepted only when an `@` follows on the same physical line (no newline/blank-line
+// cross), and a quote immediately followed by JSON closing punctuation is never consumed.
+const URL_PASSWORD_UNIT_SOURCE = String.raw`(?:[^/\s"]|[\t\r\n]|"(?=[^\r\n]*@)(?![\t\r ]*[,}\]])| (?=[^\r\n]*@))`;
+const URL_CREDENTIAL_HOST_SOURCE = String.raw`(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::[0-9]{1,5})?`;
 
 /**
  * URL-embedded password matcher view: `scheme://user:PASSWORD@host`, special-scheme
- * noncanonical separators, tab/CR/LF gaps in scheme/separators/userinfo. Group 1 keeps the
- * scheme, separators and username (which may itself contain `@`); group 2 is the complete
- * secret password (which may contain `@`). Runtime redaction uses the authority scanner below.
+ * noncanonical separators, tab/CR/LF gaps in scheme/separators/userinfo, dotted/@ usernames,
+ * `@` in passwords, quote passwords and controlled same-line raw-space passwords. Group 1
+ * keeps the scheme, separators and username; group 2 is the complete secret password. Runtime
+ * redaction uses the authority scanner below with the same detection rules.
  */
 export const URL_USERINFO_RE = new RegExp(
-  String.raw`(?<![A-Za-z0-9+._-])((?:${URL_USERINFO_PREFIX_SOURCE})(?:[^/\s:@]|[@]|[\t\r\n])+:)((?:[^/\s]|[\t\r\n])+)@`,
+  String.raw`(?<![A-Za-z0-9+._-])(?:(?:(?:${URL_USERINFO_PREFIX_SOURCE})${URL_USERNAME_NOCTRL_SOURCE}:(?![0-9]*[\t\r\n][0-9\t\r\n]*@)${URL_PASSWORD_UNIT_SOURCE}+)|(?:(?:${URL_USERINFO_PREFIX_SOURCE})(?:${URL_USERNAME_SIMPLE_CTRL_SOURCE}|${URL_USERNAME_TRAILING_CTRL_SOURCE}):(?![0-9\t\r\n]+@)${URL_PASSWORD_UNIT_SOURCE}+))@${URL_CREDENTIAL_HOST_SOURCE}`,
   "gi",
 );
 
@@ -166,8 +175,10 @@ function canonicalUrlUserinfoPrefix(prefix: string): string {
 const URL_TEXT_TERMINATOR = /[\s"<>\u2026]/;
 const URL_SCHEME_START_RE = new RegExp(String.raw`(?<![A-Za-z0-9+._-])${URL_ANY_SCHEME_SOURCE}`, "g");
 
+const compactAuthority = (authoritySoFar: string): string => authoritySoFar.replace(URL_CONTROL_CHARS, "");
+
 function closedAuthorityPrefix(authoritySoFar: string): boolean {
-  const compact = authoritySoFar.replace(URL_CONTROL_CHARS, "");
+  const compact = compactAuthority(authoritySoFar);
   if (!compact) return false;
   if (compact.includes("@") || compact.includes("]") || compact.includes(".")) return true;
   const colon = compact.lastIndexOf(":");
@@ -176,34 +187,103 @@ function closedAuthorityPrefix(authoritySoFar: string): boolean {
   return suffix.length > 0 && /^\d+$/.test(suffix);
 }
 
-function unclosedPasswordPrefix(authoritySoFar: string): boolean {
-  const compact = authoritySoFar.replace(URL_CONTROL_CHARS, "");
-  if (!compact || compact.includes("@") || compact.includes("]") || compact.includes(".")) return false;
-  const colon = compact.lastIndexOf(":");
+/**
+ * The prefix is already inside an unclosed userinfo password (not a complete host:port), even
+ * when the username contains `.` or `@` (for example `user.name:PA`, `user@name:PA`). A first
+ * colon with a non-numeric/empty suffix is the username/password separator; `@` before that colon
+ * is part of a username containing `@`, while an `@` after it already closed the userinfo.
+ */
+function authorityPasswordStage(authoritySoFar: string): boolean {
+  const compact = compactAuthority(authoritySoFar);
+  if (!compact || compact.includes("]")) return false;
+  const colon = compact.indexOf(":");
   if (colon < 0) return false;
+  const firstAt = compact.indexOf("@");
+  if (firstAt >= 0 && firstAt > colon) return false;
   const suffix = compact.slice(colon + 1);
   return suffix.length === 0 || !/^\d+$/.test(suffix);
 }
 
-/** Same restricted CR/LF continuation rule as cleanDetail: never merge ordinary next-line mentions. */
+/** Validate a plausible host immediately after an authority `@` delimiter. */
+function isValidCredentialHostAt(text: string, start: number): boolean {
+  let i = start;
+  if (i >= text.length) return false;
+  if (text[i] === "[") {
+    const close = text.indexOf("]", i + 1);
+    if (close < 0) return false;
+    const inner = text.slice(i + 1, close);
+    if (!inner.includes(":") || !/^[0-9A-Fa-f:]+$/.test(inner)) return false;
+    i = close + 1;
+  } else {
+    const hostStart = i;
+    while (i < text.length && /[A-Za-z0-9.-]/.test(text[i]!)) i += 1;
+    const host = text.slice(hostStart, i);
+    if (!host || host.includes("..") || !/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(host)) return false;
+  }
+  if (text[i] === ":") {
+    let j = i + 1;
+    while (j < text.length && /[0-9]/.test(text[j]!)) j += 1;
+    if (j > i + 1) i = j;
+  }
+  return i >= text.length || !/[A-Za-z0-9_.-]/.test(text[i]!);
+}
+
+/** Same restricted CR/LF continuation rule as cleanDetail for ordinary mentions; r4 additionally
+ * permits `@<valid-host>` right after the break whenever the prefix is already an unclosed
+ * userinfo password (including dotted/@ usernames). */
 function lineBreakContinuesUrlUserinfo(text: string, pos: number, special: boolean, authoritySoFar: string): boolean {
   let i = pos;
   while (i < text.length && (text[i] === "\t" || text[i] === "\r" || text[i] === "\n")) i += 1;
-  if (i >= text.length || text[i] === "@") return false;
+  if (i >= text.length) return false;
+  if (text[i] === "@") {
+    return authorityPasswordStage(authoritySoFar) && isValidCredentialHostAt(text, i + 1);
+  }
+  const firstNonControl = i;
   let colonIndex = -1;
   for (; i < text.length; i += 1) {
     const ch = text[i]!;
     if (ch === "\t" || ch === "\r" || ch === "\n") continue;
     if (ch === "@") {
-      if (colonIndex >= 0) {
-        const afterColon = text.slice(colonIndex + 1, i).replace(URL_CONTROL_CHARS, "");
-        if (afterColon.length > 0 && /^\d+$/.test(afterColon)) return false;
-        return !closedAuthorityPrefix(authoritySoFar);
+      if (isValidCredentialHostAt(text, i + 1)) {
+        if (authorityPasswordStage(authoritySoFar)) return true;
+        if (colonIndex >= 0) {
+          const afterColon = text.slice(colonIndex + 1, i).replace(URL_CONTROL_CHARS, "");
+          if (afterColon.length > 0 && /^\d+$/.test(afterColon)) return false;
+          if (colonIndex === firstNonControl) {
+            const compact = compactAuthority(authoritySoFar);
+            return compact.length > 0 && !compact.includes("]") && !compact.includes(":");
+          }
+          return !closedAuthorityPrefix(authoritySoFar);
+        }
+        return false;
       }
-      return unclosedPasswordPrefix(authoritySoFar);
+      continue;
     }
     if (ch === "/" || ch === "?" || ch === "#" || (special && ch === "\\") || URL_TEXT_TERMINATOR.test(ch)) return false;
     if (ch === ":" && colonIndex < 0) colonIndex = i;
+  }
+  return false;
+}
+
+/** Controlled same-line probe for legal userinfo characters (raw space, quote, <, >, …) inside
+ * an unclosed password: only continue across such a character when a later `@` on the same
+ * physical line is followed by a valid host. Never crosses CR/LF or JSON structural boundaries. */
+function controlledUserinfoContinuation(text: string, pos: number, authorityStart: number): boolean {
+  const prefix = compactAuthority(text.slice(authorityStart, pos));
+  if (!authorityPasswordStage(prefix)) return false;
+  const ch = text[pos]!;
+  if (ch === '"') {
+    const next = text[pos + 1] ?? "";
+    if (next === "" || /[\s,}\]]/.test(next)) return false;
+  }
+  for (let i = pos; i < text.length; i += 1) {
+    const current = text[i]!;
+    if (current === "\r" || current === "\n" || current === "{" || current === "}" || current === "[" || current === "]") return false;
+    if (current === '"') {
+      const next = text[i + 1] ?? "";
+      if (next === "" || /[\s,}\]]/.test(next)) return false;
+    }
+    if (current === "@" && isValidCredentialHostAt(text, i + 1)) return true;
   }
   return false;
 }
@@ -244,7 +324,11 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
         if (lineBreakContinuesUrlUserinfo(text, end, special, text.slice(authorityStart, end))) { end += 1; continue; }
         break;
       }
-      if (ch === "/" || (special && ch === "\\") || ch === "?" || ch === "#" || URL_TEXT_TERMINATOR.test(ch)) break;
+      if (ch === "/" || (special && ch === "\\") || ch === "?" || ch === "#") break;
+      if (URL_TEXT_TERMINATOR.test(ch)) {
+        if (controlledUserinfoContinuation(text, end, authorityStart)) { end += 1; continue; }
+        break;
+      }
       end += 1;
     }
     re.lastIndex = Math.max(re.lastIndex, end);
