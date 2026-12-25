@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { compileDenylistPattern } from "../collect/redactor.js";
 import type { LintIssue } from "../types.js";
-import { SECRET_TOKEN_PATTERNS, URL_USERINFO_RE } from "../utils/secret-patterns.js";
+import { SECRET_TOKEN_PATTERNS, containsUrlCredential } from "../utils/secret-patterns.js";
 import { parseSkillFrontmatter } from "../utils/yaml.js";
 
 export { compileDenylistPattern } from "../collect/redactor.js";
@@ -20,9 +20,6 @@ export const REQUIRED_CARD_FIELDS = ["**触发**", "**动作**", "**反模式**"
  * regexes are non-global so repeated `.test` never drifts via lastIndex.
  */
 export const SECRET_PATTERNS: ReadonlyArray<{ code: string; regex: RegExp; label: string }> = SECRET_TOKEN_PATTERNS;
-
-/** Non-global view of the shared URL-embedded password matcher for lint. */
-const URL_USERINFO_TEST_RE = new RegExp(URL_USERINFO_RE.source, URL_USERINFO_RE.flags.replace("g", ""));
 
 export const PERSONAL_PATH_PATTERNS: ReadonlyArray<{ regex: RegExp; label: string }> = [
   { regex: /\/mnt\/host-[a-z]\//i, label: "host mount path (/mnt/host-*)" },
@@ -314,7 +311,7 @@ export function scanPackLeakage(
     }
 
     // PK-F1: URL-embedded passwords are part of the same shared contract.
-    if (URL_USERINFO_TEST_RE.test(text)) {
+    if (containsUrlCredential(text)) {
       const label = "URL-embedded password";
       issues.push({
         severity: "error",

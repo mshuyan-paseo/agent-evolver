@@ -661,3 +661,40 @@ test("240-G-r2 [S2]: detectRemoteProtocol preprocesses WHATWG input and never mi
   assert.equal(detectRemoteProtocol("file:///tmp/rules.git"), "local");
   assert.equal(detectRemoteProtocol("file:/tmp/rules.git"), "local");
 });
+
+// 240-G-r3 (R100) S1: xox[a-z]- credential prefixes and . or - separated sublabels.
+const R3_SUSPECTED_PREFIX_HOSTS = [
+  "XOXC-123456789012-AbCdEfGhIj",
+  "xoxd-123456789012-abcdef",
+  "XOXE-123456789012-AbCd",
+  "XOXZ-123456789012-AbCd",
+  "evil.AKIAiosfodnn7example",
+  "evilevil-AKIAiosfodnn7example",
+  "api.SK-PROJ-AbCdEf1234567890",
+  "edge-xoxc-123456789012-AbCdEfGhIj",
+  "CI.AIzaSyA1234567890abcdefghijklmnopqrstu",
+  "svc.GlPat-AbCdEf1234567890",
+  "sub.Evil-XOXZ-123456789012-AbCd",
+] as const;
+
+test("240-G-r3 [S1]: xox[a-z]- and dot/hyphen sublabel credential prefixes fail closed without blocking normal hosts", (t) => {
+  const probe = readinessAuthFailure(t);
+  for (const host of R3_SUSPECTED_PREFIX_HOSTS) {
+    assert.equal(redactRemoteText(`git@${host}:org/repo.git`), "***", `SCP sublabel/prefix host must be hidden: ${host}`);
+    const httpsResult = probe(`https://${host}/org/repo.git`);
+    assert.equal(httpsResult.ok, false);
+    assert.equal(httpsResult.protocol, "https", host);
+    assert.equal(httpsResult.code, "auth_required", httpsResult.detail);
+    assert.ok(httpsResult.guidance?.includes("请在 Git 托管平台（支持 GitHub"), `https sublabel prefix must use generic fallback: ${host} -> ${httpsResult.guidance}`);
+    assert.ok(!httpsResult.guidance?.toLowerCase().includes(host.toLowerCase()), `https guidance named ${host}: ${httpsResult.guidance}`);
+    const sshResult = probe(`ssh://${host}/org/repo.git`);
+    assert.equal(sshResult.ok, false);
+    assert.equal(sshResult.protocol, "ssh", host);
+    assert.ok(sshResult.guidance?.includes("请在 远端 Git 平台 配置本机 SSH 公钥"), `ssh sublabel prefix must use generic fallback: ${host} -> ${sshResult.guidance}`);
+    assert.ok(!sshResult.guidance?.toLowerCase().includes(host.toLowerCase()), `ssh guidance named ${host}: ${sshResult.guidance}`);
+  }
+  for (const host of ["github.com", "gitlab.internal", "localhost", "api.github.com", "my-sketch.example.com", "desk-prod.example.com"]) {
+    assert.equal(redactRemoteText(`git@${host}:org/repo.git`), host, host);
+    assert.ok(probe(`https://${host}/org/repo.git`).guidance?.includes(`请在 ${host}（支持 GitHub`), host);
+  }
+});

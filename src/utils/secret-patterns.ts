@@ -124,10 +124,14 @@ export function secretRedactRegexes(): RegExp[] {
     new RegExp(redactSource ?? source, flags.includes("g") ? flags : flags + "g"));
 }
 
-// WHATWG removes ASCII tab/CR/LF before parsing; special schemes additionally accept zero, one or
-// many `/` or `\` after the colon before the authority (for example `https:user:PASS@host`,
-// `https:/user:PASS@host`, `https:///user:PASS@host`, `https:\\\\user:PASS@host`).
+// WHATWG removes ASCII tab/CR/LF before parsing. Special schemes additionally accept zero, one or
+// many `/` or `\` after the colon before the authority; any legal scheme may carry control gaps
+// between its letters/colon and, for hierarchical non-special schemes, between the two `/` chars.
+// 240-G-r3必修-2/3: runtime redaction/contains/lint use an authority scanner (last `@` splits
+// userinfo from host; first `:` inside userinfo splits username/password) so `@` in either part is
+// handled per WHATWG. URL_USERINFO_RE remains the exported direct-matcher view of the same rules.
 const URL_CONTROL_GAP = String.raw`[\t\r\n]*`;
+const URL_CONTROL_CHARS = /[\t\r\n]/g;
 const withUrlControlGaps = (word: string): string => [...word].map((letter) => letter + URL_CONTROL_GAP).join("");
 const URL_SPECIAL_SCHEME_SOURCE = [
   `${withUrlControlGaps("http")}s?${URL_CONTROL_GAP}:`,
@@ -135,24 +139,152 @@ const URL_SPECIAL_SCHEME_SOURCE = [
   `${withUrlControlGaps("ftp")}:`,
   `${withUrlControlGaps("file")}:`,
 ].join("|");
+const URL_ANY_SCHEME_SOURCE = String.raw`[A-Za-z](?:[\t\r\n]*[A-Za-z0-9+.-])*[\t\r\n]*:`;
+const URL_HIERARCHICAL_PREFIX_SOURCE = String.raw`${URL_ANY_SCHEME_SOURCE}${URL_CONTROL_GAP}\/${URL_CONTROL_GAP}\/${URL_CONTROL_GAP}`;
+const URL_USERINFO_PREFIX_SOURCE = String.raw`(?:(?:${URL_SPECIAL_SCHEME_SOURCE})[\/\\\t\r\n]*|${URL_HIERARCHICAL_PREFIX_SOURCE})`;
 
 /**
- * URL-embedded password: `scheme://user:PASSWORD@host` plus WHATWG special-scheme
- * noncanonical separators and tab/CR/LF split userinfo. Group 1 keeps the scheme,
- * separators and username so callers can preserve the display shape; group 2 is the
- * secret password. Canonical non-special schemes (`ssh://`, `git+ssh://`, …) stay supported.
+ * URL-embedded password matcher view: `scheme://user:PASSWORD@host`, special-scheme
+ * noncanonical separators, tab/CR/LF gaps in scheme/separators/userinfo. Group 1 keeps the
+ * scheme, separators and username (which may itself contain `@`); group 2 is the complete
+ * secret password (which may contain `@`). Runtime redaction uses the authority scanner below.
  */
 export const URL_USERINFO_RE = new RegExp(
-  String.raw`(?<![A-Za-z0-9+._-])((?:(?:${URL_SPECIAL_SCHEME_SOURCE})[\/\\\t\r\n]*|[A-Za-z][A-Za-z0-9+.-]*:\/\/)(?:[^/\s:@]|[\t\r\n])+:)((?:[^/\s@]|[\t\r\n])+)@`,
+  String.raw`(?<![A-Za-z0-9+._-])((?:${URL_USERINFO_PREFIX_SOURCE})(?:[^/\s:@]|[@]|[\t\r\n])+:)((?:[^/\s]|[\t\r\n])+)@`,
   "gi",
 );
 
-/** Present special-scheme userinfo in canonical `scheme://username:` shape without split controls. */
+/** Present userinfo in canonical `scheme://username:` shape without split controls. */
 function canonicalUrlUserinfoPrefix(prefix: string): string {
-  const compact = prefix.replace(/[\t\r\n]/g, "");
+  const compact = prefix.replace(URL_CONTROL_CHARS, "");
   const special = /^([A-Za-z][A-Za-z0-9+.-]*):[\/\\]*(.*)$/s.exec(compact);
-  if (!special || !/^(?:https?|wss?|ftp|file)$/i.test(special[1]!)) return prefix;
-  return `${special[1]}://${special[2]!}`;
+  if (special && /^(?:https?|wss?|ftp|file)$/i.test(special[1]!)) return `${special[1]}://${special[2]!}`;
+  const hierarchical = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(.*)$/s.exec(compact);
+  return hierarchical ? `${hierarchical[1]}://${hierarchical[2]!}` : prefix;
+}
+
+const URL_TEXT_TERMINATOR = /[\s"<>\u2026]/;
+const URL_SCHEME_START_RE = new RegExp(String.raw`(?<![A-Za-z0-9+._-])${URL_ANY_SCHEME_SOURCE}`, "g");
+
+function closedAuthorityPrefix(authoritySoFar: string): boolean {
+  const compact = authoritySoFar.replace(URL_CONTROL_CHARS, "");
+  if (!compact) return false;
+  if (compact.includes("@") || compact.includes("]") || compact.includes(".")) return true;
+  const colon = compact.lastIndexOf(":");
+  if (colon < 0) return false;
+  const suffix = compact.slice(colon + 1);
+  return suffix.length > 0 && /^\d+$/.test(suffix);
+}
+
+function unclosedPasswordPrefix(authoritySoFar: string): boolean {
+  const compact = authoritySoFar.replace(URL_CONTROL_CHARS, "");
+  if (!compact || compact.includes("@") || compact.includes("]") || compact.includes(".")) return false;
+  const colon = compact.lastIndexOf(":");
+  if (colon < 0) return false;
+  const suffix = compact.slice(colon + 1);
+  return suffix.length === 0 || !/^\d+$/.test(suffix);
+}
+
+/** Same restricted CR/LF continuation rule as cleanDetail: never merge ordinary next-line mentions. */
+function lineBreakContinuesUrlUserinfo(text: string, pos: number, special: boolean, authoritySoFar: string): boolean {
+  let i = pos;
+  while (i < text.length && (text[i] === "\t" || text[i] === "\r" || text[i] === "\n")) i += 1;
+  if (i >= text.length || text[i] === "@") return false;
+  let colonIndex = -1;
+  for (; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (ch === "\t" || ch === "\r" || ch === "\n") continue;
+    if (ch === "@") {
+      if (colonIndex >= 0) {
+        const afterColon = text.slice(colonIndex + 1, i).replace(URL_CONTROL_CHARS, "");
+        if (afterColon.length > 0 && /^\d+$/.test(afterColon)) return false;
+        return !closedAuthorityPrefix(authoritySoFar);
+      }
+      return unclosedPasswordPrefix(authoritySoFar);
+    }
+    if (ch === "/" || ch === "?" || ch === "#" || (special && ch === "\\") || URL_TEXT_TERMINATOR.test(ch)) return false;
+    if (ch === ":" && colonIndex < 0) colonIndex = i;
+  }
+  return false;
+}
+
+interface UrlCredentialSpan {
+  start: number;
+  prefixEnd: number;
+  passwordEnd: number;
+  end: number;
+}
+
+function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
+  const spans: UrlCredentialSpan[] = [];
+  const re = new RegExp(URL_SCHEME_START_RE.source, "g");
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text))) {
+    const schemeRaw = match[0].replace(URL_CONTROL_CHARS, "");
+    const scheme = schemeRaw.slice(0, -1).toLowerCase();
+    const special = /^(?:ftp|file|https?|wss?)$/.test(scheme);
+    let pos = re.lastIndex;
+    if (special) {
+      while (pos < text.length && /[\/\\\t\r\n]/.test(text[pos]!)) pos += 1;
+    } else {
+      while (pos < text.length && /[\t\r\n]/.test(text[pos]!)) pos += 1;
+      if (text[pos] !== "/") continue;
+      pos += 1;
+      while (pos < text.length && /[\t\r\n]/.test(text[pos]!)) pos += 1;
+      if (text[pos] !== "/") continue;
+      pos += 1;
+      while (pos < text.length && /[\t\r\n]/.test(text[pos]!)) pos += 1;
+    }
+    const authorityStart = pos;
+    let end = authorityStart;
+    while (end < text.length) {
+      const ch = text[end]!;
+      if (ch === "\t") { end += 1; continue; }
+      if (ch === "\r" || ch === "\n") {
+        if (lineBreakContinuesUrlUserinfo(text, end, special, text.slice(authorityStart, end))) { end += 1; continue; }
+        break;
+      }
+      if (ch === "/" || (special && ch === "\\") || ch === "?" || ch === "#" || URL_TEXT_TERMINATOR.test(ch)) break;
+      end += 1;
+    }
+    re.lastIndex = Math.max(re.lastIndex, end);
+    const authorityRaw = text.slice(authorityStart, end);
+    const lastAt = authorityRaw.lastIndexOf("@");
+    if (lastAt <= 0) continue;
+    const userinfoRaw = authorityRaw.slice(0, lastAt);
+    const colon = userinfoRaw.indexOf(":");
+    if (colon < 0) continue;
+    const passwordRaw = userinfoRaw.slice(colon + 1);
+    if (passwordRaw.replace(URL_CONTROL_CHARS, "").length === 0) continue;
+    spans.push({
+      start: match.index,
+      prefixEnd: authorityStart + colon + 1,
+      passwordEnd: authorityStart + lastAt,
+      end: authorityStart + lastAt + 1,
+    });
+  }
+  return spans;
+}
+
+/** True when text carries any WHATWG-shaped URL with a non-empty userinfo password. */
+export function containsUrlCredential(text: string): boolean {
+  return findUrlCredentialSpans(text).length > 0;
+}
+
+function redactUrlCredentials(text: string, label: (secret: string) => string): string {
+  const spans = findUrlCredentialSpans(text);
+  if (spans.length === 0) return text;
+  let out = "";
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start < cursor) continue;
+    out += text.slice(cursor, span.start);
+    const prefix = text.slice(span.start, span.prefixEnd);
+    const password = text.slice(span.prefixEnd, span.passwordEnd);
+    out += canonicalUrlUserinfoPrefix(prefix) + label(password) + "@";
+    cursor = span.end;
+  }
+  return out + text.slice(cursor);
 }
 
 /** Long mixed-case/digit tokens (catch-all for unknown vendor formats). */
@@ -167,8 +299,7 @@ export const HIGH_ENTROPY_TOKEN_RE = /\b(?=[A-Za-z0-9_-]{32,}\b)(?=.*[a-z])(?=.*
 export function redactSecretTokens(text: string, label: (secret: string) => string): string {
   let out = text;
   for (const re of secretRedactRegexes()) out = out.replace(re, (match) => label(match));
-  out = out.replace(URL_USERINFO_RE, (_full, prefix: string, password: string) =>
-    canonicalUrlUserinfoPrefix(prefix) + label(password) + "@");
+  out = redactUrlCredentials(out, label);
   out = out.replace(HIGH_ENTROPY_TOKEN_RE, (match) => label(match));
   return out;
 }
@@ -176,5 +307,5 @@ export function redactSecretTokens(text: string, label: (secret: string) => stri
 /** True when `text` contains any shared token-shaped credential. */
 export function containsSecretToken(text: string): boolean {
   return SECRET_TOKEN_PATTERNS.some(({ regex }) => regex.test(text)) ||
-    new RegExp(URL_USERINFO_RE.source, URL_USERINFO_RE.flags.replace("g", "")).test(text);
+    containsUrlCredential(text);
 }

@@ -81,3 +81,17 @@ test("240-G-r2 [D1]: privateRuleUrl treats zero/one/many slash or backslash spec
     assert.equal(privateRuleUrl(value), true, `credential/query/fragment URL must be private: ${JSON.stringify(value)}`);
   }
 });
+
+// 240-G-r3 (R100) S2: unparseable malformed special-scheme strings that still clearly contain a
+// colon+@ credential shape must fail closed instead of being treated as non-private.
+test("240-G-r3 [S2]: unparseable special-scheme strings with a credential-shaped : and @ are private fail-closed", () => {
+  for (const value of [
+    "https://user:PASS\\@example.invalid/org/rules.git",
+    "http://user:PASS\\@example.invalid/rules.git",
+    "HTTPS://user:PASS\\@example.invalid/org/rules.git",
+    "https://user:PASS\\\\@example.invalid/org/rules.git",
+  ]) {
+    assert.equal(privateRuleUrl(value), true, `unparseable :+@ URL must be private fail-closed: ${JSON.stringify(value)}`);
+  }
+  assert.equal(privateRuleUrl("https://example.invalid:badport/rules.git"), false, "malformed URL without any @ credential marker is left to downstream validation");
+});

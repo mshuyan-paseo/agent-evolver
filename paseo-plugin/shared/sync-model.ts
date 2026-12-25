@@ -67,6 +67,10 @@ function unparseablePrivateRuleUrl(input: string, scheme: string): boolean {
   const rest = input.slice(scheme.length + 1);
   if (/[?#]/.test(rest)) return true;
   const special = RULE_URL_SPECIAL_SCHEME.test(scheme);
+  // 240-G-r3 S2: even when WHATWG parsing throws (for example `https://user:PASS\@host`), a
+  // malformed special-scheme string that still obviously carries a colon+@ credential shape is
+  // treated as private fail-closed and never forwarded to a child process.
+  if (special && rest.includes("@") && rest.includes(":")) return true;
   const candidate = special ? rest.replace(/^[\/\\]+/, "") : rest;
   const end = candidate.search(special ? /[\/\\]/ : /[\/]/);
   const authority = end >= 0 ? candidate.slice(0, end) : candidate;

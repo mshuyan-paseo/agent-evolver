@@ -318,7 +318,15 @@ function childOutput(
 // through the existing per-line pass below unchanged.
 const URL_TOKEN_TERMINATOR = /[\s"<>\u2026]/;
 // Already-redacted URL tokens must pass through untouched so cleanDetail stays idempotent.
-const EMBEDDED_URL_PLACEHOLDER = /\[邮箱已隐藏\]|\[REDACTED(?::[^\]]*)?\]|\[redacted\]|<(?:email|redacted|HOME|PATH|HOST_PATH|INTERNAL_HOST|IP|REDACTED:[^>]+)>|\[来源地址\]/;
+// 240-G-r3必修-1: this is an anchored whole-token shape, never an unanchored "contains a
+// placeholder somewhere" exemption: raw userinfo/control gaps are always sanitized even when a
+// path, query or fragment contains a placeholder (for example `.../[REDACTED]`).
+const REDACTED_URL_MARK_SOURCE = String.raw`(?:\[邮箱已隐藏\]|\[REDACTED(?::[^\]\s]+)?\]|\[redacted\]|<(?:email|redacted|HOME|PATH|HOST_PATH|INTERNAL_HOST|IP|REDACTED:[^>\s]+)>|\[来源地址\])`;
+const TRUSTED_REDACTED_URL_TOKEN = new RegExp(
+  String.raw`^[A-Za-z][A-Za-z0-9+.-]*:[\/\\]*${REDACTED_URL_MARK_SOURCE}(?:@[A-Za-z0-9._~%\-\[\]:]+)?(?:[\/?#][^\s"<>\u2026]*)?$`,
+);
+const isTrustedRedactedUrlToken = (raw: string): boolean =>
+  !/[\t\r\n]/.test(raw) && TRUSTED_REDACTED_URL_TOKEN.test(raw);
 const URL_SCHEME_CONTROL_GAP = String.raw`[\t\r\n]*`;
 const urlSchemeWithControlGaps = (word: string): string =>
   [...word].map((letter) => letter + URL_SCHEME_CONTROL_GAP).join("");
@@ -327,17 +335,50 @@ const EMBEDDED_URL_START = new RegExp(
   "gi",
 );
 
+// 240-G-r3修复引入R1: only continue across CR/LF while the break is genuinely inside an unclosed
+// userinfo/credential structure. A completed host (dot-labelled, bracketed IPv6), an already
+// closed userinfo (`@` in the prefix), or a numeric `:port` prefix never continues; nor does a
+// next line that starts with `@` (ordinary mention/e-mail continuation).
+function closedHostOrPortPrefix(authoritySoFar: string): boolean {
+  const compact = authoritySoFar.replace(/[\t\r\n]/g, "");
+  if (!compact) return false;
+  if (compact.includes("@") || compact.includes("]") || compact.includes(".")) return true;
+  const colon = compact.lastIndexOf(":");
+  if (colon < 0) return false;
+  const suffix = compact.slice(colon + 1);
+  return suffix.length > 0 && /^\d+$/.test(suffix);
+}
+
+function unclosedUserinfoPasswordPrefix(authoritySoFar: string): boolean {
+  const compact = authoritySoFar.replace(/[\t\r\n]/g, "");
+  if (!compact || compact.includes("@") || compact.includes("]") || compact.includes(".")) return false;
+  const colon = compact.lastIndexOf(":");
+  if (colon < 0) return false;
+  const suffix = compact.slice(colon + 1);
+  return suffix.length === 0 || !/^\d+$/.test(suffix);
+}
+
 function lineBreakContinuesUserinfo(value: string, pos: number, special: boolean, authoritySoFar: string): boolean {
   let i = pos;
   while (i < value.length && (value[i] === "\t" || value[i] === "\r" || value[i] === "\n")) i += 1;
-  const segmentStart = i;
-  let hasColon = false;
+  // Never treat a next line beginning with @ as part of this URL (e.g. `https://host\n@alice`).
+  if (i >= value.length || value[i] === "@") return false;
+  let colonIndex = -1;
   for (; i < value.length; i += 1) {
     const ch = value[i]!;
     if (ch === "\t" || ch === "\r" || ch === "\n") continue;
-    if (ch === "@") return hasColon || i === segmentStart || authoritySoFar.includes(":") || authoritySoFar.includes("@");
+    if (ch === "@") {
+      if (colonIndex >= 0) {
+        // `:80@example.com` / `:443@alice` style mention continuation is not userinfo.
+        const afterColon = value.slice(colonIndex + 1, i).replace(/[\t\r\n]/g, "");
+        if (afterColon.length > 0 && /^\d+$/.test(afterColon)) return false;
+        return !closedHostOrPortPrefix(authoritySoFar);
+      }
+      // Continuation has no colon: only a prefix already inside `user:partial-password` may join.
+      return unclosedUserinfoPasswordPrefix(authoritySoFar);
+    }
     if (ch === "/" || ch === "?" || ch === "#" || (special && ch === "\\") || URL_TOKEN_TERMINATOR.test(ch)) return false;
-    if (ch === ":") hasColon = true;
+    if (ch === ":" && colonIndex < 0) colonIndex = i;
   }
   return false;
 }
@@ -359,20 +400,39 @@ function scanUrlTokenEnd(value: string, start: number, special: boolean): number
   return i;
 }
 
+// ssh/git transport usernames (for example `git@github.com`) are ordinary non-secret URL shape;
+// preserve them byte-for-byte when no password/query/fragment is present.
+const isTransportUsernameOnlyUrl = (url: URL): boolean =>
+  /^(?:ssh|git):$/i.test(url.protocol) && Boolean(url.username) && !url.password && !url.search && !url.hash;
+
 function sanitizeMatchedUrlToken(raw: string, preceding: string): string {
-  const closingQuote = preceding === "'" ? raw.lastIndexOf("'") : -1;
-  const suffix = closingQuote >= 0 && /^[,;:.)\]]*$/.test(raw.slice(closingQuote + 1))
-    ? raw.slice(closingQuote) : /[,;:.)\]]+$/.exec(raw)?.[0] ?? "";
+  const suffix = trailingUrlSuffix(raw, preceding);
   const address = raw.slice(0, raw.length - suffix.length);
   try {
     const url = new URL(address);
-    if (!url.username && !url.password && !url.search && !url.hash) return raw;
+    if ((!url.username && !url.password && !url.search && !url.hash) || isTransportUsernameOnlyUrl(url)) return raw;
     url.username = url.password = url.search = url.hash = "";
     return url.href + suffix;
   } catch {
-    if (/\[邮箱已隐藏\]|\[REDACTED\]|\[redacted\]|<email>|<redacted>|\[来源地址\]/.test(address)) return raw;
+    if (isTrustedRedactedUrlToken(address)) return raw;
     return "[来源地址]" + suffix;
   }
+}
+
+/** Trailing punctuation belongs to the sentence, except a `]` closing a redaction placeholder. */
+function trailingUrlSuffix(raw: string, preceding: string): string {
+  const closingQuote = preceding === "'" ? raw.lastIndexOf("'") : -1;
+  if (closingQuote >= 0 && /^[,;:.)\]]*$/.test(raw.slice(closingQuote + 1))) return raw.slice(closingQuote);
+  const protectedPlaceholder = /(?:\[(?:邮箱已隐藏|REDACTED(?::[^\]\s]+)?|redacted|来源地址)\]|<(?:email|redacted|HOME|PATH|HOST_PATH|INTERNAL_HOST|IP|REDACTED:[^>\s]+)>)(?=[,;:.)\]]*$)/.exec(raw);
+  const protectedEnd = protectedPlaceholder ? protectedPlaceholder.index + protectedPlaceholder[0].length : -1;
+  let suffixStart = raw.length;
+  while (suffixStart > 0) {
+    const ch = raw[suffixStart - 1]!;
+    if (!",;:.)]".includes(ch)) break;
+    if (ch === "]" && suffixStart === protectedEnd) break;
+    suffixStart -= 1;
+  }
+  return raw.slice(suffixStart);
 }
 
 function sanitizeEmbeddedUrls(value: string): string {
@@ -390,7 +450,7 @@ function sanitizeEmbeddedUrls(value: string): string {
     EMBEDDED_URL_START.lastIndex = end;
     out += value.slice(last, start);
     const legacyCanonical = /^(?:https?|ssh|git|file):\/\/$/i.test(prefix) && !/[\t\r\n]/.test(raw);
-    out += legacyCanonical || EMBEDDED_URL_PLACEHOLDER.test(raw)
+    out += legacyCanonical || isTrustedRedactedUrlToken(raw)
       ? raw : sanitizeMatchedUrlToken(raw, start > 0 ? value[start - 1]! : "");
     last = end;
   }
@@ -428,12 +488,10 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     // R3: the cap marker "…" terminates a URL token; credential-less addresses are kept
     // verbatim (no href normalization) so re-redacting a capped fragment is idempotent.
     return line.replace(/\b(?:https?|ssh|git|file):\/\/(?:(?!(?:https?|ssh|git|file):\/\/)[^\s"<>\u2026])+/gi, (address: string, offset: number) => {
-      const closingQuote = line[offset - 1] === "'" ? address.lastIndexOf("'") : -1;
-      const suffix = closingQuote >= 0 && /^[,;:.)\]]*$/.test(address.slice(closingQuote + 1))
-        ? address.slice(closingQuote) : /[,;:.)\]]+$/.exec(address)?.[0] ?? "";
+      const suffix = trailingUrlSuffix(address, line[offset - 1] ?? "");
       try {
         const url = new URL(address.slice(0, address.length - suffix.length));
-        if (!url.username && !url.password && !url.search && !url.hash) return address;
+        if ((!url.username && !url.password && !url.search && !url.hash) || isTransportUsernameOnlyUrl(url)) return address;
         url.username = url.password = url.search = url.hash = "";
         return url.href + suffix;
       } catch {
@@ -499,6 +557,24 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     }
   }
   if (known) out = out.replace(known, "[来源地址]");
+  // 240-G-r3修复引入R1: ordinary ssh/git transport usernames (`ssh://git@github.com`) are kept
+  // byte-for-byte, but the shared funnel treats `git@github.com` as an e-mail. Shield only the
+  // `username@` authority slice so network/host/path rules still run, then restore it exactly.
+  const transportUserinfoShields: string[] = [];
+  out = out.replace(/(?<![A-Za-z0-9+._-])(?:ssh|git):\/\/[^\s"'<>\u2026]+/gi, (token) => {
+    try {
+      const url = new URL(token);
+      if (!isTransportUsernameOnlyUrl(url)) return token;
+      const authorityStart = token.indexOf("://") + 3;
+      const at = token.lastIndexOf("@");
+      if (at <= authorityStart) return token;
+      const mark = `\uE200${transportUserinfoShields.length.toString(36)}\uE201`;
+      transportUserinfoShields.push(token.slice(authorityStart, at + 1));
+      return token.slice(0, authorityStart) + mark + token.slice(at + 1);
+    } catch {
+      return token;
+    }
+  });
   out = out.replace(/[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi, "[来源地址]");
   // Dispatch 229-1: the single shared funnel owns the final redaction and cap. AE declares its
   // internal/private network policy explicitly; there is no repo-local post pass or manual slice.
@@ -519,6 +595,9 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     maxLength: 800,
     truncationMarker: "…",
   });
+  for (const [index, value] of transportUserinfoShields.entries()) {
+    out = out.replaceAll(`\uE200${index.toString(36)}\uE201`, value);
+  }
   return out.trim();
 }
 

@@ -235,6 +235,28 @@ test("240-G-r2 [D1]: noncanonical credential-bearing repository URLs are rejecte
   assert.doesNotMatch(JSON.stringify(after), /CANARYUSER|CANARYPASS|CANARYQUERY|CANARYFRAG/);
 });
 
+test("240-G-r3 [S2]: unparseable special-scheme :+@ credential URLs fail closed before any argv forwarding", async t => {
+  const { opts, calls } = await fixture(t, true, false);
+  const saved = await bridge.saveEvolverPluginConfig({ source: { remoteUrl: remote, branch: "next" } }, opts);
+  assert.equal(saved.ok, true);
+  const before = await calls();
+  for (const remoteUrl of [
+    "https://user:CANARYPASS240G\\@example.invalid/org/rules.git",
+    "http://user:CANARYPASS240G\\@example.invalid/rules.git",
+    "HTTPS://user:CANARYPASS240G\\@example.invalid/org/rules.git",
+  ]) {
+    const rejected = await bridge.saveEvolverPluginConfig({ source: { remoteUrl, branch: "main" } }, opts);
+    assert.equal(rejected.ok, false, `unparseable :+@ URL must fail closed before forwarding: ${JSON.stringify(remoteUrl)}`);
+    assert.doesNotMatch(JSON.stringify(rejected), /CANARYPASS240G/);
+  }
+  const after = await calls();
+  assert.deepEqual(after.slice(0, before.length), before);
+  for (const argv of after.slice(before.length)) {
+    assert.deepEqual(argv, ["config", "--capabilities"], "malformed private URL must not be forwarded to child argv");
+  }
+  assert.doesNotMatch(JSON.stringify(after), /CANARYPASS240G/);
+});
+
 test("whole restore forwards preview binding; single release revert never falls through to --to", async t => {
   const { opts, calls } = await fixture(t);
   assert.equal((await bridge.runEvolverReleaseRollback({ operation: "revert", revertTag: "v1.0.1", reason: "test" }, opts)).ok, true);

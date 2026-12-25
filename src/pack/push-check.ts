@@ -56,7 +56,17 @@ const SCP_DNS_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 // before any host token is named (mixed/lowercase variants such as `AKIAios…`, `SK-PROJ-…`,
 // `AIza…` are otherwise structurally valid LDH hosts). This is only a narrow fail-closed prefix
 // precheck; the shared master remains the semantic credential authority for full token shapes.
-const SUSPECTED_CREDENTIAL_HOST_PREFIX = /^(?:akia|asia|aiza|gh[pousr]_|github_pat_|glpat-|sk-|xox[baprs]-|xapp-|eyj)/i;
+// 240-G-r3 S1: xox[a-z]- covers every xox* variant (xoxb/xoxc/xoxd/xoxe/xoxz…), and the same
+// precheck applies at every `.` or `-` sublabel boundary inside the host.
+const SUSPECTED_CREDENTIAL_HOST_PREFIX = /^(?:akia|asia|aiza|gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|xapp-|eyj)/i;
+const hasSuspectedCredentialHostPrefix = (candidate: string): boolean => {
+  if (SUSPECTED_CREDENTIAL_HOST_PREFIX.test(candidate)) return true;
+  for (let i = 0; i < candidate.length - 1; i += 1) {
+    const ch = candidate[i];
+    if ((ch === "." || ch === "-") && SUSPECTED_CREDENTIAL_HOST_PREFIX.test(candidate.slice(i + 1))) return true;
+  }
+  return false;
+};
 // Single shared redaction invocation for remote display/gates. Network masking is deliberately
 // NOT enabled here: valid private/internal hostnames and IP literals must remain host tokens.
 const REMOTE_CREDENTIAL_REDACTION = {
@@ -82,7 +92,7 @@ const REMOTE_CREDENTIAL_REDACTION = {
  */
 function isSafeScpHostToken(candidate: string): boolean {
   if (!hasSafeScpHostShape(candidate)) return false;
-  if (SUSPECTED_CREDENTIAL_HOST_PREFIX.test(candidate)) return false;
+  if (hasSuspectedCredentialHostPrefix(candidate)) return false;
   return redactPrivateText(candidate, REMOTE_CREDENTIAL_REDACTION) === candidate;
 }
 
