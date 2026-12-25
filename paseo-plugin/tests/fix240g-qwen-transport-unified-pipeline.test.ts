@@ -53,7 +53,8 @@ test("240-G-qwen [必修-2a]: non-whitelisted transport usernames on private hos
     },
     {
       raw: "fatal: ssh://deploy@127.0.0.1/home/alice/private/rules.git failed",
-      expected: "fatal: ssh://[REDACTED]@<IP>~ failed",
+      // 240-G-qwen r2: 私网终态整体隐藏 host+path（含 home 私径），不再经母版归一为 ~。
+      expected: "fatal: ssh://[REDACTED]@<IP>[路径已隐藏] failed",
       forbidden: ["deploy@", "127.0.0.1", "/home/alice"],
     },
     {

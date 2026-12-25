@@ -132,11 +132,15 @@ export function secretRedactRegexes(): RegExp[] {
 // to findUrlCredentialSpans, so the exported view and runtime contains/redact/lint/collector can
 // never diverge again (backslash passwords, trailing raw spaces and pseudo-hosts included).
 const URL_CONTROL_CHARS = /[\t\r\n]/g;
-const URL_ANY_SCHEME_SOURCE = String.raw`[A-Za-z](?:[\t\r\n]*[A-Za-z0-9+.-])*[\t\r\n]*:`;
 
-/** Inert source marker: the delegating matcher has no finite-automaton source. Direct matching
- * must go through the instance (exec/test/match/replace/matchAll), never `new RegExp(source)`. */
-const URL_USERINFO_DELEGATE_SOURCE = "(?:url-userinfo-delegate)";
+/**
+ * 240-G-qwen r2 修复引入F1: a REAL, valid compatibility pattern passed to `super()` so that standard
+ * RegExp clones — `new RegExp(URL_USERINFO_RE)` and `new RegExp(URL_USERINFO_RE.source, flags)` —
+ * genuinely match standard/common credential URLs instead of silently never matching an inert marker.
+ * The exported instance itself still delegates every operation to findUrlCredentialSpans (the single
+ * runtime authority); this source is only the native-clone compatibility view.
+ */
+const URL_USERINFO_COMPAT_SOURCE = String.raw`(?<![A-Za-z0-9+._-])[A-Za-z][A-Za-z0-9+.-]*:[\/\\\t\r\n]*[^\s/?#@:]+:[^\s/?#@]*@[^\s/?#]+`;
 
 function urlUserinfoMatchArray(text: string, span: UrlCredentialSpan): RegExpExecArray {
   const result = [
@@ -161,6 +165,11 @@ function expandUrlUserinfoReplacement(replacement: string, text: string, span: U
     if (next === "&") { out += full; i += 1; continue; }
     if (next === "`") { out += text.slice(0, span.start); i += 1; continue; }
     if (next === "'") { out += text.slice(span.end); i += 1; continue; }
+    if (next === "0") {
+      // O1: two-digit `$01`/`$02` expand to capture groups 1/2 exactly like a native RegExp.
+      const d = replacement[i + 2];
+      if (d === "1" || d === "2") { out += d === "1" ? prefix : password; i += 2; continue; }
+    }
     if (next >= "1" && next <= "9") {
       const after = replacement[i + 2];
       const twoDigit = after !== undefined && after >= "0" && after <= "9" ? Number(next + after) : NaN;
@@ -182,7 +191,7 @@ function expandUrlUserinfoReplacement(replacement: string, text: string, span: U
  * global/sticky `lastIndex` reset/advance semantics match a native RegExp.
  */
 export class UrlUserinfoRegExp extends RegExp {
-  constructor(pattern: string | RegExp = URL_USERINFO_DELEGATE_SOURCE, flags = "gi") {
+  constructor(pattern: string | RegExp = URL_USERINFO_COMPAT_SOURCE, flags = "gi") {
     super(typeof pattern === "string" ? pattern : pattern.source, flags);
   }
   override exec(input: string): RegExpExecArray | null {
@@ -190,7 +199,8 @@ export class UrlUserinfoRegExp extends RegExp {
     const spans = findUrlCredentialSpans(text);
     const from = this.global || this.sticky ? this.lastIndex : 0;
     const span = spans.find((candidate) => (this.sticky ? candidate.start === from : candidate.start >= from));
-    if (!span) { if (this.global) this.lastIndex = 0; return null; }
+    // O1: a failed global OR sticky match resets lastIndex to 0 (native RegExpBuiltinExec).
+    if (!span) { if (this.global || this.sticky) this.lastIndex = 0; return null; }
     if (this.global || this.sticky) this.lastIndex = span.end;
     return urlUserinfoMatchArray(text, span);
   }
@@ -207,10 +217,14 @@ export class UrlUserinfoRegExp extends RegExp {
   }
   override [Symbol.search](input: string): number {
     const spans = findUrlCredentialSpans(String(input));
+    // O1: sticky search only attempts a match at position 0 (String.search resets lastIndex to 0).
+    if (this.sticky) return spans.some((span) => span.start === 0) ? 0 : -1;
     return spans.length > 0 ? spans[0]!.start : -1;
   }
   override [Symbol.replace](input: string, replacement: string | ((substring: string, ...args: any[]) => string)): string {
     const text = String(input);
+    // O1: a global replace starts from 0 and leaves lastIndex = 0 (native semantics).
+    if (this.global) this.lastIndex = 0;
     const spans = findUrlCredentialSpans(text);
     const active = this.global ? spans : spans.slice(0, 1);
     if (active.length === 0) return text;
@@ -231,9 +245,11 @@ export class UrlUserinfoRegExp extends RegExp {
   override [Symbol.matchAll](input: string): RegExpStringIterator<RegExpMatchArray> {
     if (!this.global) throw new TypeError("UrlUserinfoRegExp[Symbol.matchAll] requires the global flag");
     const text = String(input);
-    const spans = findUrlCredentialSpans(text);
+    // O1: matchAll honours the initial lastIndex, skipping spans that start before it.
+    const from = this.lastIndex;
+    const spans = findUrlCredentialSpans(text).filter((span) => span.start >= from);
     let index = 0;
-    return {
+    return ({
       [Symbol.iterator]() { return this; },
       next(): IteratorResult<RegExpMatchArray> {
         if (index >= spans.length) return { done: true, value: undefined as never };
@@ -242,12 +258,14 @@ export class UrlUserinfoRegExp extends RegExp {
         return { done: false, value: urlUserinfoMatchArray(text, span) };
       },
       [Symbol.dispose]() { /* nothing to release: spans are a plain snapshot */ },
-    };
+      get [Symbol.toStringTag]() { return "RegExp String Iterator"; },
+    }) as unknown as RegExpStringIterator<RegExpMatchArray>;
   }
 }
 
-/** Exported direct-matcher view (global, case-insensitive) delegating to findUrlCredentialSpans. */
-export const URL_USERINFO_RE = new UrlUserinfoRegExp(URL_USERINFO_DELEGATE_SOURCE, "gi");
+/** Exported direct-matcher view (global, case-insensitive) delegating to findUrlCredentialSpans. Its
+ * `.source` is a real compatibility pattern so standard RegExp clones match credentials (F1). */
+export const URL_USERINFO_RE = new UrlUserinfoRegExp(URL_USERINFO_COMPAT_SOURCE, "gi");
 
 /** Present userinfo in canonical `scheme://username:` shape without split controls. */
 function canonicalUrlUserinfoPrefix(prefix: string): string {
@@ -259,7 +277,6 @@ function canonicalUrlUserinfoPrefix(prefix: string): string {
 }
 
 const URL_TEXT_TERMINATOR = /[\s"<>\u2026]/;
-const URL_SCHEME_START_RE = new RegExp(String.raw`(?<![A-Za-z0-9+._-])${URL_ANY_SCHEME_SOURCE}`, "g");
 
 const compactAuthority = (authoritySoFar: string): string => authoritySoFar.replace(URL_CONTROL_CHARS, "");
 
@@ -311,8 +328,14 @@ function readCredentialHostToken(text: string, start: number): string | null {
   if (!token) return null;
   const maskedPercent = token.replace(/%[0-9A-Fa-f]{2}/g, "A");
   if (!/[A-Za-z0-9]|[^\x00-\x7F]/.test(maskedPercent)) return null;
+  // 240-G-qwen r2 必修G: strip an RFC 6874 zone-id (`%25eth0` / `%eth0`) before WHATWG validation,
+  // which rejects it, but keep the full original token as the host. `[aaa%25zzz]` still fails because
+  // the zone-less body is not a valid IPv6 literal.
+  const validateToken = token.startsWith("[")
+    ? token.replace(/(?:%25|%)[A-Za-z0-9._-]+\]$/, "]")
+    : token;
   try {
-    const parsed = new URL("http://" + token);
+    const parsed = new URL("http://" + validateToken);
     if (!parsed.hostname) return null;
     const normalized = parsed.hostname.replace(/^\[|\]$/g, "");
     if (!/[A-Za-z0-9]|[^\x00-\x7F]/.test(normalized)) return null;
@@ -473,15 +496,80 @@ interface UrlCredentialSpan {
   end: number;
 }
 
+/**
+ * 240-G-qwen r2 必修F: an unclosed password may legitimately contain the authority/path separators
+ * `/ ? #` (and, for special schemes, `\`). From just after such a separator, probe right on the same
+ * physical line for an `@<valid host>` without crossing whitespace, line ends or JSON structural
+ * boundaries; backslash runs obey the JSON `\"` odd/even escape parity so an unescaped closing quote
+ * still terminates the candidate. A hit means the separator is part of the password, not a terminator.
+ */
+function controlledSeparatorContinuation(text: string, pos: number, authorityStart: number): boolean {
+  const prefix = compactAuthority(text.slice(authorityStart, pos));
+  if (!authorityPasswordStage(prefix)) return false;
+  let i = pos;
+  while (i < text.length) {
+    const c = text[i]!;
+    if (c === "\r" || c === "\n" || c === " " || c === "\t") return false;
+    if (c === "{" || c === "}" || c === "[" || c === "]") return false;
+    if (c === "\\") {
+      let runEnd = i;
+      while (runEnd < text.length && text[runEnd] === "\\") runEnd += 1;
+      const run = runEnd - i;
+      if (text[runEnd] === '"') {
+        if (run % 2 === 0) return false;   // unescaped JSON closing quote
+        i = runEnd + 1;                     // escaped quote stays inside the password
+        continue;
+      }
+      i = runEnd;                           // backslash run is password content
+      continue;
+    }
+    if (c === '"') return false;
+    if (c === "@" && isValidCredentialHostAt(text, i + 1)) return true;
+    i += 1;
+  }
+  return false;
+}
+
+/**
+ * 240-G-qwen r2 建议J: strict O(n) scheme-start discovery. Scan once for `:` and, for each, walk left
+ * a BOUNDED number of characters (schemes are short) validating scheme letters/digits/`+.-` with
+ * optional tab/CR/LF gaps. Long control-gap runs WITHOUT a colon cost a single linear pass instead of
+ * the former per-position backtracking regex (which was O(n²)).
+ */
+function findSchemeStartsLinear(text: string): Array<{ index: number; schemeRaw: string; colonEnd: number }> {
+  const out: Array<{ index: number; schemeRaw: string; colonEnd: number }> = [];
+  const n = text.length;
+  const isCtrl = (c: string): boolean => c === "\t" || c === "\r" || c === "\n";
+  const isScheme = (c: string): boolean => /[A-Za-z0-9+.-]/.test(c);
+  for (let i = 0; i < n; i += 1) {
+    if (text[i] !== ":") continue;
+    let j = i - 1;
+    let budget = 64;
+    while (j >= 0 && budget > 0 && isCtrl(text[j]!)) { j -= 1; budget -= 1; }
+    if (j < 0 || !isScheme(text[j]!)) continue;
+    const last = j;
+    let k = j;
+    while (k >= 0 && budget > 0) {
+      const c = text[k]!;
+      if (isScheme(c) || isCtrl(c)) { k -= 1; budget -= 1; } else break;
+    }
+    let start = k + 1;
+    while (start <= last && isCtrl(text[start]!)) start += 1;
+    if (start > last || !/[A-Za-z]/.test(text[start]!)) continue;
+    if (start > 0 && /[A-Za-z0-9+._-]/.test(text[start - 1]!)) continue;
+    out.push({ index: start, schemeRaw: text.slice(start, i + 1), colonEnd: i + 1 });
+  }
+  return out;
+}
+
 function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
   const spans: UrlCredentialSpan[] = [];
-  const re = new RegExp(URL_SCHEME_START_RE.source, "g");
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(text))) {
-    const schemeRaw = match[0].replace(URL_CONTROL_CHARS, "");
-    const scheme = schemeRaw.slice(0, -1).toLowerCase();
+  let cursor = 0;
+  for (const { index, schemeRaw: rawScheme, colonEnd } of findSchemeStartsLinear(text)) {
+    if (index < cursor) continue;
+    const scheme = rawScheme.replace(URL_CONTROL_CHARS, "").slice(0, -1).toLowerCase();
     const special = /^(?:ftp|file|https?|wss?)$/.test(scheme);
-    let pos = re.lastIndex;
+    let pos = colonEnd;
     if (special) {
       while (pos < text.length && /[\/\\\t\r\n]/.test(text[pos]!)) pos += 1;
     } else {
@@ -511,16 +599,28 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
           end = runEnd + 1;
           continue;
         }
+        // 必修F: a backslash run inside an unclosed password may continue to an @<valid host>.
+        if (controlledSeparatorContinuation(text, runEnd, authorityStart)) {
+          end = runEnd;
+          continue;
+        }
         break;
       }
-      if (ch === "/" || ch === "?" || ch === "#") break;
+      if (ch === "/" || ch === "?" || ch === "#") {
+        // 必修F: these separators can be part of an unclosed password that continues to @<valid host>.
+        if (controlledSeparatorContinuation(text, end + 1, authorityStart)) {
+          end += 1;
+          continue;
+        }
+        break;
+      }
       if (URL_TEXT_TERMINATOR.test(ch)) {
         if (controlledUserinfoContinuation(text, end, authorityStart)) { end += 1; continue; }
         break;
       }
       end += 1;
     }
-    re.lastIndex = Math.max(re.lastIndex, end);
+    cursor = Math.max(cursor, end);
     const authorityRaw = text.slice(authorityStart, end);
     const lastAt = authorityRaw.lastIndexOf("@");
     if (lastAt <= 0) continue;
@@ -536,7 +636,7 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
     const passwordRaw = userinfoRaw.slice(colon + 1);
     if (passwordRaw.replace(URL_CONTROL_CHARS, "").length === 0) continue;
     spans.push({
-      start: match.index,
+      start: index,
       prefixEnd: authorityStart + colon + 1,
       passwordEnd: authorityStart + lastAt,
       end: authorityStart + lastAt + 1,

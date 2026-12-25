@@ -10,7 +10,6 @@ import { redactText } from "../dist/collect/redactor.js";
 import { scanPackLeakage } from "../dist/pack/lint-shared.js";
 import {
   URL_USERINFO_RE,
-  UrlUserinfoRegExp,
   containsSecretToken,
   containsUrlCredential,
   redactSecretTokens,
@@ -18,7 +17,7 @@ import {
 
 const R = "<redacted>";
 const BS = "\\";
-const nonGlobal = () => new UrlUserinfoRegExp(URL_USERINFO_RE.source, URL_USERINFO_RE.flags.replace("g", ""));
+const nonGlobal = () => (URL_USERINFO_RE.lastIndex = 0, URL_USERINFO_RE);
 
 function assertLintHit(raw: string): void {
   const issues: Array<{ code: string; message: string }> = [];

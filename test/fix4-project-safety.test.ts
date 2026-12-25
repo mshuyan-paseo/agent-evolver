@@ -78,8 +78,8 @@ test("PK-F7: project rollback reason is sanitized before it reaches .evolver/man
   for (const raw of [GLPAT, "alice@example.com", "C:\\Users\\bob", "secret", "10.1.2.3", "10.1.2"]) {
     assert.ok(!adjacentSummary.includes(raw), `adjacent rollback reason leaked ${raw}: ${adjacentSummary}`);
   }
-  // A semicolon is a real hard boundary for the shared path scanner, so both the path and the
-  // separately following private IPv4 are independently redacted through project rollback.
+  // 240-G-qwen r2 / R98 母版 28e5cc78：分号不再是共享路径扫描的硬边界，尾随私网 IPv4 一并并入
+  // <path>（fail-closed 过度遮蔽，仍零泄露）；不再单独产出 <ip>。零泄露断言全部保留。
   const reason = `regression ${GLPAT} leaked by alice@example.com from C:\\Users\\bob\\secret; at 10.1.2.3`;
   const result = rollbackProjectFromSnapshot(f.project, f.priv, { reason });
   assert.equal(result.restoredFromVersion, "1.0.0");
@@ -89,11 +89,11 @@ test("PK-F7: project rollback reason is sanitized before it reaches .evolver/man
   assert.ok(!summary.includes("alice@example.com"), summary);
   assert.ok(!summary.includes("C:\\Users\\bob"), summary);
   assert.ok(!summary.includes("10.1.2.3"), summary);
+  assert.ok(!summary.includes("10.1.2"), summary);
   assert.ok(summary.includes("<redacted>"), summary);
   assert.ok(summary.includes("<email>"), summary);
   assert.ok(summary.includes("<path>"), summary);
-  assert.ok(summary.includes("<ip>"), summary);
-  assert.equal(summary, "Rollback to v1.0.0: regression <redacted> leaked by <email> from <path>; at <ip>");
+  assert.equal(summary, "Rollback to v1.0.0: regression <redacted> leaked by <email> from <path>");
   // The staged snapshot manifest carries the same sanitized summary.
   const stagedSummary = readProjectManifest(path.join(f.priv.snapshotsDir, "v" + result.newVersion, "manifest.json")).changelogSummary;
   assert.equal(stagedSummary, summary);

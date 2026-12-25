@@ -65,7 +65,7 @@ test("240-G-r4 [修复引入1b]: shield is limited to the raw authority username
     {
       raw: "ssh://git@gitlab.internal/org/ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/repo.git",
       forbidden: ["gitlab.internal", token, "ghp_", "/org/ghp_"],
-      expected: "ssh://[REDACTED]@<INTERNAL_HOST>[路径已隐藏][REDACTED]/repo.git",
+      expected: "ssh://[REDACTED]@<INTERNAL_HOST>[路径已隐藏]",
     },
     {
       raw: "ssh://git@10.0.0.1/private/team/ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/repo.git",
@@ -109,7 +109,8 @@ test("240-G-r4 [修复引入1c]: private-host SSH redaction is idempotent and pr
     {
       raw: "fatal: ssh://git@127.0.0.1/home/alice/private/rules.git failed",
       // Shared master normalizes the home-class path under /home to "~" after masking the IP.
-      expected: "fatal: ssh://[REDACTED]@<IP>~ failed",
+      // 240-G-qwen r2: 私网终态整体隐藏 host+path（含 home 私径），不再经母版归一为 ~。
+      expected: "fatal: ssh://[REDACTED]@<IP>[路径已隐藏] failed",
       forbidden: ["127.0.0.1", "git@", "/home/alice"],
     },
     {

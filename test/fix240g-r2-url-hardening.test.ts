@@ -10,7 +10,6 @@ import { scanPackLeakage } from "../dist/pack/lint-shared.js";
 import { validateRuleAddress } from "../dist/pack/rule-credentials.js";
 import {
   URL_USERINFO_RE,
-  UrlUserinfoRegExp,
   containsSecretToken,
   redactSecretTokens,
 } from "../dist/utils/secret-patterns.js";
@@ -99,7 +98,7 @@ const D5_SAMPLES: Array<{ raw: string; secret: string }> = [
 ];
 
 test("240-G-r2 [D5]: URL credential contract catches noncanonical special schemes, controls and punctuation passwords", () => {
-  const nonGlobal = () => new UrlUserinfoRegExp(URL_USERINFO_RE.source, URL_USERINFO_RE.flags.replace("g", ""));
+  const nonGlobal = () => (URL_USERINFO_RE.lastIndex = 0, URL_USERINFO_RE);
   for (const { raw, secret } of D5_SAMPLES) {
     assert.equal(containsSecretToken(raw), true, `containsSecretToken must detect ${JSON.stringify(raw)}`);
     assert.equal(nonGlobal().test(raw), true, `URL_USERINFO_RE must detect ${JSON.stringify(raw)}`);
