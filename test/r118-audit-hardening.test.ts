@@ -12,6 +12,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { createDefaultConfig, saveConfig } from "../dist/config.js";
 import { lintPack } from "../dist/pack/lint.js";
+import { scanPackLeakage } from "../dist/pack/lint-shared.js";
 import { resolvePaths } from "../dist/paths.js";
 import { prunePackRecoveries } from "../dist/sync/recovery.js";
 import {
@@ -504,10 +505,16 @@ test("R118 RM2: legal single-letter URL schemes, URL path/query text and non-pri
   const legal = [
     "a://example.com/path",
     "A://example.com/path",
+    "a://example.com:8080/path",
     "https://example.com/a:/b",
     "https://example.com/search?q=a:/b",
+    "http://example.com/a:/b/c:/d",
     "https://github.com/org/repo",
     "http://127.0.0.1:8080/api/v1/items",
+    "8.8.8.8 1.1.1.1 93.184.216.34 2606:4700:4700::1111",
+    "172.32.0.1 192.169.1.1",
+    "https://example.com:443/path",
+    "https://example.com/foo:/bar",
     "12:30/45 3:4/5",
     "npm i pkg@1.2.3",
     "C++/Rust",
@@ -558,6 +565,310 @@ test("R118 RM2: real git tool-library record rejects extended/forward UNC and dr
   const clean = recordToolLibrary(f.config, f.paths, { tool: cleanPayload as never });
   assert.equal(clean.ok, true, clean.error ?? "");
   assert.ok(fs.existsSync(path.join(f.packDir, "tool-library", "tools", "rm2-clean-url", "PLAYBOOK.md")));
+});
+
+// ---------------------------------------------------------------------------
+// r3 residuals: JSON-decoded strings, non-ASCII drive-relative paths,
+// and URL-embedded real drive paths (zero-leak priority over broad W1 mask)
+// ---------------------------------------------------------------------------
+
+test("R118 r3 RM2: JSON-decoded strings and non-ASCII drive-relative paths are blocked across json, playbook and scripts", (t) => {
+  const packDir = rm2PackFixture(t);
+  const toolDir = path.join(packDir, "tool-library", "tools", "rm2-probe");
+  const playbook = path.join(toolDir, "PLAYBOOK.md");
+  const script = path.join(toolDir, "scripts", "probe.mjs");
+  const toolJsonPath = path.join(toolDir, "tool.json");
+  const cleanPlaybook = "# Probe\n\nSafe baseline.\n";
+  const cleanScript = "console.log('baseline');\n";
+  const cleanToolJson = fs.readFileSync(toolJsonPath, "utf8");
+  const missed: string[] = [];
+  const reset = () => {
+    fs.writeFileSync(playbook, cleanPlaybook, "utf8");
+    fs.writeFileSync(script, cleanScript, "utf8");
+    fs.writeFileSync(toolJsonPath, cleanToolJson, "utf8");
+  };
+  const expectLint = (label: string, code: string, suffix: string) => {
+    const result = lintPack(packDir);
+    if (result.ok) missed.push(`${label}: accepted (ok:true)`);
+    else if (!result.issues.some((issue) => issue.severity === "error" && issue.code === code && issue.file.endsWith(suffix))) {
+      missed.push(`${label}: expected ${code}@${suffix}, got ${JSON.stringify(result.issues.map((i) => `${i.code}@${i.file}`))}`);
+    }
+  };
+  const writeSummary = (summary: string) => {
+    fs.writeFileSync(toolJsonPath, JSON.stringify({
+      schemaVersion: 1, ...fixtureTool("rm2-probe"), scriptContents: undefined, summary,
+    }, null, 2) + "\n", "utf8");
+  };
+
+  // JSON.stringify doubles every backslash. Raw-text scanning missed all four
+  // plain serialized forms; decoded string scanning must catch every variant.
+  const jsonUncVectors: Array<[string, string]> = [
+    ["serialized extended UNC", "\\\\?\\UNC\\server\\share\\secret.txt"],
+    ["serialized mixed-case extended UNC", "\\\\?\\uNc\\SeRvEr\\Share\\secret.txt"],
+    ["serialized device UNC", "\\\\.\\UNC\\server\\share\\secret.txt"],
+    ["serialized plain UNC", "\\\\server\\share\\secret.txt"],
+  ];
+  for (const [label, value] of jsonUncVectors) {
+    reset();
+    writeSummary(value);
+    expectLint(`tool.json ${label}`, "LEAK_UNC_PATH", "tool.json");
+  }
+
+  // Raw JSON with unicode-escaped backslashes / colon: parsed value is a real
+  // UNC or real drive-relative path even though raw text has no backslash run.
+  reset();
+  const placeholder = "@@RM3_JSON_STRING@@";
+  const rawTemplate = JSON.stringify({
+    schemaVersion: 1, ...fixtureTool("rm2-probe"), scriptContents: undefined, summary: placeholder,
+  }, null, 2) + "\n";
+  const rawUnicodeUnc = "\\u005c\\u005c?\\u005cUNC\\u005cserver\\u005cshare\\u005csecret.txt";
+  assert.equal(rawUnicodeUnc.includes("\\\\"), false, "raw JSON must contain unicode escapes, not literal backslash pairs");
+  fs.writeFileSync(toolJsonPath, rawTemplate.replace(placeholder, rawUnicodeUnc), "utf8");
+  expectLint("tool.json unicode-escaped backslash UNC", "LEAK_UNC_PATH", "tool.json");
+  reset();
+  const rawUnicodeDrive = "C\\u003a中文\\u005csecret";
+  fs.writeFileSync(toolJsonPath, rawTemplate.replace(placeholder, rawUnicodeDrive), "utf8");
+  expectLint("tool.json unicode-escaped colon/backslash drive-relative path", "LEAK_PERSONAL_PATH", "tool.json");
+
+  // Non-ASCII characters immediately after the drive colon (all three carriers).
+  const nonAscii: Array<[string, string]> = [
+    ["C:项目\\secret.txt", "CJK project directory"],
+    ["C:中文\\secret", "CJK directory"],
+    ["D:数据\\secret.txt", "CJK data directory"],
+    ["C:%TEMP%\\secret.txt", "environment-token path"],
+  ];
+  for (const [value, label] of nonAscii) {
+    reset();
+    fs.writeFileSync(playbook, `# Probe\n\n${value}\n`, "utf8");
+    expectLint(`PLAYBOOK ${label}`, "LEAK_PERSONAL_PATH", "PLAYBOOK.md");
+    reset();
+    fs.writeFileSync(script, `const target = '${value.replace(/\\/g, "\\\\")}';\nconsole.log(target);\n`, "utf8");
+    expectLint(`script ${label}`, "LEAK_PERSONAL_PATH", "scripts/probe.mjs");
+    reset();
+    writeSummary(value);
+    expectLint(`tool.json ${label}`, "LEAK_PERSONAL_PATH", "tool.json");
+  }
+
+  // Arbitrary .json carrier: recursive keys AND nested string values.
+  reset();
+  const keyIssues: Parameters<typeof scanPackLeakage>[1] = [];
+  scanPackLeakage([{
+    file: "hosts/arbitrary.json",
+    text: JSON.stringify({ "\\\\?\\UNC\\fileserver\\share": { nested: "ok", "\\\\server\\share\\hidden": true } }),
+  }], keyIssues, { scope: "global", checkForbiddenTerms: false, checkNetworkLeaks: true });
+  const flaggedKeys = keyIssues.filter((issue) => issue.code === "LEAK_UNC_PATH" && issue.file === "hosts/arbitrary.json");
+  if (flaggedKeys.length === 0) missed.push(".json decoded keys: no LEAK_UNC_PATH");
+  assert.deepEqual(missed, [], "r3 RM2 leaks accepted or misclassified:\n" + missed.join("\n"));
+});
+
+test("R118 r3 W1: file URLs, double-slash drive paths and URL-embedded real drive paths are blocked in all carriers", (t) => {
+  const packDir = rm2PackFixture(t);
+  const toolDir = path.join(packDir, "tool-library", "tools", "rm2-probe");
+  const playbook = path.join(toolDir, "PLAYBOOK.md");
+  const script = path.join(toolDir, "scripts", "probe.mjs");
+  const toolJsonPath = path.join(toolDir, "tool.json");
+  const cleanPlaybook = "# Probe\n\nSafe baseline.\n";
+  const cleanScript = "console.log('baseline');\n";
+  const cleanToolJson = fs.readFileSync(toolJsonPath, "utf8");
+  const missed: string[] = [];
+  const reset = () => {
+    fs.writeFileSync(playbook, cleanPlaybook, "utf8");
+    fs.writeFileSync(script, cleanScript, "utf8");
+    fs.writeFileSync(toolJsonPath, cleanToolJson, "utf8");
+  };
+  const expectPath = (label: string, suffix: string) => {
+    const result = lintPack(packDir);
+    if (result.ok) missed.push(`${label}: accepted (ok:true)`);
+    else if (!result.issues.some((issue) => issue.code === "LEAK_PERSONAL_PATH" && issue.file.endsWith(suffix))) {
+      missed.push(`${label}: expected LEAK_PERSONAL_PATH@${suffix}, got ${JSON.stringify(result.issues.map((i) => `${i.code}@${i.file}`))}`);
+    }
+  };
+  const writeSummary = (summary: string) => {
+    fs.writeFileSync(toolJsonPath, JSON.stringify({
+      schemaVersion: 1, ...fixtureTool("rm2-probe"), scriptContents: undefined, summary,
+    }, null, 2) + "\n", "utf8");
+  };
+  const vectors = [
+    "file:///D:/PrivateProjects/acme/vault",
+    "file:///C:/secret/data/file.txt",
+    "file:///d:/private/data/file.txt",
+    "file://D:/PrivateProjects/acme/vault",
+    "C://PrivateProjects/acme/vault",
+    "c://PrivateProjects/acme/vault",
+    "https://example.com/D:/PrivateProjects/secret",
+    "https://example.com/d:/PrivateProjects/secret",
+    "https://example.com/d:/x/secret",
+    "https://example.com/redirect?to=D:/PrivateProjects/secret",
+    "https://example.com/redirect?to=d:/PrivateProjects/secret",
+    "https://example.com/redirect?to=d:/x/secret",
+    "https://example.com/a:/b/secret",
+  ];
+  for (const value of vectors) {
+    reset();
+    fs.writeFileSync(playbook, `# Probe\n\n${value}\n`, "utf8");
+    expectPath(`PLAYBOOK ${value}`, "PLAYBOOK.md");
+  }
+  for (const value of [
+    "file:///D:/PrivateProjects/acme/vault",
+    "file:///C:/secret/data/file.txt",
+    "https://example.com/D:/PrivateProjects/secret",
+    "https://example.com/redirect?to=D:/PrivateProjects/secret",
+  ]) {
+    reset();
+    fs.writeFileSync(script, `const target = '${value}';\nconsole.log(target);\n`, "utf8");
+    expectPath(`script ${value}`, "scripts/probe.mjs");
+  }
+  for (const value of [
+    "file:///D:/PrivateProjects/acme/vault",
+    "file://D:/PrivateProjects/acme/vault",
+    "C://PrivateProjects/acme/vault",
+    "https://example.com/D:/PrivateProjects/secret",
+    "https://example.com/redirect?to=D:/PrivateProjects/secret",
+  ]) {
+    reset();
+    writeSummary(value);
+    expectPath(`tool.json ${value}`, "tool.json");
+  }
+  assert.deepEqual(missed, [], "r3 W1 URL/file drive paths accepted or misclassified:\n" + missed.join("\n"));
+});
+
+test("R118 r3 RM2: real git tool-library record rejects JSON-escaped UNC, non-ASCII drive paths and URL-embedded drives with zero persistence or commit", (t) => {
+  const f = storeFixture(t, { git: true });
+  const initialHead = runGit(["rev-parse", "HEAD"], { cwd: f.packDir });
+  const missed: string[] = [];
+  type LeakCase = { id: string; payload: Record<string, unknown>; code: string; suffix: string };
+  const jsonUnc = [
+    "\\\\?\\UNC\\server\\share\\secret.txt",
+    "\\\\?\\uNc\\SeRvEr\\Share\\secret.txt",
+    "\\\\.\\UNC\\server\\share\\secret.txt",
+    "\\\\server\\share\\secret.txt",
+  ];
+  const cases: LeakCase[] = [];
+  for (const [index, summary] of jsonUnc.entries()) {
+    const id = `r3-json-unc-${index}`;
+    cases.push({ id, payload: { ...fixtureTool(id), id, summary }, code: "LEAK_UNC_PATH", suffix: "tool.json" });
+  }
+  cases.push(
+    {
+      id: "r3-cjk-playbook",
+      payload: { ...fixtureTool("r3-cjk-playbook"), id: "r3-cjk-playbook", playbook: "# 项目\n\nC:项目\\secret.txt\n" },
+      code: "LEAK_PERSONAL_PATH", suffix: "PLAYBOOK.md",
+    },
+    {
+      id: "r3-cjk-script",
+      payload: { ...fixtureTool("r3-cjk-script"), id: "r3-cjk-script", scriptContents: { "probe.mjs": "console.log('C:项目\\secret.txt');\n" } },
+      code: "LEAK_PERSONAL_PATH", suffix: "scripts/probe.mjs",
+    },
+    {
+      id: "r3-cjk-tooljson",
+      payload: { ...fixtureTool("r3-cjk-tooljson"), id: "r3-cjk-tooljson", summary: "C:中文\\secret" },
+      code: "LEAK_PERSONAL_PATH", suffix: "tool.json",
+    },
+    {
+      id: "r3-percent-playbook",
+      payload: { ...fixtureTool("r3-percent-playbook"), id: "r3-percent-playbook", playbook: "# Env\n\nC:%TEMP%\\secret.txt\n" },
+      code: "LEAK_PERSONAL_PATH", suffix: "PLAYBOOK.md",
+    },
+    {
+      id: "r3-file-playbook",
+      payload: { ...fixtureTool("r3-file-playbook"), id: "r3-file-playbook", playbook: "# File\n\nfile:///D:/PrivateProjects/acme/vault\n" },
+      code: "LEAK_PERSONAL_PATH", suffix: "PLAYBOOK.md",
+    },
+    {
+      id: "r3-file-script",
+      payload: { ...fixtureTool("r3-file-script"), id: "r3-file-script", scriptContents: { "probe.mjs": "const u = 'file:///C:/secret/data/file.txt';\nconsole.log(u);\n" } },
+      code: "LEAK_PERSONAL_PATH", suffix: "scripts/probe.mjs",
+    },
+    {
+      id: "r3-file-tooljson",
+      payload: { ...fixtureTool("r3-file-tooljson"), id: "r3-file-tooljson", summary: "file://D:/PrivateProjects/acme/vault" },
+      code: "LEAK_PERSONAL_PATH", suffix: "tool.json",
+    },
+    {
+      id: "r3-double-drive-playbook",
+      payload: { ...fixtureTool("r3-double-drive-playbook"), id: "r3-double-drive-playbook", playbook: "# Drive\n\nC://PrivateProjects/acme/vault\n" },
+      code: "LEAK_PERSONAL_PATH", suffix: "PLAYBOOK.md",
+    },
+    {
+      id: "r3-urlpath-playbook",
+      payload: { ...fixtureTool("r3-urlpath-playbook"), id: "r3-urlpath-playbook", playbook: "# URL\n\nhttps://example.com/D:/PrivateProjects/secret\n" },
+      code: "LEAK_PERSONAL_PATH", suffix: "PLAYBOOK.md",
+    },
+    {
+      id: "r3-urlquery-script",
+      payload: {
+        ...fixtureTool("r3-urlquery-script"), id: "r3-urlquery-script",
+        scriptContents: { "probe.mjs": "const u = 'https://example.com/redirect?to=D:/PrivateProjects/secret';\nconsole.log(u);\n" },
+      },
+      code: "LEAK_PERSONAL_PATH", suffix: "scripts/probe.mjs",
+    },
+    {
+      id: "r3-url-tooljson",
+      payload: { ...fixtureTool("r3-url-tooljson"), id: "r3-url-tooljson", summary: "https://example.com/redirect?to=D:/PrivateProjects/secret" },
+      code: "LEAK_PERSONAL_PATH", suffix: "tool.json",
+    },
+    {
+      id: "r3-url-short-lower",
+      payload: { ...fixtureTool("r3-url-short-lower"), id: "r3-url-short-lower", playbook: "# URL\n\nhttps://example.com/d:/x/secret\n" },
+      code: "LEAK_PERSONAL_PATH", suffix: "PLAYBOOK.md",
+    },
+  );
+  for (const item of cases) {
+    const headBefore = runGit(["rev-parse", "HEAD"], { cwd: f.packDir });
+    const result = recordToolLibrary(f.config, f.paths, { tool: item.payload as never });
+    const headAfter = runGit(["rev-parse", "HEAD"], { cwd: f.packDir });
+    if (result.ok) {
+      missed.push(`${item.id}: accepted (ok:true)`);
+    } else if (!(result.error ?? "").includes(item.code) || !(result.error ?? "").includes(item.suffix)) {
+      missed.push(`${item.id}: expected ${item.code}@${item.suffix}, got ${result.error}`);
+    }
+    if (fs.existsSync(path.join(f.packDir, "tool-library", "tools", item.id))) missed.push(`${item.id}: persisted into live pack`);
+    if (headAfter !== headBefore) missed.push(`${item.id}: created git commit ${headAfter.slice(0, 8)}`);
+  }
+  // hosts/*.json is also a serialized JSON carrier; escaped UNC and non-ASCII
+  // drive-relative text in its decoded string fields must be rejected too.
+  const hostCases = [
+    { id: "r3-host-unc", displayName: "\\\\?\\UNC\\server\\share\\secret.txt", code: "LEAK_UNC_PATH" },
+    { id: "r3-host-cjk", displayName: "C:项目\\secret.txt", code: "LEAK_PERSONAL_PATH" },
+  ];
+  for (const item of hostCases) {
+    const headBefore = runGit(["rev-parse", "HEAD"], { cwd: f.packDir });
+    const result = recordToolLibrary(f.config, f.paths, {
+      host: { hostId: item.id, displayName: item.displayName, os: "linux", hasEvolver: false, tools: [] },
+    });
+    const headAfter = runGit(["rev-parse", "HEAD"], { cwd: f.packDir });
+    if (result.ok) missed.push(`${item.id}: accepted (ok:true)`);
+    else if (!(result.error ?? "").includes(item.code) || !(result.error ?? "").includes(`${item.id}.json`)) {
+      missed.push(`${item.id}: expected ${item.code}@${item.id}.json, got ${result.error}`);
+    }
+    if (fs.existsSync(path.join(f.packDir, "tool-library", "hosts", `${item.id}.json`))) missed.push(`${item.id}: persisted into live pack`);
+    if (headAfter !== headBefore) missed.push(`${item.id}: created git commit ${headAfter.slice(0, 8)}`);
+  }
+  assert.deepEqual(missed, [], "real git pack r3 leaks accepted or misclassified:\n" + missed.join("\n"));
+  assert.equal(runGit(["rev-parse", "HEAD"], { cwd: f.packDir }), initialHead, "baseline must remain the only commit when every leak is rejected");
+  assert.equal(lintPack(f.packDir).ok, true, "live pack must remain clean after all rejected records");
+
+  // Positive control: decoded JSON and raw playbook keep legal scheme/URL/domain forms.
+  const clean = {
+    ...fixtureTool("r3-clean-url"),
+    id: "r3-clean-url",
+    summary: "a://example.com/path",
+    playbook: [
+      "# Clean URL",
+      "",
+      "A://example.com/path",
+      "a://example.com:8080/path",
+      "https://example.com/a:/b",
+      "https://example.com/search?q=a:/b",
+      "http://example.com/a:/b/c:/d",
+      "https://github.com/org/repo",
+      "public resolver 8.8.8.8",
+      "",
+    ].join("\n"),
+  };
+  const recorded = recordToolLibrary(f.config, f.paths, { tool: clean as never });
+  assert.equal(recorded.ok, true, recorded.error ?? "");
+  assert.ok(fs.existsSync(path.join(f.packDir, "tool-library", "tools", "r3-clean-url", "PLAYBOOK.md")));
 });
 
 // ---------------------------------------------------------------------------

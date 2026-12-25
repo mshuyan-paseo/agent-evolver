@@ -7,6 +7,11 @@
   - **RM2 零泄露硬门禁补全 + 可选 W1/W2**：`src/pack/lint-shared.ts` 增补盘符相对路径（`C:Users\alice\secret\x.txt` 等）、扩展/设备 UNC（`\\?\UNC\...`、`\\?\unc\...`、`\\.\UNC\...`）与正斜杠 UNC（`//fileserver/share/...`，排除 `://` scheme），并将 IPv4 链路本地 `169.254.0.0/16` 纳入 `LEAK_PRIVATE_IP`；同时排除合法单字母 URL scheme（`a://example.com`）及 URL 路径/查询中 `a:/` 文本的假阳性。PLAYBOOK、脚本正文、`tool.json` 与真实 git pack `record` 向量全拒绝且零落盘零自动提交，正常协议/非私网地址正例不误伤。
   - **验证与文档**：默认 8.3 短 `TEMP`、全局 `safe.bareRepository=explicit` 未改；根 `npm test` 主套件/serial 与插件 typecheck/单测/UI/真实浏览器/静态门禁/`release-selftest` 全部复跑通过（精确数字见 `artifacts/work-240-ae-r118/report-240-AE-r118-r2.md`，不入 Git）。`paseo-plugin/REQUIREMENTS.md` REQ-27 追加 RM1/RM2 验收与 5 条测试绑定；共享脱敏母版、生成件、R100 相关文件及根/插件版本文件零改动。
 
+- R118 r3（240-F5 终核复审 2 项阻断缺陷闪电根治；基于 `e15d572c` 追加，分支 `fix/r118-ae-audit`，版本仍 `0.14.3`，未发版；`src/tool-library/store.ts` 与已关闭的 RM1 实现零改动）：
+  - **JSON 转义与非 ASCII 盘符相对路径根治**：`src/pack/lint-shared.ts` 新增 `jsonStringValues`，对 `tool.json`、`hosts/*.json` 及任意 `.json` 载体在保留原始文本扫描的同时，对 `JSON.parse` 后递归提取的全部字符串 key/value 执行同一零泄露规则（按 code+message 去重），免疫 `\\`、`\u005c`、`\u003a` 等序列化转义；盘符相对规则放宽到合法 Unicode/非 ASCII 首字符，`C:项目\secret.txt`、`C:中文\secret`、`D:数据\...`、`C:%TEMP%\...` 在 PLAYBOOK、脚本、`tool.json`、`hosts/*.json` 与真实 git pack 全部拒绝且零落盘零提交。
+  - **修复引入的 URL 遮罩回归**：移除粗放 `maskUrlPathDriveLookalikes` 整段替换，改为 `containsWindowsDrivePath` 逐候选分类；`file:///D:/...`、`file:///C:/...`、`file://D:/...`、`C://PrivateProjects/...`、`https://example.com/D:/PrivateProjects/...` 与 `?to=D:/PrivateProjects/...`（含小写变体）全部恢复 `LEAK_PERSONAL_PATH` 拦截；仅主机形状权威段的单字母 scheme（`a://example.com/path`、`A://...`）及 http(s) 路径/查询中极窄的完整占位链 `a:/b`、`c:/d`、`?q=a:/b` 形态不误报，真实路径即使首段单字符如 `d:/x/secret` 也被拦截。协议相对 `//cdn.example.com/path` 与真实 UNC 不可安全区分，保守维持 `LEAK_UNC_PATH` 拦截并在报告说明。
+  - **验证与文档**：新增 3 条 r3 根回归（直接 lint 三载体/任意 JSON key-value/Unicode 转义、W1 全向量与真实 git pack record），先红后绿；根/插件全量、五项静态门禁与 `release-selftest` 全部复跑通过，精确数字与行号见 `artifacts/work-240-ae-r118/report-240-AE-r118-r3.md`（不入 Git）。`paseo-plugin/REQUIREMENTS.md` REQ-27 追加第 14 条验收、3 条测试绑定及 r3 变更记录；共享母版/生成件、版本/锁、`paseo-plugin.json`、`sync-model.ts`、`core-lifecycle.ts` 零改动。
+
 ## v0.14.3（2026-12-25）
 
 - 派单 258-A（R76+R85）终审权威共享脱敏母版同步、两处母版回归关闭与 v0.14.3 正式发版（仅 `agent-evolver`，根/插件统一升至 `0.14.3`；证据 `artifacts/self-check-204/redesign-229/release-ae-v0.14.3/`，不入 Git）：
