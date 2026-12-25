@@ -124,48 +124,130 @@ export function secretRedactRegexes(): RegExp[] {
     new RegExp(redactSource ?? source, flags.includes("g") ? flags : flags + "g"));
 }
 
-// WHATWG removes ASCII tab/CR/LF before parsing. Special schemes additionally accept zero, one or
-// many `/` or `\` after the colon before the authority; any legal scheme may carry control gaps
-// between its letters/colon and, for hierarchical non-special schemes, between the two `/` chars.
-// 240-G-r3必修-2/3: runtime redaction/contains/lint use an authority scanner (last `@` splits
-// userinfo from host; first `:` inside userinfo splits username/password) so `@` in either part is
-// handled per WHATWG. URL_USERINFO_RE remains the exported direct-matcher view of the same rules.
-const URL_CONTROL_GAP = String.raw`[\t\r\n]*`;
+// WHATWG removes ASCII tab/CR/LF before parsing. The runtime authority scanner
+// (findUrlCredentialSpans below) is the SINGLE source of truth for URL-embedded credentials:
+// the last `@` in the authority splits userinfo from host, the first `:` inside userinfo splits
+// username/password. 240-G-qwen 根治1: the exported URL_USERINFO_RE is no longer a parallel
+// hand-written ~500-char regex; it is a RegExp subclass whose every matching operation delegates
+// to findUrlCredentialSpans, so the exported view and runtime contains/redact/lint/collector can
+// never diverge again (backslash passwords, trailing raw spaces and pseudo-hosts included).
 const URL_CONTROL_CHARS = /[\t\r\n]/g;
-const withUrlControlGaps = (word: string): string => [...word].map((letter) => letter + URL_CONTROL_GAP).join("");
-const URL_SPECIAL_SCHEME_SOURCE = [
-  `${withUrlControlGaps("http")}s?${URL_CONTROL_GAP}:`,
-  `${withUrlControlGaps("ws")}s?${URL_CONTROL_GAP}:`,
-  `${withUrlControlGaps("ftp")}:`,
-  `${withUrlControlGaps("file")}:`,
-].join("|");
 const URL_ANY_SCHEME_SOURCE = String.raw`[A-Za-z](?:[\t\r\n]*[A-Za-z0-9+.-])*[\t\r\n]*:`;
-const URL_HIERARCHICAL_PREFIX_SOURCE = String.raw`${URL_ANY_SCHEME_SOURCE}${URL_CONTROL_GAP}\/${URL_CONTROL_GAP}\/${URL_CONTROL_GAP}`;
-const URL_USERINFO_PREFIX_SOURCE = String.raw`(?:(?:${URL_SPECIAL_SCHEME_SOURCE})[\/\\\t\r\n]*|${URL_HIERARCHICAL_PREFIX_SOURCE})`;
-const URL_USERNAME_NOCTRL_SOURCE = String.raw`(?:[^/\s:@\"{},]|[@])+`;
-const URL_USERNAME_SIMPLE_CTRL_SOURCE = String.raw`(?:[A-Za-z0-9_~%+-]|[\t\r\n])+`;
-const URL_USERNAME_TRAILING_CTRL_SOURCE = String.raw`[A-Za-z0-9._@~%+-]+[\t\r\n]+`;
-// 240-G-r4: quotes and raw ASCII spaces are legal WHATWG userinfo characters. A raw space or
-// quote is accepted only when an `@` follows on the same physical line (no newline/blank-line
-// cross), and a quote immediately followed by JSON closing punctuation is never consumed.
-const URL_PASSWORD_UNIT_SOURCE = String.raw`(?:[^/\s"\\]|[\t\r\n]|(?:[\\][\\])*[\\]"(?=[^\r\n]*@)|(?![0-9]*[\t\r\n][0-9\t\r\n]*@)"(?=[^\r\n]*@)(?![\t\r ]*[,}\]])|(?![0-9]*[ \t][0-9 \t]*@) (?=[^\r\n]*@))+`;
-const URL_HOST_UNIT_SOURCE = String.raw`(?:[A-Za-z0-9_-]|%[0-9A-Fa-f]{2}|[^\x00-\x7F])`;
-const URL_CREDENTIAL_HOST_SOURCE = String.raw`(?:\[[0-9A-Fa-f:.]+\]|${URL_HOST_UNIT_SOURCE}+(?:\.${URL_HOST_UNIT_SOURCE}+)*\.?)(?::[0-9]{1,5})?`;
-const URL_HOSTLIKE_PORT_PREFIX_SOURCE = String.raw`(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?\.)+[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?`;
-const URL_VALID_PORT_SOURCE = String.raw`(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-3][0-9]{3}|[1-5]?[0-9]{1,4})`;
-const URL_HOST_PORT_FALSE_POSITIVE_SOURCE = String.raw`(?:${URL_USERINFO_PREFIX_SOURCE})(?:[^@\s]+@)?${URL_HOSTLIKE_PORT_PREFIX_SOURCE}:${URL_VALID_PORT_SOURCE}(?:(?:[ \t]*[,;.:][ \t]*|[ \t]+|\r?\n)[^\r\n@]*[ \t]+[^\s@]+@|[\t\r\n]+@(?!localhost(?:[:/?#]|$))[A-Za-z0-9]|[ \t]*[,;.:][ \t]*[^\s@]+@|[ \t]+[^\s@]+@(?!localhost(?:[:/?#]|$)|[0-9]|\[))|(?:${URL_USERINFO_PREFIX_SOURCE})${URL_HOSTLIKE_PORT_PREFIX_SOURCE}[\t\r\n]+:${URL_VALID_PORT_SOURCE}@`;
+
+/** Inert source marker: the delegating matcher has no finite-automaton source. Direct matching
+ * must go through the instance (exec/test/match/replace/matchAll), never `new RegExp(source)`. */
+const URL_USERINFO_DELEGATE_SOURCE = "(?:url-userinfo-delegate)";
+
+function urlUserinfoMatchArray(text: string, span: UrlCredentialSpan): RegExpExecArray {
+  const result = [
+    text.slice(span.start, span.end),
+    text.slice(span.start, span.prefixEnd),
+    text.slice(span.prefixEnd, span.passwordEnd),
+  ] as unknown as RegExpExecArray;
+  result.index = span.start;
+  result.input = text;
+  result.groups = undefined;
+  return result;
+}
+
+/** String.replace-style `$` expansion for the two capture groups (prefix=1, password=2). */
+function expandUrlUserinfoReplacement(replacement: string, text: string, span: UrlCredentialSpan, full: string, prefix: string, password: string): string {
+  let out = "";
+  for (let i = 0; i < replacement.length; i += 1) {
+    const ch = replacement[i]!;
+    if (ch !== "$" || i + 1 >= replacement.length) { out += ch; continue; }
+    const next = replacement[i + 1]!;
+    if (next === "$") { out += "$"; i += 1; continue; }
+    if (next === "&") { out += full; i += 1; continue; }
+    if (next === "`") { out += text.slice(0, span.start); i += 1; continue; }
+    if (next === "'") { out += text.slice(span.end); i += 1; continue; }
+    if (next >= "1" && next <= "9") {
+      const after = replacement[i + 2];
+      const twoDigit = after !== undefined && after >= "0" && after <= "9" ? Number(next + after) : NaN;
+      if (twoDigit === 1 || twoDigit === 2) { out += twoDigit === 1 ? prefix : password; i += 2; continue; }
+      const oneDigit = Number(next);
+      if (oneDigit === 1 || oneDigit === 2) { out += oneDigit === 1 ? prefix : password; i += 1; continue; }
+    }
+    out += ch;
+  }
+  return out;
+}
 
 /**
- * URL-embedded password matcher view: `scheme://user:PASSWORD@host`, special-scheme
- * noncanonical separators, tab/CR/LF gaps in scheme/separators/userinfo, dotted/@ usernames,
- * `@` in passwords, quote passwords and controlled same-line raw-space passwords. Group 1
- * keeps the scheme, separators and username; group 2 is the complete secret password. Runtime
- * redaction uses the authority scanner below with the same detection rules.
+ * Single-source-of-truth URL userinfo matcher (240-G-qwen 根治1). Every operation delegates to the
+ * runtime authority scanner findUrlCredentialSpans, guaranteeing 100% agreement with
+ * contains/redact/lint/collector. match[0] is the credential span `scheme://user:password@`
+ * (through the `@`, host excluded — exactly the span redaction replaces); match[1] is the prefix
+ * `scheme://user:`; match[2] is the complete secret password. `instanceof RegExp` holds and the
+ * global/sticky `lastIndex` reset/advance semantics match a native RegExp.
  */
-export const URL_USERINFO_RE = new RegExp(
-  String.raw`(?<![A-Za-z0-9+._-])(?!${URL_HOST_PORT_FALSE_POSITIVE_SOURCE})(?:(?:(?:${URL_USERINFO_PREFIX_SOURCE})${URL_USERNAME_NOCTRL_SOURCE}:${URL_PASSWORD_UNIT_SOURCE})|(?:(?:${URL_USERINFO_PREFIX_SOURCE})(?:${URL_USERNAME_SIMPLE_CTRL_SOURCE}|${URL_USERNAME_TRAILING_CTRL_SOURCE}):${URL_PASSWORD_UNIT_SOURCE}))@${URL_CREDENTIAL_HOST_SOURCE}`,
-  "gi",
-);
+export class UrlUserinfoRegExp extends RegExp {
+  constructor(pattern: string | RegExp = URL_USERINFO_DELEGATE_SOURCE, flags = "gi") {
+    super(typeof pattern === "string" ? pattern : pattern.source, flags);
+  }
+  override exec(input: string): RegExpExecArray | null {
+    const text = String(input);
+    const spans = findUrlCredentialSpans(text);
+    const from = this.global || this.sticky ? this.lastIndex : 0;
+    const span = spans.find((candidate) => (this.sticky ? candidate.start === from : candidate.start >= from));
+    if (!span) { if (this.global) this.lastIndex = 0; return null; }
+    if (this.global || this.sticky) this.lastIndex = span.end;
+    return urlUserinfoMatchArray(text, span);
+  }
+  override test(input: string): boolean {
+    return this.exec(input) !== null;
+  }
+  override [Symbol.match](input: string): RegExpMatchArray | null {
+    const text = String(input);
+    if (!this.global) return this.exec(text);
+    this.lastIndex = 0;
+    const spans = findUrlCredentialSpans(text);
+    if (spans.length === 0) return null;
+    return spans.map((span) => text.slice(span.start, span.end)) as RegExpMatchArray;
+  }
+  override [Symbol.search](input: string): number {
+    const spans = findUrlCredentialSpans(String(input));
+    return spans.length > 0 ? spans[0]!.start : -1;
+  }
+  override [Symbol.replace](input: string, replacement: string | ((substring: string, ...args: any[]) => string)): string {
+    const text = String(input);
+    const spans = findUrlCredentialSpans(text);
+    const active = this.global ? spans : spans.slice(0, 1);
+    if (active.length === 0) return text;
+    let out = "";
+    let cursor = 0;
+    for (const span of active) {
+      out += text.slice(cursor, span.start);
+      const full = text.slice(span.start, span.end);
+      const prefix = text.slice(span.start, span.prefixEnd);
+      const password = text.slice(span.prefixEnd, span.passwordEnd);
+      out += typeof replacement === "function"
+        ? String(replacement(full, prefix, password, span.start, text))
+        : expandUrlUserinfoReplacement(String(replacement), text, span, full, prefix, password);
+      cursor = span.end;
+    }
+    return out + text.slice(cursor);
+  }
+  override [Symbol.matchAll](input: string): RegExpStringIterator<RegExpMatchArray> {
+    if (!this.global) throw new TypeError("UrlUserinfoRegExp[Symbol.matchAll] requires the global flag");
+    const text = String(input);
+    const spans = findUrlCredentialSpans(text);
+    let index = 0;
+    return {
+      [Symbol.iterator]() { return this; },
+      next(): IteratorResult<RegExpMatchArray> {
+        if (index >= spans.length) return { done: true, value: undefined as never };
+        const span = spans[index]!;
+        index += 1;
+        return { done: false, value: urlUserinfoMatchArray(text, span) };
+      },
+      [Symbol.dispose]() { /* nothing to release: spans are a plain snapshot */ },
+    };
+  }
+}
+
+/** Exported direct-matcher view (global, case-insensitive) delegating to findUrlCredentialSpans. */
+export const URL_USERINFO_RE = new UrlUserinfoRegExp(URL_USERINFO_DELEGATE_SOURCE, "gi");
 
 /** Present userinfo in canonical `scheme://username:` shape without split controls. */
 function canonicalUrlUserinfoPrefix(prefix: string): string {
@@ -249,10 +331,20 @@ const HOSTLIKE_PORT_PREFIX_RE = /^(?:[^@\s]+@)?(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[
 
 /**
  * Distinguish real numeric-leading passwords from `host:port` followed by prose/mention or an
- * independent e-mail. Only a dotted host-like prefix, a pure valid port 0..65535 and a sentence
- * delimiter followed by multiple words / punctuation / a single-label mention is rejected.
+ * independent e-mail. 240-G-qwen 根治2 — the single runtime authority applies three explicit
+ * semantic boundaries (the exported regex delegates here, so both engines always agree):
+ *  1. An authority whose `@host` continues directly into `/path`, `?query`, `#hash` or `:port`
+ *     (afterHost, WHATWG control gaps tolerated) is a complete credential URL — never prose.
+ *  2. Sentence punctuation glued directly to password characters (no whitespace separator) is a
+ *     real password; only punctuation FOLLOWED BY whitespace can open a prose delimiter.
+ *  3. A dotted host-like prefix + valid port (1..65535) followed by PURE whitespace and a bare
+ *     `@token` with no path is an independent mention/host, not a credential.
+ * Only a dotted host-like prefix, a pure valid port and a sentence delimiter followed by multiple
+ * words / a direct public e-mail / a single-label mention are rejected as false positives.
  */
-function isHostPortProseFalsePositive(userinfoRaw: string, hostToken: string | null): boolean {
+function isHostPortProseFalsePositive(userinfoRaw: string, hostToken: string | null, afterHost: string): boolean {
+  const tail = afterHost.replace(/^[\t\r\n]+/, "");
+  if (/^[/?#]/.test(tail) || /^:[0-9]/.test(tail)) return false;
   const firstColon = userinfoRaw.indexOf(":");
   if (firstColon < 0) return false;
   const rawPrefix = userinfoRaw.slice(0, firstColon);
@@ -263,15 +355,16 @@ function isHostPortProseFalsePositive(userinfoRaw: string, hostToken: string | n
   const portMatch = /^(\d{1,5})([\s\S]*)$/.exec(postColon);
   if (!portMatch) return false;
   if (Number(portMatch[1]!) > 65535) return false;
-  const rest = portMatch[2]!;
+  let rest = portMatch[2]!;
   if (rest.length === 0) return false;
-  if (/^[,;.:]/.test(rest)) return true;
+  if (/^[,;.:]/.test(rest)) {
+    const afterPunctuation = rest.slice(1);
+    if (!/^[\t\r\n ]/.test(afterPunctuation)) return false;
+    rest = afterPunctuation;
+  }
   if (!/^[\t\r\n ]/.test(rest)) return false;
   const trimmed = rest.replace(/^[\t\r\n ]+/, "");
-  if (trimmed.length === 0) {
-    const singleLabelMention = hostToken !== null && !/[.:[\]]/.test(hostToken) && hostToken.toLowerCase() !== "localhost";
-    return /[\r\n]/.test(rest) && singleLabelMention;
-  }
+  if (trimmed.length === 0) return hostToken !== null;
   if (/[\t\r\n ]/.test(trimmed)) return true;
   const singleLabelAfterNewline = /[\r\n]/.test(rest) && hostToken !== null && !/[.:[\]]/.test(hostToken) && hostToken.toLowerCase() !== "localhost";
   if (singleLabelAfterNewline) return true;
@@ -434,7 +527,10 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
     const hostToken = readCredentialHostToken(authorityRaw, lastAt + 1);
     if (hostToken === null) continue;
     const userinfoRaw = authorityRaw.slice(0, lastAt);
-    if (isHostPortProseFalsePositive(userinfoRaw, hostToken)) continue;
+    // 240-G-qwen 根治2: the text directly after the host decides whether this authority continues
+    // into a real URL path/query/fragment/port (credential) or ends at prose/mention (negative).
+    const hostEnd = authorityStart + lastAt + 1 + hostToken.length;
+    if (isHostPortProseFalsePositive(userinfoRaw, hostToken, text.slice(hostEnd, hostEnd + 32))) continue;
     const colon = userinfoRaw.indexOf(":");
     if (colon < 0) continue;
     const passwordRaw = userinfoRaw.slice(colon + 1);

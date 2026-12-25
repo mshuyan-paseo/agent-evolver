@@ -425,12 +425,33 @@ const isTransportUsernameOnlyUrl = (url: URL, rawAddress?: string): boolean =>
   !url.password && !url.search && !url.hash &&
   (rawAddress === undefined || transportRawUserinfo(rawAddress) !== null);
 
+/** 240-G-qwen 必修-2: any NON-whitelisted username-only transport userinfo (single `@` in the raw
+ * authority, no password colon, no query/fragment). These are routed through the SAME shield
+ * pipeline as git/hg so private hosts/IPs hide host+path on the FIRST pass with tail protection,
+ * while public hosts reach the stable stripped-userinfo terminal. */
+function aliasTransportRawUserinfo(raw: string): string | null {
+  const schemeEnd = raw.indexOf("://");
+  if (schemeEnd < 0) return null;
+  let authorityEnd = schemeEnd + 3;
+  while (authorityEnd < raw.length && !/[/?#]/.test(raw[authorityEnd]!)) authorityEnd += 1;
+  const rawAuthority = raw.slice(schemeEnd + 3, authorityEnd);
+  const at = rawAuthority.indexOf("@");
+  if (at <= 0 || rawAuthority.indexOf("@", at + 1) !== -1) return null;
+  const userinfo = rawAuthority.slice(0, at);
+  if (userinfo.includes(":")) return null;
+  if (/^(?:git|hg):?$/i.test(userinfo)) return null;
+  return userinfo;
+}
+const isAliasTransportUsernameUrl = (url: URL, rawAddress: string): boolean =>
+  TRANSPORT_PROTOCOLS.test(url.protocol) && !url.password && !url.search && !url.hash &&
+  aliasTransportRawUserinfo(rawAddress) !== null;
+
 function sanitizeMatchedUrlToken(raw: string, preceding: string): string {
   const suffix = trailingUrlSuffix(raw, preceding);
   const address = raw.slice(0, raw.length - suffix.length);
   try {
     const url = new URL(address);
-    if ((!url.username && !url.password && !url.search && !url.hash) || isTransportUsernameOnlyUrl(url, address)) return raw;
+    if ((!url.username && !url.password && !url.search && !url.hash) || isTransportUsernameOnlyUrl(url, address) || isAliasTransportUsernameUrl(url, address)) return raw;
     url.username = url.password = url.search = url.hash = "";
     return url.href + suffix;
   } catch {
@@ -512,7 +533,7 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
       const addressBase = address.slice(0, address.length - suffix.length);
       try {
         const url = new URL(addressBase);
-        if ((!url.username && !url.password && !url.search && !url.hash) || isTransportUsernameOnlyUrl(url, addressBase)) return address;
+        if ((!url.username && !url.password && !url.search && !url.hash) || isTransportUsernameOnlyUrl(url, addressBase) || isAliasTransportUsernameUrl(url, addressBase)) return address;
         url.username = url.password = url.search = url.hash = "";
         return url.href + suffix;
       } catch {
@@ -578,21 +599,23 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     }
   }
   if (known) out = out.replace(known, "[来源地址]");
-  // 240-G-r4修复引入1: ordinary whitelisted ssh/git transport usernames (`git@`, `hg@`) are
-  // protected ONLY inside the raw authority (`://` up to the first `/`, `?` or `#`). Path `@`,
-  // e-mail/token segments, private paths and internal/private hosts always pass through the
-  // shared funnel. A private-use marker replaces just the raw authority `username@`; an inert
-  // delimiter after the URL keeps shared path masking from swallowing trailing ordinary text.
-  // Restoration is conditional: only when the shared funnel left exactly that URL body unchanged
-  // do we restore the original whitelisted transport prefix; otherwise the marker becomes the
-  // ordinary redacted-userinfo placeholder.
-  interface TransportShield { marker: string; delimiter: string; original: string; schemePrefix: string; remainder: string; restoreOriginal: boolean; emptyColon: boolean; }
+  // 240-G-r4修复引入1 / 240-G-qwen 必修-2: EVERY username-only ssh/git/git+ssh/ssh+git transport
+  // userinfo — whitelisted `git@`/`hg@`, empty-password `git:@`/`hg:@`, and any non-whitelisted alias
+  // (`deploy@`, `ghp_…@`, arbitrary) — is protected ONLY inside the raw authority (`://` up to the
+  // first `/`, `?` or `#`) and routed through this ONE pipeline. Path `@`, e-mail/token segments,
+  // private paths and internal/private hosts always pass through the shared funnel. A private-use
+  // marker replaces just the raw authority `username@`; an inert delimiter after the URL keeps
+  // shared path masking from swallowing trailing ordinary text. Restoration is kind-based: only when
+  // the shared funnel left exactly that URL body unchanged do we restore a whitelisted prefix (or,
+  // for an alias, drop the userinfo to the stable public terminal); a changed private body becomes
+  // the ordinary redacted-userinfo placeholder, and empty-password userinfo is always dropped.
+  interface TransportShield { marker: string; delimiter: string; original: string; schemePrefix: string; remainder: string; kind: "whitelist" | "emptyColon" | "alias"; }
   const transportShields: TransportShield[] = [];
   let transportShieldId = 0;
   out = out.replace(/(?<![A-Za-z0-9+._-])(?:git\+ssh|ssh\+git|ssh|git):\/\/[^\s"'<>\u2026]+/gi, (token) => {
     try {
       const url = new URL(token);
-      if (!isTransportUsernameOnlyUrl(url, token)) return token;
+      if (!TRANSPORT_PROTOCOLS.test(url.protocol) || url.password || url.search || url.hash) return token;
       const schemeEnd = token.indexOf("://");
       if (schemeEnd < 0) return token;
       const authorityStart = schemeEnd + 3;
@@ -602,7 +625,14 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
       const at = rawAuthority.indexOf("@");
       if (at <= 0 || rawAuthority.indexOf("@", at + 1) !== -1) return token;
       const rawUsername = rawAuthority.slice(0, at);
-      if (!/^(?:git|hg):?$/i.test(rawUsername)) return token;
+      // 240-G-qwen 必修-2: ONE pipeline for every username-only transport userinfo — whitelisted
+      // git/hg, empty-password git:/hg:, and any non-whitelisted alias (deploy/ghp_/arbitrary).
+      // The delimiter keeps shared path masking from swallowing trailing ordinary text.
+      let kind: TransportShield["kind"];
+      if (/^(?:git|hg)$/i.test(rawUsername)) kind = "whitelist";
+      else if (/^(?:git|hg):$/i.test(rawUsername)) kind = "emptyColon";
+      else if (!rawUsername.includes(":")) kind = "alias";
+      else return token;
       let id = transportShieldId;
       let marker = `\uE200${id.toString(36)}\uE201`;
       let delimiter = `[TAILMARK${id}]`;
@@ -615,8 +645,7 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
       const original = rawAuthority.slice(0, at + 1);
       const schemePrefix = token.slice(0, authorityStart);
       const remainder = token.slice(authorityStart + at + 1);
-      const emptyColon = rawUsername.endsWith(":");
-      transportShields.push({ marker, delimiter, original, schemePrefix, remainder, restoreOriginal: !emptyColon, emptyColon });
+      transportShields.push({ marker, delimiter, original, schemePrefix, remainder, kind });
       return schemePrefix + marker + remainder + delimiter;
     } catch {
       return token;
@@ -642,16 +671,25 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     maxLength: 800,
     truncationMarker: "…",
   });
-  for (const { marker, delimiter, original, schemePrefix, remainder, restoreOriginal, emptyColon } of transportShields) {
+  for (const { marker, delimiter, original, schemePrefix, remainder, kind } of transportShields) {
     out = out.replaceAll(delimiter, "");
     const markerCount = out.split(marker).length - 1;
     if (markerCount === 0) continue;
-    let replacement = emptyColon ? "" : "[REDACTED]@";
-    if (markerCount === 1) {
-      const markerIndex = out.indexOf(marker);
-      const bodyUnchanged = out.slice(0, markerIndex).endsWith(schemePrefix) &&
-        out.slice(markerIndex + marker.length).startsWith(remainder);
-      if (bodyUnchanged && restoreOriginal) replacement = original;
+    // 240-G-qwen 必修-2 unified terminals: empty-password userinfo is always dropped; a whitelisted
+    // username is restored only when the shared funnel left the URL body byte-identical (public
+    // host); a non-whitelisted alias is dropped on an unchanged public body and becomes the
+    // ordinary redacted-userinfo placeholder when the funnel masked a private host/path.
+    let replacement: string;
+    if (kind === "emptyColon") {
+      replacement = "";
+    } else {
+      let bodyUnchanged = false;
+      if (markerCount === 1) {
+        const markerIndex = out.indexOf(marker);
+        bodyUnchanged = out.slice(0, markerIndex).endsWith(schemePrefix) &&
+          out.slice(markerIndex + marker.length).startsWith(remainder);
+      }
+      replacement = bodyUnchanged ? (kind === "whitelist" ? original : "") : "[REDACTED]@";
     }
     out = out.replaceAll(marker, replacement);
   }

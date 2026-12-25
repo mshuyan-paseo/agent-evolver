@@ -9,6 +9,7 @@ import { redactText } from "../dist/collect/redactor.js";
 import { scanPackLeakage } from "../dist/pack/lint-shared.js";
 import {
   URL_USERINFO_RE,
+  UrlUserinfoRegExp,
   containsSecretToken,
   redactSecretTokens,
 } from "../dist/utils/secret-patterns.js";
@@ -91,7 +92,7 @@ const NON_SPECIAL_CONTROL_CASES: Array<{ raw: string; expected: string }> = [
 const ALL_CONTROL_AND_AT_CASES = [...MULTI_AT_CASES, ...NON_SPECIAL_CONTROL_CASES];
 
 test("240-G-r3 [必修-2]: multi-@ URL authority masks the complete password and detects @ in username/password", () => {
-  const nonGlobal = () => new RegExp(URL_USERINFO_RE.source, URL_USERINFO_RE.flags.replace("g", ""));
+  const nonGlobal = () => new UrlUserinfoRegExp(URL_USERINFO_RE.source, URL_USERINFO_RE.flags.replace("g", ""));
   for (const { raw, expected } of MULTI_AT_CASES) {
     assert.equal(containsSecretToken(raw), true, `containsSecretToken must detect ${JSON.stringify(raw)}`);
     assert.equal(nonGlobal().test(raw), true, `URL_USERINFO_RE must detect ${JSON.stringify(raw)}`);
@@ -110,7 +111,7 @@ test("240-G-r3 [必修-2]: multi-@ URL authority masks the complete password and
 });
 
 test("240-G-r3 [必修-3]: non-special scheme letters, colon and // separators accept WHATWG control gaps across case variants", () => {
-  const nonGlobal = () => new RegExp(URL_USERINFO_RE.source, URL_USERINFO_RE.flags.replace("g", ""));
+  const nonGlobal = () => new UrlUserinfoRegExp(URL_USERINFO_RE.source, URL_USERINFO_RE.flags.replace("g", ""));
   for (const { raw, expected } of NON_SPECIAL_CONTROL_CASES) {
     assert.equal(containsSecretToken(raw), true, `containsSecretToken must detect ${JSON.stringify(raw)}`);
     assert.equal(nonGlobal().test(raw), true, `URL_USERINFO_RE must detect ${JSON.stringify(raw)}`);

@@ -26,9 +26,8 @@ test("240-G-r4 [修复引入1a]: only whitelisted fixed transport usernames surv
       assert.ok(!out.includes("deploy@"), `${name} preserved non-whitelisted username: ${JSON.stringify(out)}`);
       assert.ok(out.startsWith("clone ssh://"), `${name} lost scheme prefix: ${JSON.stringify(out)}`);
       assert.ok(out.endsWith(" failed"), `${name} lost trailing ordinary text: ${JSON.stringify(out)}`);
-      if (!out.includes("<INTERNAL_HOST>")) {
-        assert.equal(clean(out), out, `${name} public non-whitelisted username cleanup must be idempotent: ${JSON.stringify(out)}`);
-      }
+      // 240-G-qwen 必修-2: 无条件幂等断言（删除原 `if (!out.includes("<INTERNAL_HOST>"))` 跳过分支）。
+      assert.equal(clean(out), out, `${name} non-whitelisted username cleanup must be idempotent: ${JSON.stringify(out)}`);
     }
   }
   // Whitelisted standard non-secret transport usernames on public hosts remain byte-for-byte.

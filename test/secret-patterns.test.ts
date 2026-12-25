@@ -9,6 +9,7 @@ import {
   HIGH_ENTROPY_TOKEN_RE,
   SECRET_TOKEN_PATTERNS,
   URL_USERINFO_RE,
+  UrlUserinfoRegExp,
   containsSecretToken,
   redactSecretTokens,
   secretRedactRegexes,
@@ -84,7 +85,7 @@ test("lint token patterns cover GitLab/GitHub fine-grained PATs, Slack app, Basi
   assert.equal(redactSecretTokens(fullPem, () => "<S>"), "<S>");
   const url = "https://fixture-user:fixture-pass@git.example.invalid/repo.git";
   assert.equal(containsSecretToken(url), true);
-  assert.equal(new RegExp(URL_USERINFO_RE.source, "i").test(url), true);
+  assert.equal(new UrlUserinfoRegExp(URL_USERINFO_RE.source, "i").test(url), true);
   // Tokens ending in non-word characters at end of text must still be caught
   // (v053 denylist fixture: "Bearer " + "A"*13 + "~+="; no trailing \b allowed).
   const bearerTail = "Bearer " + "A".repeat(13) + "~+=";

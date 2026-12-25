@@ -62,9 +62,9 @@ test("240-G-r5 [S1]: git+ssh and ssh+git transport usernames follow the same git
       assert.ok(!first.includes(TOKEN), `${name} leaked ghp token alias username: ${JSON.stringify(first)}`);
       assert.ok(!first.includes("deploy@"), `${name} preserved arbitrary alias username: ${JSON.stringify(first)}`);
       assert.ok(first.endsWith(" failed"), `${name} lost trailing text for alias token: ${JSON.stringify(first)}`);
-      if (!first.includes("<INTERNAL_HOST>")) {
-        assert.equal(clean(first), first, `${name} public alias non-whitelisted first/second pass must be identical: ${JSON.stringify(first)}`);
-      }
+      // 240-G-qwen 必修-2: 私网首轮即隐藏主机与路径并保留尾文，首二轮无条件严格幂等（删除原
+      // `if (!first.includes("<INTERNAL_HOST>"))` 跳过分支，强制全覆盖断言）。
+      assert.equal(clean(first), first, `${name} alias first/second pass must be identical: ${JSON.stringify(first)}`);
     }
   }
 });
