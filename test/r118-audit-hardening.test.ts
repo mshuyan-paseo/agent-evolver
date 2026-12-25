@@ -176,6 +176,11 @@ function tempVictim(pathBase: string, name: string, content: string): string {
   return victim;
 }
 
+function makeDirectoryLink(target: string, linkPath: string): void {
+  fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+  fs.symlinkSync(path.resolve(target), linkPath, process.platform === "win32" ? "junction" : "dir");
+}
+
 test("R118 M1: traversal host/tool/script payloads never read, rewrite or delete outside the pack", (t) => {
   const f = storeFixture(t, { git: true });
   const recorded = recordToolLibrary(f.config, f.paths, { tool: fixtureTool() as never });
@@ -243,6 +248,115 @@ test("R118 M1: traversal host/tool/script payloads never read, rewrite or delete
   assert.ok(fs.existsSync(cliVictim), "external CLI victim must survive");
   assert.ok(!run.stdout.includes(os.tmpdir()), "CLI output must not leak staging/tmp paths");
   assert.equal(runGit(["rev-parse", "HEAD"], { cwd: f.packDir }), headBefore, "rejected requests must not create commits");
+});
+
+// ---------------------------------------------------------------------------
+// RM1 (r2 residual): pre-existing symlink/junction segments fail before mutation
+// ---------------------------------------------------------------------------
+
+test("R118 RM1: tools/<id> directory junction rejects toggle from store and real CLI without touching external tool.json", (t) => {
+  const f = storeFixture(t, { git: true });
+  const external = fs.mkdtempSync(path.join(os.tmpdir(), "evolver-r118-rm1-toggle-"));
+  t.after(() => fs.rmSync(external, { recursive: true, force: true }));
+  const toolFile = path.join(external, "tool.json");
+  const original = Buffer.from(JSON.stringify({ ...fixtureTool("evil-link"), id: "evil-link", status: "active" }, null, 2) + "\n", "utf8");
+  fs.writeFileSync(toolFile, original);
+  const liveLink = path.join(f.packDir, "tool-library", "tools", "evil-link");
+  makeDirectoryLink(external, liveLink);
+  assert.equal(fs.lstatSync(liveLink).isSymbolicLink(), true, "fixture must be a real directory link/junction");
+  const headBefore = runGit(["rev-parse", "HEAD"], { cwd: f.packDir });
+
+  const fromStore = toggleToolLibrary(f.config, f.paths, { tool: "evil-link", status: "disabled" });
+  const afterStore = fs.readFileSync(toolFile);
+  const fromCli = spawnSync(process.execPath, [path.resolve("dist/cli.js"), "tool-library", "toggle", "--tool", "evil-link", "--status", "disabled"], {
+    cwd: f.root,
+    env: { ...process.env, AGENT_EVOLVER_HOME: f.paths.evolverHome, AGENT_EVOLVER_TEST_HOME: f.paths.homeDir },
+    encoding: "utf8", timeout: 60_000, windowsHide: true,
+  });
+  const afterCli = fs.readFileSync(toolFile);
+
+  assert.equal(fromStore.ok, false, "store toggle must refuse a directory link/junction");
+  assert.match(fromStore.error ?? "", /符号链接|目录联接|symlink|junction/i, fromStore.error ?? "");
+  assert.ok(afterStore.equals(original), "external tool.json bytes must stay unchanged after store toggle");
+  assert.notEqual(fromCli.status, 0, fromCli.stderr);
+  const output = JSON.parse(fromCli.stdout) as { ok: boolean; error?: string };
+  assert.equal(output.ok, false, "real CLI toggle must refuse too");
+  assert.match(output.error ?? "", /符号链接|目录联接|symlink|junction/i, output.error);
+  assert.ok(fs.existsSync(toolFile), "external tool.json must not be deleted");
+  assert.ok(afterCli.equals(original), "external tool.json bytes must stay unchanged after CLI toggle");
+  assert.equal(JSON.parse(afterCli.toString("utf8")).status, "active");
+  assert.equal(runGit(["rev-parse", "HEAD"], { cwd: f.packDir }), headBefore, "rejected toggle must not commit");
+  assert.equal(fs.lstatSync(liveLink).isSymbolicLink(), true, "live pack link itself must remain untouched");
+});
+
+test("R118 RM1: tools/<id>/scripts junction rejects record overwrite and delete --script from store and real CLI", (t) => {
+  const f = storeFixture(t, { git: true });
+  const created = recordToolLibrary(f.config, f.paths, { tool: fixtureTool("script-link") as never });
+  assert.equal(created.ok, true, created.error ?? "");
+  const scriptsLink = path.join(f.packDir, "tool-library", "tools", "script-link", "scripts");
+  const external = fs.mkdtempSync(path.join(os.tmpdir(), "evolver-r118-rm1-scripts-"));
+  t.after(() => fs.rmSync(external, { recursive: true, force: true }));
+  const probe = path.join(external, "probe.mjs");
+  const original = Buffer.from("console.log('EXTERNAL ORIGINAL');\n", "utf8");
+  fs.rmSync(scriptsLink, { recursive: true, force: true });
+  fs.writeFileSync(probe, original);
+  makeDirectoryLink(external, scriptsLink);
+  assert.equal(fs.lstatSync(scriptsLink).isSymbolicLink(), true, "scripts fixture must be a real directory link/junction");
+  const headBefore = runGit(["rev-parse", "HEAD"], { cwd: f.packDir });
+  const probeTool = (fixtureTool("script-link") as { scripts: Array<Record<string, unknown>> }).scripts[0]!;
+  const overwrite = {
+    tool: {
+      id: "script-link",
+      scripts: [probeTool],
+      scriptContents: { "probe.mjs": "OVERWRITTEN THROUGH JUNCTION\n" },
+      playbook: "# R118 合成手册\n\n仅用于本地测试。\n",
+    },
+  };
+  const resetProbe = () => fs.writeFileSync(probe, original);
+  const readProbe = (): Buffer | null => fs.existsSync(probe) ? fs.readFileSync(probe) : null;
+
+  resetProbe();
+  const storeRecord = recordToolLibrary(f.config, f.paths, overwrite as never);
+  const afterStoreRecord = readProbe();
+  resetProbe();
+  const storeDelete = deleteToolLibrary(f.config, f.paths, { tool: "script-link", script: "probe" });
+  const afterStoreDelete = readProbe();
+  resetProbe();
+  const cliEnv = { ...process.env, AGENT_EVOLVER_HOME: f.paths.evolverHome, AGENT_EVOLVER_TEST_HOME: f.paths.homeDir };
+  const cliRecord = spawnSync(process.execPath, [path.resolve("dist/cli.js"), "tool-library", "record"], {
+    cwd: f.root, env: cliEnv, encoding: "utf8", input: JSON.stringify(overwrite), timeout: 60_000, windowsHide: true,
+  });
+  const afterCliRecord = readProbe();
+  resetProbe();
+  const cliDelete = spawnSync(process.execPath, [path.resolve("dist/cli.js"), "tool-library", "delete", "--tool", "script-link", "--script", "probe"], {
+    cwd: f.root, env: cliEnv, encoding: "utf8", timeout: 60_000, windowsHide: true,
+  });
+  const afterCliDelete = readProbe();
+
+  const linkPattern = /符号链接|目录联接|symlink|junction/i;
+  assert.equal(storeRecord.ok, false, "store record must refuse scripts junction");
+  assert.match(storeRecord.error ?? "", linkPattern, storeRecord.error ?? "");
+  assert.equal(storeDelete.ok, false, "store delete --script must refuse scripts junction");
+  assert.match(storeDelete.error ?? "", linkPattern, storeDelete.error ?? "");
+  assert.notEqual(cliRecord.status, 0, cliRecord.stderr);
+  const recordOut = JSON.parse(cliRecord.stdout) as { ok: boolean; error?: string };
+  assert.equal(recordOut.ok, false, "real CLI record must refuse scripts junction");
+  assert.match(recordOut.error ?? "", linkPattern, recordOut.error);
+  assert.notEqual(cliDelete.status, 0, cliDelete.stderr);
+  const deleteOut = JSON.parse(cliDelete.stdout) as { ok: boolean; error?: string };
+  assert.equal(deleteOut.ok, false, "real CLI delete --script must refuse scripts junction");
+  assert.match(deleteOut.error ?? "", linkPattern, deleteOut.error);
+
+  for (const [label, bytes] of [
+    ["store record", afterStoreRecord],
+    ["store delete --script", afterStoreDelete],
+    ["CLI record", afterCliRecord],
+    ["CLI delete --script", afterCliDelete],
+  ] as Array<[string, Buffer | null]>) {
+    assert.ok(bytes !== null, `${label}: external probe.mjs must still exist`);
+    assert.ok(bytes.equals(original), `${label}: external probe.mjs must stay byte-identical`);
+  }
+  assert.equal(runGit(["rev-parse", "HEAD"], { cwd: f.packDir }), headBefore, "rejected script mutations must not commit");
 });
 
 // ---------------------------------------------------------------------------
@@ -318,6 +432,132 @@ test("R118 M2: tool-library record blocks both bypasses with zero live writes an
   const clean = recordToolLibrary(f.config, f.paths, { tool: fixtureTool("clean-control") as never });
   assert.equal(clean.ok, true, clean.error ?? "");
   assert.ok(fs.existsSync(path.join(f.packDir, "tool-library", "tools", "clean-control", "PLAYBOOK.md")));
+});
+
+// ---------------------------------------------------------------------------
+// RM2 (r2 residual): extended/forward UNC, drive-relative paths, link-local IP
+// ---------------------------------------------------------------------------
+
+function rm2PackFixture(t: TestContext): string {
+  const packDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "evolver-r118-rm2-")), "pack");
+  t.after(() => fs.rmSync(path.dirname(packDir), { recursive: true, force: true }));
+  fs.cpSync(path.resolve("assets/starter-pack"), packDir, { recursive: true });
+  const toolDir = path.join(packDir, "tool-library", "tools", "rm2-probe");
+  fs.mkdirSync(path.join(toolDir, "scripts"), { recursive: true });
+  fs.writeFileSync(path.join(toolDir, "PLAYBOOK.md"), "# Probe\n\nSafe baseline.\n", "utf8");
+  fs.writeFileSync(path.join(toolDir, "scripts", "probe.mjs"), "console.log('baseline');\n", "utf8");
+  fs.writeFileSync(path.join(toolDir, "tool.json"), JSON.stringify({
+    schemaVersion: 1, ...fixtureTool("rm2-probe"), scriptContents: undefined,
+  }, null, 2) + "\n", "utf8");
+  return packDir;
+}
+
+test("R118 RM2: extended/device/forward UNC and drive-relative paths are blocked across playbook, script and tool.json", (t) => {
+  const packDir = rm2PackFixture(t);
+  const toolDir = path.join(packDir, "tool-library", "tools", "rm2-probe");
+  const playbook = path.join(toolDir, "PLAYBOOK.md");
+  const script = path.join(toolDir, "scripts", "probe.mjs");
+  const toolJsonPath = path.join(toolDir, "tool.json");
+  const cleanPlaybook = "# Probe\n\nSafe baseline.\n";
+  const cleanScript = "console.log('baseline');\n";
+  const cleanToolJson = fs.readFileSync(toolJsonPath, "utf8");
+  const vectors: Array<{ label: string; text: string; code: string }> = [
+    { label: "extended UNC", text: "\\\\?\\UNC\\fileserver\\share\\secret.txt", code: "LEAK_UNC_PATH" },
+    { label: "extended UNC lowercase", text: "\\\\?\\unc\\fileserver\\share\\secret.txt", code: "LEAK_UNC_PATH" },
+    { label: "device UNC", text: "\\\\.\\UNC\\fileserver\\share\\secret.txt", code: "LEAK_UNC_PATH" },
+    { label: "forward-slash UNC", text: "//fileserver/share/secret.txt", code: "LEAK_UNC_PATH" },
+    { label: "drive-relative backslash", text: "C:Users\\alice\\secret\\x.txt", code: "LEAK_PERSONAL_PATH" },
+    { label: "drive-relative lowercase", text: "d:PrivateProjects\\acme\\vault", code: "LEAK_PERSONAL_PATH" },
+    { label: "IPv4 link-local metadata", text: "元数据地址 169.254.169.254 不可入库", code: "LEAK_PRIVATE_IP" },
+    { label: "IPv4 link-local boundary", text: "链路本地 169.254.0.1 不可入库", code: "LEAK_PRIVATE_IP" },
+  ];
+  for (const vector of vectors) {
+    fs.writeFileSync(toolJsonPath, cleanToolJson, "utf8");
+    fs.writeFileSync(script, cleanScript, "utf8");
+    fs.writeFileSync(playbook, `# Probe\n\n${vector.text}\n`, "utf8");
+    const result = lintPack(packDir);
+    assert.equal(result.ok, false, `${vector.label} must be blocked in PLAYBOOK.md`);
+    assert.ok(result.issues.some((issue) => issue.severity === "error" && issue.code === vector.code && issue.file.endsWith("PLAYBOOK.md")),
+      `${vector.label} expected ${vector.code}: ${JSON.stringify(result.issues)}`);
+  }
+
+  // The script body and serialized tool.json fields take the same hard gate.
+  fs.writeFileSync(playbook, cleanPlaybook, "utf8");
+  fs.writeFileSync(script, "// \\\\?\\UNC\\fileserver\\share\\secret.txt\nconsole.log('leak');\n", "utf8");
+  const scriptResult = lintPack(packDir);
+  assert.equal(scriptResult.ok, false, "extended UNC in a script body must be blocked");
+  assert.ok(scriptResult.issues.some((issue) => issue.code === "LEAK_UNC_PATH" && issue.file.endsWith("scripts/probe.mjs")),
+    JSON.stringify(scriptResult.issues));
+  fs.writeFileSync(script, cleanScript, "utf8");
+  fs.writeFileSync(toolJsonPath, JSON.stringify({
+    schemaVersion: 1, ...fixtureTool("rm2-probe"), scriptContents: undefined, summary: "共享 //fileserver/share/secret.txt 不可入库",
+  }, null, 2) + "\n", "utf8");
+  const jsonResult = lintPack(packDir);
+  assert.equal(jsonResult.ok, false, "forward UNC in tool.json must be blocked");
+  assert.ok(jsonResult.issues.some((issue) => issue.code === "LEAK_UNC_PATH" && issue.file.endsWith("tool.json")),
+    JSON.stringify(jsonResult.issues));
+});
+
+test("R118 RM2: legal single-letter URL schemes, URL path/query text and non-private addresses remain allowed", (t) => {
+  const packDir = rm2PackFixture(t);
+  const toolDir = path.join(packDir, "tool-library", "tools", "rm2-probe");
+  const legal = [
+    "a://example.com/path",
+    "A://example.com/path",
+    "https://example.com/a:/b",
+    "https://example.com/search?q=a:/b",
+    "https://github.com/org/repo",
+    "http://127.0.0.1:8080/api/v1/items",
+    "12:30/45 3:4/5",
+    "npm i pkg@1.2.3",
+    "C++/Rust",
+    "HKLM\\Software\\Vendor",
+    "%LOCALAPPDATA%\\tool\\bin",
+    "地址 169.255.1.1 不是链路本地私网地址",
+  ];
+  fs.writeFileSync(path.join(toolDir, "PLAYBOOK.md"), "# Probe\n\n" + legal.join("\n") + "\n", "utf8");
+  const result = lintPack(packDir);
+  assert.equal(result.ok, true, "legal URL/text/address controls must not be over-blocked: " + JSON.stringify(result.issues));
+});
+
+test("R118 RM2: real git tool-library record rejects extended/forward UNC and drive-relative leaks with zero persistence or commit", (t) => {
+  const f = storeFixture(t, { git: true });
+  const headBefore = runGit(["rev-parse", "HEAD"], { cwd: f.packDir });
+  const leaks = [
+    { id: "rm2-ext-unc", text: "\\\\?\\UNC\\fileserver\\share\\secret.txt", code: "LEAK_UNC_PATH" },
+    { id: "rm2-forward-unc", text: "//fileserver/share/secret.txt", code: "LEAK_UNC_PATH" },
+    { id: "rm2-drive-relative", text: "C:Users\\alice\\secret\\x.txt", code: "LEAK_PERSONAL_PATH" },
+  ];
+  for (const leak of leaks) {
+    const payload = { ...fixtureTool(leak.id), id: leak.id, playbook: `# ${leak.id}\n\n${leak.text}\n` };
+    const result = recordToolLibrary(f.config, f.paths, { tool: payload as never });
+    assert.equal(result.ok, false, `${leak.id} must be rejected by zero-leak gate`);
+    assert.match(result.error ?? "", new RegExp(leak.code), `${leak.id}: ${result.error}`);
+    assert.equal(fs.existsSync(path.join(f.packDir, "tool-library", "tools", leak.id)), false, `${leak.id} must not land in live pack`);
+    assert.equal(runGit(["rev-parse", "HEAD"], { cwd: f.packDir }), headBefore, `${leak.id} must not create a commit`);
+    assert.equal(lintPack(f.packDir).ok, true, "live pack must remain clean");
+  }
+  // Residual UNC in script contents is also rejected before any record commit.
+  const scriptLeak = {
+    ...fixtureTool("rm2-script-unc"),
+    id: "rm2-script-unc",
+    scriptContents: { "probe.mjs": "// //fileserver/share/secret.txt\nconsole.log('leak');\n" },
+  };
+  const scriptResult = recordToolLibrary(f.config, f.paths, { tool: scriptLeak as never });
+  assert.equal(scriptResult.ok, false, "UNC in script contents must be rejected");
+  assert.match(scriptResult.error ?? "", /LEAK_UNC_PATH/, scriptResult.error ?? "");
+  assert.equal(fs.existsSync(path.join(f.packDir, "tool-library", "tools", "rm2-script-unc")), false);
+  assert.equal(runGit(["rev-parse", "HEAD"], { cwd: f.packDir }), headBefore);
+
+  // Positive control: a real clean record containing the legal scheme/URL text still commits normally.
+  const cleanPayload = {
+    ...fixtureTool("rm2-clean-url"),
+    id: "rm2-clean-url",
+    playbook: "# Clean URL\n\na://example.com/path\nhttps://example.com/a:/b\n",
+  };
+  const clean = recordToolLibrary(f.config, f.paths, { tool: cleanPayload as never });
+  assert.equal(clean.ok, true, clean.error ?? "");
+  assert.ok(fs.existsSync(path.join(f.packDir, "tool-library", "tools", "rm2-clean-url", "PLAYBOOK.md")));
 });
 
 // ---------------------------------------------------------------------------

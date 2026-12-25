@@ -24,7 +24,26 @@ export const SECRET_PATTERNS: ReadonlyArray<{ code: string; regex: RegExp; label
 /** Non-global view of the shared URL-embedded password matcher for lint. */
 const URL_USERINFO_TEST_RE = new RegExp(URL_USERINFO_RE.source, URL_USERINFO_RE.flags.replace("g", ""));
 
-export const PERSONAL_PATH_PATTERNS: ReadonlyArray<{ regex: RegExp; label: string }> = [
+/**
+ * R118 r2 W1: a forward-slash drive-shaped token inside an already-parsed URL
+ * path/query (for example https://host/a:/b or ?q=a:/b) is URL text, not a
+ * Windows drive path. Backslash forms and actual Windows paths outside URLs
+ * are deliberately left untouched so this only removes the over-block.
+ */
+function maskUrlPathDriveLookalikes(text: string): string {
+  return text.replace(/\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>`]+/g, (url) => {
+    const schemeEnd = url.indexOf("://") + 3;
+    const rest = url.slice(schemeEnd).replace(/(?<![A-Za-z])[A-Za-z]:\/(?!\/)/g, (match) => match[0] + "\uFF1A/");
+    return url.slice(0, schemeEnd) + rest;
+  });
+}
+
+export const PERSONAL_PATH_PATTERNS: ReadonlyArray<{
+  regex: RegExp;
+  label: string;
+  /** Optional URL-aware view used by the shared scanner before regex.test. */
+  maskBeforeTest?: (text: string) => string;
+}> = [
   { regex: /\/mnt\/host-[a-z]\//i, label: "host mount path (/mnt/host-*)" },
   { regex: /\/home\/[A-Za-z0-9._-]+\//, label: "personal Linux home path (/home/*)" },
   { regex: /\/Users\/[A-Za-z0-9._-]+\//, label: "personal macOS home path (/Users/*)" },
@@ -32,8 +51,17 @@ export const PERSONAL_PATH_PATTERNS: ReadonlyArray<{ regex: RegExp; label: strin
   // CJK text, ':' / '：', JSON punctuation or file:/// . Requiring a narrow
   // whitespace/quote prefix let equals/CJK forms bypass every shared consumer.
   // Only an immediately preceding ASCII letter is excluded so URL schemes such
-  // as https:// and ordinary words never become drive paths.
-  { regex: /(?<![A-Za-z])[A-Za-z]:[\\/]/, label: "Windows drive path (X:/)" },
+  // as https:// and ordinary words never become drive paths. R118 r2 RM2:
+  // - absolute drive paths allow one / or \ but never X:// (legal single-letter
+  //   URL schemes such as a://example.com); URL path/query lookalikes are
+  //   masked by maskBeforeTest above;
+  // - drive-relative personal paths such as C:Users\alice\x.txt are matched
+  //   even though the colon is followed by a letter.
+  {
+    regex: /(?<![A-Za-z])[A-Za-z]:(?:[\\/](?!\/)|[A-Za-z0-9._~-])/,
+    label: "Windows drive path (X:/, X:\\ or X:relative)",
+    maskBeforeTest: maskUrlPathDriveLookalikes,
+  },
 ];
 
 export function countChineseChars(text: string): number {
@@ -262,16 +290,21 @@ export function validateSkillFrontmatter(
 const BUILTIN_FORBIDDEN_WORD_RE =
   /\b(maven|javabean|dao|dto|chrome|pod|docker|paseo)\b/i;
 
-/** RFC1918 private IPv4 ranges (10/8, 192.168/16, 172.16/12). */
+/** RFC1918 private IPv4 ranges plus link-local (169.254/16) metadata addresses. */
 const PRIVATE_IPV4_RE =
-  /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/;
+  /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3})\b/;
 
 /** IPv6 ULA (fc00::/7), link-local (fe80::/10) and loopback (::1). */
 const PRIVATE_IPV6_RE =
   /\b(?:[fF][cCdD][0-9a-fA-F]{2}|[fF][eE][89aAbB][0-9a-fA-F]):(?:[0-9a-fA-F]{0,4}:){1,6}[0-9a-fA-F]{1,4}\b|(?:^|[\s"'`(=])::1(?:$|[\s"'`),;])/;
 
 const SYSTEM_PATH_RE = /\/(?:root|opt|tmp)\//;
-const UNC_PATH_RE = /\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9.$_-]+/;
+/**
+ * R118 r2 RM2: plain \\server\share, extended/device \\?\UNC\server\share,
+ * \\.\UNC\server\share and forward-slash //server/share. The forward form
+ * excludes // preceded by ':' so URL schemes (https://, a://) are untouched.
+ */
+const UNC_PATH_RE = /(?:\\\\[?.]\\UNC\\[A-Za-z0-9._-]+\\|\\\\[A-Za-z0-9._-]+\\|(?<!:)\/\/[A-Za-z0-9._-]+\/)[A-Za-z0-9.$_-]+/i;
 const INTERNAL_DOMAIN_RE = /\b[A-Za-z0-9][A-Za-z0-9-]*\.(?:internal|local|corp|lan)\b/i;
 
 const NETWORK_LEAK_PATTERNS: Array<{ code: string; regex: RegExp; label: string }> = [
@@ -341,8 +374,8 @@ export function scanPackLeakage(
       });
     }
 
-    for (const { regex, label } of PERSONAL_PATH_PATTERNS) {
-      if (regex.test(text)) {
+    for (const { regex, label, maskBeforeTest } of PERSONAL_PATH_PATTERNS) {
+      if (regex.test(maskBeforeTest ? maskBeforeTest(text) : text)) {
         issues.push({
           severity: "error",
           code: "LEAK_PERSONAL_PATH",

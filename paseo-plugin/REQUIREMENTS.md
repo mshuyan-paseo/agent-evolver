@@ -729,6 +729,8 @@
   9. **S8/W2 文档与门禁一致性**：被后续派单/发版取代的 REQ-15..25 标记 `retired` 并写明退役原因/取代关系；REQ-11 第 9/10/12 条旧母版摘要、向量数或历史版本陈述更新为引用 REQ-26 当前事实；新增本 REQ-27 及测试绑定。`check-requirements` 对 active 条目仍写旧版本、旧共享母版 SHA-256 或“历史未发布/只在工作树保留”陈述给出显著 WARN（不阻断 PASS），真实档案无漂移告警；`check-docs` 在双包仓校验根/插件版本、`shared/version.ts`、清单 description 前缀、两份 lock 顶层与 package 根 version，以及 README/OVERVIEW 的 Paseo 下限与 `requirements.paseo` 一致。
   10. **W1/W4 可选安全加固**：POSIX 上 `writeFileAtomic` 未显式传 mode 时继承并精确恢复已存在普通文件的权限位（0600 覆盖后仍为 0600）；插件 CLI 子进程被停止时优先输出权威原因（overflow→“输出超出限制”、timeout→“执行超时”、abort→“执行已取消”），非敏感 stderr 仅作有界可选后缀，不再把输出超限误报为超时。
   11. **根测试夹具可复现性配套（240-F5 §1 非产品必修建议）**：`test/safe-rule-connection.test.ts`、`test/wave12a.test.ts`、`test/v060-transactions-contracts.test.ts` 的进程内 git 与机器全局配置隔离（空 `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_NOSYSTEM=1`），raw fixture git 显式启用 Windows `core.longpaths=true`；`test/wave12a.test.ts`、`test/v060-core-integrity.test.ts`、`test/v070-unattended-safety.test.ts` 与事务夹具的临时根先经 `fs.realpathSync.native` 展开 8.3 别名，使注入 fs 失败的目标路径与产品规范化路径一致。此为测试环境封闭，不弱化断言、不绕过产品 `gitIndexTreeOid` 修复。
+  12. **RM1（r2 复审残余｜防符号链接/目录联接逃逸）**：在 `fbf17da6` 上追加修复，`src/tool-library/store.ts` 的 `resolveContainedPath` 对从权威 base 到目标的每一级已存在段执行 `lstatSync`，任何 `isSymbolicLink()`（Windows junction 同属链接）立即以 `TOOL_UNSAFE_LINK` 拒绝；用 `realpathSync.native` 解析最深既有祖先并核对最终真实父目录仍在真实 base 内。`stagePackWrite` 在复制前递归 `lstat` 检查 live `tool-library/`，复制后、`mutate` 前再检查 staged 子树，发现任何符号链接/联接或不支持条目即 fail-closed，不复制链接、不跟随链接、不触碰目标外部文件；`mergeToolRecord`/`mergeHostRecord` 直接调用同样先做整树链接拒绝。真实 store 与 `dist/cli.js` 回归：预置 `tools/<合法id>` 目录 junction 时 `toggle` 拒绝且外部 `tool.json` 字节/状态不变；预置 `tools/<id>/scripts` junction 时 `record` 覆盖与 `delete --script` 均拒绝且外部 `probe.mjs` 存在且字节不变、零提交。
+  13. **RM2（r2 复审残余｜路径/网络零泄露门禁补全 + W1/W2 可选）**：`src/pack/lint-shared.ts` 的 Windows 盘符规则同时拦截绝对 `X:\`/`X:/` 与盘符相对 `C:Users\...`/`d:Private...`，排除 `X://` 单字母 URL scheme，并对已解析 URL 路径/查询中的正斜杠 `a:/` 文本做 URL-aware 遮罩避免误伤；`UNC_PATH_RE` 覆盖 `\\?\UNC\server\share`（大小写不敏感）、`\\.\UNC\server\share`、普通 `\\server\share` 与正斜杠 `//server/share`（排除 `://` 的 scheme 段），命中 `LEAK_UNC_PATH`；`PRIVATE_IPV4_RE` 纳入 `169.254.0.0/16` 链路本地/云元数据地址命中 `LEAK_PRIVATE_IP`。回归覆盖 PLAYBOOK、脚本正文、`tool.json` 三面及真实 git pack `record`：扩展 UNC、正斜杠 UNC、盘符相对路径全部拒绝、零落盘、零提交；`a://example.com`、`A://example.com`、`https://example.com/a:/b`、`?q=a:/b`、普通 HTTPS、`169.255.1.1` 等正例不误伤。
 - 验证级别：`auto`
 - 自动化验证：
   - `../test/r118-audit-hardening.test.ts` :: `R118 M1: strict kebab identifiers are enforced by store read, toggle and delete paths`
@@ -754,6 +756,11 @@
   - `tests/r118-audit-gates.test.ts` :: `R118 W2: check-docs rejects single-source drift in plugin version, version.ts, manifest description, lockfiles and README floor`
   - `tests/r118-audit-gates.test.ts` :: `R118 S8: check-requirements warns when active entries drift from current version or shared-master hash`
   - `tests/r118-audit-gates.test.ts` :: `R118 S8: the real REQUIREMENTS ledger retires superseded dispatch entries and has no active drift warnings`
+  - `../test/r118-audit-hardening.test.ts` :: `R118 RM1: tools/<id> directory junction rejects toggle from store and real CLI without touching external tool.json`
+  - `../test/r118-audit-hardening.test.ts` :: `R118 RM1: tools/<id>/scripts junction rejects record overwrite and delete --script from store and real CLI`
+  - `../test/r118-audit-hardening.test.ts` :: `R118 RM2: extended/device/forward UNC and drive-relative paths are blocked across playbook, script and tool.json`
+  - `../test/r118-audit-hardening.test.ts` :: `R118 RM2: legal single-letter URL schemes, URL path/query text and non-private addresses remain allowed`
+  - `../test/r118-audit-hardening.test.ts` :: `R118 RM2: real git tool-library record rejects extended/forward UNC and drive-relative leaks with zero persistence or commit`
 
 ## 非目标与显式取舍
 
@@ -763,6 +770,8 @@
 - 本次 51-D 仅推 dev，不发版、不改版本号/清单版本前缀、不动 main、不打 tag、不安装/重载插件或重启 Paseo。
 
 ## 需求变更记录
+
+- `2026-12-25`（R118 r2 复审残余追加提交，基于 `fbf17da66fa470f12e0637128ceeb06792a5c121`，分支 `fix/r118-ae-audit`，版本仍 `0.14.3`）：清零 240-F5 r2 独立复审的 RM1（工具库 staging 前递归拒绝 symlink/junction + 逐段 lstat/realpath containment）、RM2（扩展/设备/正斜杠 UNC、盘符相对路径、IPv4 169.254/16 链路本地）及可选 W1（单字母 URL scheme 与 URL 路径/查询正斜杠假阳性）/W2（链路本地 IP）；新增 5 条根回归并绑定 REQ-27（active=16 retired=11 bindings=271）；同步根 `CHANGELOG.md` 未发布条目；禁区与共享母版/生成件零改动，详见 `artifacts/work-240-ae-r118/report-240-AE-r118-r2.md`（不入 Git）。
 
 - `2026-12-25`（派单 R118，基线 `6ed352a4` / 根与插件 v0.14.3，仅独立分支 `fix/r118-ae-audit`）：新增 REQ-27，根治 240-F5 终审 3 必修（M1 工具库 ID 路径穿越、M2 Windows 盘符路径邻接绕过、M3 Windows 8.3 短路径 Git 索引树）与 8 建议（S1 锁超时脱敏、S2 JSONL 残尾修复、S3 项目/全局回滚 pending 清理、S4 pending 恢复快照保留、S5 插件后台会话按 home/CLI 隔离、S6 自动升级读写租约屏障、S7 报告 watcher 启动退避恢复、S8 需求档案清理）及 W1/W2/W4 可选加固；REQ-15..25 历史派单统一标记 `retired` 并注明取代关系，REQ-11 旧母版摘要/历史版本陈述改为引用 REQ-26 现行事实；新增根/插件先红后绿回归与门禁自测，详见 `artifacts/work-240-ae-r118/report-240-AE-r118.md`（不入 Git）。
 

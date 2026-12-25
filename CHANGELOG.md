@@ -1,5 +1,12 @@
 # 更新日志
 
+## Unreleased
+
+- R118（240-F5 独立终审及 r2 复审残余清零；仅分支 `fix/r118-ae-audit`，基于 `v0.14.3`，版本号/清单/锁文件保持 `0.14.3`，未发版、未改 `main`/tag、未安装或重载插件）：
+  - **RM1 工具经验库链接逃逸根治**：`src/tool-library/store.ts` 的 `resolveContainedPath` 对现有路径逐段 `lstatSync` 拒绝任何符号链接/junction，并以 `realpathSync.native` 校验真实父目录仍在权威 base 内；`stagePackWrite` 在任何复制/`mutate` 前递归拒绝 live `tool-library/` 中链接，复制后、变更前再次校验 staging；直接 `mergeToolRecord`/`mergeHostRecord` 同样 fail-closed。真实 store 与 CLI `toggle`/`record`/`delete --script` 回归均拒绝且外部 `tool.json`/`probe.mjs` 字节零变化、零删除、零提交。
+  - **RM2 零泄露硬门禁补全 + 可选 W1/W2**：`src/pack/lint-shared.ts` 增补盘符相对路径（`C:Users\alice\secret\x.txt` 等）、扩展/设备 UNC（`\\?\UNC\...`、`\\?\unc\...`、`\\.\UNC\...`）与正斜杠 UNC（`//fileserver/share/...`，排除 `://` scheme），并将 IPv4 链路本地 `169.254.0.0/16` 纳入 `LEAK_PRIVATE_IP`；同时排除合法单字母 URL scheme（`a://example.com`）及 URL 路径/查询中 `a:/` 文本的假阳性。PLAYBOOK、脚本正文、`tool.json` 与真实 git pack `record` 向量全拒绝且零落盘零自动提交，正常协议/非私网地址正例不误伤。
+  - **验证与文档**：默认 8.3 短 `TEMP`、全局 `safe.bareRepository=explicit` 未改；根 `npm test` 主套件/serial 与插件 typecheck/单测/UI/真实浏览器/静态门禁/`release-selftest` 全部复跑通过（精确数字见 `artifacts/work-240-ae-r118/report-240-AE-r118-r2.md`，不入 Git）。`paseo-plugin/REQUIREMENTS.md` REQ-27 追加 RM1/RM2 验收与 5 条测试绑定；共享脱敏母版、生成件、R100 相关文件及根/插件版本文件零改动。
+
 ## v0.14.3（2026-12-25）
 
 - 派单 258-A（R76+R85）终审权威共享脱敏母版同步、两处母版回归关闭与 v0.14.3 正式发版（仅 `agent-evolver`，根/插件统一升至 `0.14.3`；证据 `artifacts/self-check-204/redesign-229/release-ae-v0.14.3/`，不入 Git）：

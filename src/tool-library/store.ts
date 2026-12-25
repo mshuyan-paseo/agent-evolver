@@ -246,8 +246,65 @@ function requireKebab(value: unknown, label: string, code: string): string {
 }
 
 /**
- * R118 M1 defense in depth: even after strict kebab validation, every path
- * used for mutation/deletion must resolve inside its authoritative parent.
+ * R118 r2 RM1 defense in depth: resolve the deepest existing ancestor with
+ * native realpath while keeping not-yet-created trailing segments. Existing
+ * segments under the cleared base are lstat-checked by the caller first.
+ */
+function canonicalProspectivePath(target: string): string {
+  const missing: string[] = [];
+  let current = path.resolve(target);
+  for (;;) {
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (stat) {
+      const real = fs.realpathSync.native(current);
+      return missing.length ? path.join(real, ...missing) : real;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return path.join(current, ...missing);
+    missing.unshift(path.basename(current));
+    current = parent;
+  }
+}
+
+function unsafeLinkError(relative: string): ToolLibraryInputError {
+  return new ToolLibraryInputError(
+    `工具经验库包含符号链接或目录联接（${relative || TOOL_LIBRARY_DIR}），已拒绝写入或删除`,
+    "TOOL_UNSAFE_LINK",
+  );
+}
+
+/**
+ * Reject any symbolic link or Windows junction anywhere in tool-library/
+ * without following it. Used before staging copies and again on the staged
+ * tree before mutate() can touch any path.
+ */
+function assertNoLinksInTree(rootDir: string): void {
+  const root = path.resolve(rootDir);
+  const rootStat = fs.lstatSync(root, { throwIfNoEntry: false });
+  if (!rootStat) return;
+  if (rootStat.isSymbolicLink()) throw unsafeLinkError(TOOL_LIBRARY_DIR);
+  if (!rootStat.isDirectory()) {
+    throw new ToolLibraryInputError("工具经验库根必须是真实目录，已拒绝写入或删除", "TOOL_UNSAFE_LINK");
+  }
+  const walk = (dir: string, relative: string): void => {
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name);
+      const rel = relative + "/" + name;
+      const stat = fs.lstatSync(full);
+      if (stat.isSymbolicLink()) throw unsafeLinkError(rel);
+      if (stat.isDirectory()) walk(full, rel);
+      else if (!stat.isFile()) {
+        throw new ToolLibraryInputError(`工具经验库包含不支持的条目类型（${rel}），已拒绝写入或删除`, "TOOL_UNSAFE_LINK");
+      }
+    }
+  };
+  walk(root, TOOL_LIBRARY_DIR);
+}
+
+/**
+ * R118 M1 + r2 RM1: strict kebab IDs are not enough; every existing segment
+ * from the authoritative base down to the target is lstat-checked for links,
+ * and the real parent directory must remain inside the real base directory.
  */
 function resolveContainedPath(rootDir: string, ...segments: string[]): string {
   const root = path.resolve(rootDir);
@@ -255,6 +312,28 @@ function resolveContainedPath(rootDir: string, ...segments: string[]): string {
   const relative = path.relative(root, target);
   if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
     throw new ToolLibraryInputError("工具经验库标识解析到允许目录之外，已拒绝写入或删除", "TOOL_UNSAFE_ID");
+  }
+  const rootStat = fs.lstatSync(root, { throwIfNoEntry: false });
+  if (rootStat?.isSymbolicLink()) throw unsafeLinkError(TOOL_LIBRARY_DIR);
+  if (rootStat && !rootStat.isDirectory()) {
+    throw new ToolLibraryInputError("工具经验库目录不是真实目录，已拒绝写入或删除", "TOOL_UNSAFE_LINK");
+  }
+  let cursor = root;
+  for (const part of relative.split(path.sep).filter(Boolean)) {
+    cursor = path.join(cursor, part);
+    const stat = fs.lstatSync(cursor, { throwIfNoEntry: false });
+    if (!stat) break;
+    if (stat.isSymbolicLink()) throw unsafeLinkError(relative.split(path.sep).join("/"));
+  }
+  // canonicalProspectivePath resolves the deepest existing ancestor with
+  // realpathSync.native and keeps missing trailing segments. The final real
+  // parent directory (or the existing target itself when present) must stay
+  // inside the real base; direct children of the base are allowed.
+  const canonicalRoot = canonicalProspectivePath(root);
+  const canonicalParent = canonicalProspectivePath(path.dirname(target));
+  const realRelative = path.relative(canonicalRoot, canonicalParent);
+  if (realRelative === ".." || realRelative.startsWith(".." + path.sep) || path.isAbsolute(realRelative)) {
+    throw new ToolLibraryInputError("工具经验库真实路径解析到允许目录之外，已拒绝写入或删除", "TOOL_UNSAFE_ID");
   }
   return target;
 }
@@ -282,6 +361,7 @@ function validateScriptInput(script: ToolScriptMeta): void {
 /** Merge one tool record into a pack directory (staging or live). Throws before partial writes. */
 export function mergeToolRecord(packDir: string, input: ToolRecordToolInput): void {
   const id = requireKebab(input?.id, "工具 id ", "TOOL_SCHEMA");
+  assertNoLinksInTree(path.join(packDir, TOOL_LIBRARY_DIR));
   const toolsRoot = path.join(packDir, TOOL_LIBRARY_DIR, "tools");
   const toolDir = resolveContainedPath(toolsRoot, id);
   const toolFile = path.join(toolDir, "tool.json");
@@ -401,6 +481,7 @@ function validateHostRecordInput(record: HostToolRecord): void {
 /** Merge one host profile into a pack directory; tools merge by toolId. */
 export function mergeHostRecord(packDir: string, input: HostRecordInput): void {
   const hostId = requireKebab(input?.hostId, "主机 id ", "TOOL_INVALID_HOST");
+  assertNoLinksInTree(path.join(packDir, TOOL_LIBRARY_DIR));
   const hostsDir = path.join(packDir, TOOL_LIBRARY_DIR, "hosts");
   const hostFile = resolveContainedPath(hostsDir, hostId + ".json");
   const existing = fs.existsSync(hostFile) ? readJsonFile<HostProfile>(hostFile) : null;
@@ -444,7 +525,12 @@ function stagePackWrite(packDir: string, config: EvolverConfig, mutate: (staging
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-evolver-tool-library-"));
   const staging = path.join(root, "pack");
   try {
+    // R118 r2 RM1: fail closed before copying or letting mutate() touch any
+    // link target. Check both the live subtree and the staged copy (the latter
+    // also closes a race between the live check and the copy).
+    assertNoLinksInTree(path.join(packDir, TOOL_LIBRARY_DIR));
     copyTreePreservingLinks(packDir, staging, (source) => path.basename(source).toLowerCase() !== ".git");
+    assertNoLinksInTree(path.join(staging, TOOL_LIBRARY_DIR));
     mutate(staging);
     const lint = lintPack(staging, { extraDenylist: getGlobalDenylistPatterns(config) });
     if (!lint.ok) {
