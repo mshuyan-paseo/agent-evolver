@@ -148,8 +148,12 @@ const URL_USERNAME_TRAILING_CTRL_SOURCE = String.raw`[A-Za-z0-9._@~%+-]+[\t\r\n]
 // 240-G-r4: quotes and raw ASCII spaces are legal WHATWG userinfo characters. A raw space or
 // quote is accepted only when an `@` follows on the same physical line (no newline/blank-line
 // cross), and a quote immediately followed by JSON closing punctuation is never consumed.
-const URL_PASSWORD_UNIT_SOURCE = String.raw`(?:[^/\s"]|[\t\r\n]|"(?=[^\r\n]*@)(?![\t\r ]*[,}\]])| (?=[^\r\n]*@))`;
-const URL_CREDENTIAL_HOST_SOURCE = String.raw`(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::[0-9]{1,5})?`;
+const URL_PASSWORD_UNIT_SOURCE = String.raw`(?:[^/\s"\\]|[\t\r\n]|(?:[\\][\\])*[\\]"(?=[^\r\n]*@)|(?![0-9]*[\t\r\n][0-9\t\r\n]*@)"(?=[^\r\n]*@)(?![\t\r ]*[,}\]])|(?![0-9]*[ \t][0-9 \t]*@) (?=[^\r\n]*@))+`;
+const URL_HOST_UNIT_SOURCE = String.raw`(?:[A-Za-z0-9_-]|%[0-9A-Fa-f]{2}|[^\x00-\x7F])`;
+const URL_CREDENTIAL_HOST_SOURCE = String.raw`(?:\[[0-9A-Fa-f:.]+\]|${URL_HOST_UNIT_SOURCE}+(?:\.${URL_HOST_UNIT_SOURCE}+)*\.?)(?::[0-9]{1,5})?`;
+const URL_HOSTLIKE_PORT_PREFIX_SOURCE = String.raw`(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?\.)+[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?`;
+const URL_VALID_PORT_SOURCE = String.raw`(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-3][0-9]{3}|[1-5]?[0-9]{1,4})`;
+const URL_HOST_PORT_FALSE_POSITIVE_SOURCE = String.raw`(?:${URL_USERINFO_PREFIX_SOURCE})(?:[^@\s]+@)?${URL_HOSTLIKE_PORT_PREFIX_SOURCE}:${URL_VALID_PORT_SOURCE}(?:(?:[ \t]*[,;.:][ \t]*|[ \t]+|\r?\n)[^\r\n@]*[ \t]+[^\s@]+@|[\t\r\n]+@(?!localhost(?:[:/?#]|$))[A-Za-z0-9]|[ \t]*[,;.:][ \t]*[^\s@]+@|[ \t]+[^\s@]+@(?!localhost(?:[:/?#]|$)|[0-9]|\[))|(?:${URL_USERINFO_PREFIX_SOURCE})${URL_HOSTLIKE_PORT_PREFIX_SOURCE}[\t\r\n]+:${URL_VALID_PORT_SOURCE}@`;
 
 /**
  * URL-embedded password matcher view: `scheme://user:PASSWORD@host`, special-scheme
@@ -159,7 +163,7 @@ const URL_CREDENTIAL_HOST_SOURCE = String.raw`(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](
  * redaction uses the authority scanner below with the same detection rules.
  */
 export const URL_USERINFO_RE = new RegExp(
-  String.raw`(?<![A-Za-z0-9+._-])(?:(?:(?:${URL_USERINFO_PREFIX_SOURCE})${URL_USERNAME_NOCTRL_SOURCE}:(?![0-9]*[\t\r\n][0-9\t\r\n]*@)${URL_PASSWORD_UNIT_SOURCE}+)|(?:(?:${URL_USERINFO_PREFIX_SOURCE})(?:${URL_USERNAME_SIMPLE_CTRL_SOURCE}|${URL_USERNAME_TRAILING_CTRL_SOURCE}):(?![0-9\t\r\n]+@)${URL_PASSWORD_UNIT_SOURCE}+))@${URL_CREDENTIAL_HOST_SOURCE}`,
+  String.raw`(?<![A-Za-z0-9+._-])(?!${URL_HOST_PORT_FALSE_POSITIVE_SOURCE})(?:(?:(?:${URL_USERINFO_PREFIX_SOURCE})${URL_USERNAME_NOCTRL_SOURCE}:${URL_PASSWORD_UNIT_SOURCE})|(?:(?:${URL_USERINFO_PREFIX_SOURCE})(?:${URL_USERNAME_SIMPLE_CTRL_SOURCE}|${URL_USERNAME_TRAILING_CTRL_SOURCE}):${URL_PASSWORD_UNIT_SOURCE}))@${URL_CREDENTIAL_HOST_SOURCE}`,
   "gi",
 );
 
@@ -188,10 +192,10 @@ function closedAuthorityPrefix(authoritySoFar: string): boolean {
 }
 
 /**
- * The prefix is already inside an unclosed userinfo password (not a complete host:port), even
- * when the username contains `.` or `@` (for example `user.name:PA`, `user@name:PA`). A first
- * colon with a non-numeric/empty suffix is the username/password separator; `@` before that colon
- * is part of a username containing `@`, while an `@` after it already closed the userinfo.
+ * The prefix is already inside an unclosed userinfo password. A first colon is the
+ * username/password separator; `@` before that colon is part of a username containing `@`, while
+ * an `@` after it already closed the userinfo. Numeric-leading values are still passwords until
+ * the final candidate classifier proves a complete `host:port` + independent e-mail false positive.
  */
 function authorityPasswordStage(authoritySoFar: string): boolean {
   const compact = compactAuthority(authoritySoFar);
@@ -200,32 +204,82 @@ function authorityPasswordStage(authoritySoFar: string): boolean {
   if (colon < 0) return false;
   const firstAt = compact.indexOf("@");
   if (firstAt >= 0 && firstAt > colon) return false;
-  const suffix = compact.slice(colon + 1);
-  return suffix.length === 0 || !/^\d+$/.test(suffix);
+  return true;
 }
 
-/** Validate a plausible host immediately after an authority `@` delimiter. */
-function isValidCredentialHostAt(text: string, start: number): boolean {
+/**
+ * Read the raw host candidate after an `@` up to authority/punctuation boundaries and validate it
+ * with Node's native WHATWG URL parser. This deliberately accepts IDN (for example `例え.jp`),
+ * percent-encoded hosts (`%67ithub.com`), underscore hosts (`_git.example`) and `[IPv6]` while
+ * rejecting empty/obviously-punctuation fake hosts or invalid percent escapes.
+ */
+function readCredentialHostToken(text: string, start: number): string | null {
   let i = start;
-  if (i >= text.length) return false;
+  if (i >= text.length) return null;
+  let token: string;
   if (text[i] === "[") {
     const close = text.indexOf("]", i + 1);
-    if (close < 0) return false;
-    const inner = text.slice(i + 1, close);
-    if (!inner.includes(":") || !/^[0-9A-Fa-f:]+$/.test(inner)) return false;
-    i = close + 1;
+    if (close < 0) return null;
+    token = text.slice(i, close + 1);
   } else {
     const hostStart = i;
-    while (i < text.length && /[A-Za-z0-9.-]/.test(text[i]!)) i += 1;
-    const host = text.slice(hostStart, i);
-    if (!host || host.includes("..") || !/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(host)) return false;
+    while (i < text.length && !/[:/?#@\\\s"'<>()\[\]{},;\u2026]/.test(text[i]!)) i += 1;
+    token = text.slice(hostStart, i);
   }
-  if (text[i] === ":") {
-    let j = i + 1;
-    while (j < text.length && /[0-9]/.test(text[j]!)) j += 1;
-    if (j > i + 1) i = j;
+  if (!token) return null;
+  const maskedPercent = token.replace(/%[0-9A-Fa-f]{2}/g, "A");
+  if (!/[A-Za-z0-9]|[^\x00-\x7F]/.test(maskedPercent)) return null;
+  try {
+    const parsed = new URL("http://" + token);
+    if (!parsed.hostname) return null;
+    const normalized = parsed.hostname.replace(/^\[|\]$/g, "");
+    if (!/[A-Za-z0-9]|[^\x00-\x7F]/.test(normalized)) return null;
+    return token;
+  } catch {
+    return null;
   }
-  return i >= text.length || !/[A-Za-z0-9_.-]/.test(text[i]!);
+}
+
+function isValidCredentialHostAt(text: string, start: number): boolean {
+  return readCredentialHostToken(text, start) !== null;
+}
+
+const HOSTLIKE_PREFIX_RE = /^(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?\.)+[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$/;
+const HOSTLIKE_PORT_PREFIX_RE = /^(?:[^@\s]+@)?(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?\.)+[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$/;
+
+/**
+ * Distinguish real numeric-leading passwords from `host:port` followed by prose/mention or an
+ * independent e-mail. Only a dotted host-like prefix, a pure valid port 0..65535 and a sentence
+ * delimiter followed by multiple words / punctuation / a single-label mention is rejected.
+ */
+function isHostPortProseFalsePositive(userinfoRaw: string, hostToken: string | null): boolean {
+  const firstColon = userinfoRaw.indexOf(":");
+  if (firstColon < 0) return false;
+  const rawPrefix = userinfoRaw.slice(0, firstColon);
+  const prefix = rawPrefix.replace(URL_CONTROL_CHARS, "");
+  if (!HOSTLIKE_PREFIX_RE.test(prefix) && !HOSTLIKE_PORT_PREFIX_RE.test(prefix)) return false;
+  const postColon = userinfoRaw.slice(firstColon + 1);
+  if (postColon.includes("@")) return false;
+  const portMatch = /^(\d{1,5})([\s\S]*)$/.exec(postColon);
+  if (!portMatch) return false;
+  if (Number(portMatch[1]!) > 65535) return false;
+  const rest = portMatch[2]!;
+  if (rest.length === 0) return false;
+  if (/^[,;.:]/.test(rest)) return true;
+  if (!/^[\t\r\n ]/.test(rest)) return false;
+  const trimmed = rest.replace(/^[\t\r\n ]+/, "");
+  if (trimmed.length === 0) {
+    const singleLabelMention = hostToken !== null && !/[.:[\]]/.test(hostToken) && hostToken.toLowerCase() !== "localhost";
+    return /[\r\n]/.test(rest) && singleLabelMention;
+  }
+  if (/[\t\r\n ]/.test(trimmed)) return true;
+  const singleLabelAfterNewline = /[\r\n]/.test(rest) && hostToken !== null && !/[.:[\]]/.test(hostToken) && hostToken.toLowerCase() !== "localhost";
+  if (singleLabelAfterNewline) return true;
+  if (!/[\r\n]/.test(rest) && hostToken !== null) {
+    const localOrIpHost = hostToken.toLowerCase() === "localhost" || hostToken.startsWith("[") || /^[0-9.]+$/.test(hostToken);
+    if (!localOrIpHost) return true;
+  }
+  return false;
 }
 
 /** Same restricted CR/LF continuation rule as cleanDetail for ordinary mentions; r4 additionally
@@ -288,6 +342,37 @@ function controlledUserinfoContinuation(text: string, pos: number, authorityStar
   return false;
 }
 
+/**
+ * Serialized JSON password containing an escaped double quote (`\"`). Only an odd run of
+ * backslashes before the quote escapes it; an even run leaves an unescaped JSON closing quote and
+ * therefore terminates the candidate. The probe stays on the same physical line and stops at
+ * structural braces/brackets or an unescaped quote, so it can never cross a JSON field boundary.
+ */
+function controlledJsonEscapedQuoteContinuation(text: string, pos: number, runLength: number, authorityStart: number): boolean {
+  const prefix = compactAuthority(text.slice(authorityStart, pos));
+  if (!authorityPasswordStage(prefix)) return false;
+  let i = pos + runLength + 1;
+  for (; i < text.length; i += 1) {
+    const current = text[i]!;
+    if (current === "\r" || current === "\n" || current === "{" || current === "}" || current === "[" || current === "]") return false;
+    if (current === '"') return false;
+    if (current === "\\") {
+      let runEnd = i;
+      while (runEnd < text.length && text[runEnd] === "\\") runEnd += 1;
+      const innerRun = runEnd - i;
+      if (text[runEnd] === '"') {
+        if (innerRun % 2 === 0) return false;
+        i = runEnd;
+        continue;
+      }
+      i = runEnd - 1;
+      continue;
+    }
+    if (current === "@" && isValidCredentialHostAt(text, i + 1)) return true;
+  }
+  return false;
+}
+
 interface UrlCredentialSpan {
   start: number;
   prefixEnd: number;
@@ -324,7 +409,18 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
         if (lineBreakContinuesUrlUserinfo(text, end, special, text.slice(authorityStart, end))) { end += 1; continue; }
         break;
       }
-      if (ch === "/" || (special && ch === "\\") || ch === "?" || ch === "#") break;
+      if (special && ch === "\\") {
+        let runEnd = end;
+        while (runEnd < text.length && text[runEnd] === "\\") runEnd += 1;
+        const runLength = runEnd - end;
+        if (text[runEnd] === '"' && runLength % 2 === 1 &&
+            controlledJsonEscapedQuoteContinuation(text, end, runLength, authorityStart)) {
+          end = runEnd + 1;
+          continue;
+        }
+        break;
+      }
+      if (ch === "/" || ch === "?" || ch === "#") break;
       if (URL_TEXT_TERMINATOR.test(ch)) {
         if (controlledUserinfoContinuation(text, end, authorityStart)) { end += 1; continue; }
         break;
@@ -335,7 +431,10 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
     const authorityRaw = text.slice(authorityStart, end);
     const lastAt = authorityRaw.lastIndexOf("@");
     if (lastAt <= 0) continue;
+    const hostToken = readCredentialHostToken(authorityRaw, lastAt + 1);
+    if (hostToken === null) continue;
     const userinfoRaw = authorityRaw.slice(0, lastAt);
+    if (isHostPortProseFalsePositive(userinfoRaw, hostToken)) continue;
     const colon = userinfoRaw.indexOf(":");
     if (colon < 0) continue;
     const passwordRaw = userinfoRaw.slice(colon + 1);
