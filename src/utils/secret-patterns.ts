@@ -366,19 +366,32 @@ function isHostLikeToken(host: string): boolean {
 }
 
 /**
- * 240-G-neon r3/r4 修复引入1: recognize a complete `host:port` (or `user@host:port`, e.g.
+ * 240-G-neon r5 修复引入1: WHATWG URL Standard §4.3 port state accepts an empty port (`""`), `"0"`,
+ * and ASCII decimal digits with arbitrary leading zeros whose numeric value is in `0..65535`
+ * (rejecting `65536`, overflow digit runs, and any non-digit suffix like `:abc`).
+ */
+function isValidWhatwgPort(portStr: string): boolean {
+  if (portStr.length === 0) return true;
+  if (!/^\d+$/.test(portStr)) return false;
+  const trimmed = portStr.replace(/^0+/, "");
+  if (trimmed.length === 0) return true;
+  if (trimmed.length > 5) return false;
+  return Number(trimmed) <= 65535;
+}
+
+/**
+ * 240-G-neon r3/r4/r5 修复引入1: recognize a complete `host:port` (or `user@host:port`, e.g.
  * `ssh://git@github.com:22/org/alice@example.com`) prefix right before `/ ? # \`. Dotted hosts,
- * single-label intranet/service names, localhost and IPv4 paired with a valid port 1..65535 (no
- * leading zero) match; terminating there prevents normal URLs from being rewritten as credentials.
+ * single-label intranet/service names, localhost and IPv4 paired with any WHATWG-valid port
+ * (empty `""`, `0`, or decimal digits with optional leading zeros in `0..65535`) match;
+ * terminating there prevents normal URLs from being rewritten as credentials.
  */
 function isHostPortAuthorityPrefix(compact: string): boolean {
   const colon = compact.indexOf(":");
   if (colon <= 0) return false;
   if (compact.indexOf(":", colon + 1) >= 0) return false;
   const portStr = compact.slice(colon + 1);
-  if (!/^[1-9]\d{0,4}$/.test(portStr)) return false;
-  const port = Number(portStr);
-  if (port < 1 || port > 65535) return false;
+  if (!isValidWhatwgPort(portStr)) return false;
   const hostPart = compact.slice(0, colon);
   const at = hostPart.indexOf("@");
   if (at >= 0) {
@@ -411,9 +424,9 @@ function isHostPortProseFalsePositive(userinfoRaw: string, hostToken: string | n
   if (!HOSTLIKE_PREFIX_RE.test(prefix) && !HOSTLIKE_PORT_PREFIX_RE.test(prefix)) return false;
   const postColon = userinfoRaw.slice(firstColon + 1);
   if (postColon.includes("@")) return false;
-  const portMatch = /^(\d{1,5})([\s\S]*)$/.exec(postColon);
+  const portMatch = /^(\d+)([\s\S]*)$/.exec(postColon);
   if (!portMatch) return false;
-  if (Number(portMatch[1]!) > 65535) return false;
+  if (!isValidWhatwgPort(portMatch[1]!)) return false;
   let rest = portMatch[2]!;
   if (rest.length === 0) return false;
   if (/^[,;.:]/.test(rest)) {
@@ -533,29 +546,85 @@ function isStructuralOpenAt(text: string, i: number): boolean {
 }
 
 /**
- * 240-G-neon r3/r4 修复引入2 + 必修4/r4必修2: unified strict O(n) same-line segment pre-scanner
- * shared across `/ ? # \`, raw space, interior quote, and JSON escaped-quote password continuations.
- *
- * Every physical line is partitioned by context-free hard boundaries (`\r`, `\n`, structural JSON/
- * container `{`/`}`/`[`/`]`, even-backslash `"` closing quotes, bare closing quotes followed by
- * end/`[\s,}\]]`, or a whitespace-preceded fresh `scheme://`). Plaintext password characters `{`,
- * `}`, `[`, `]` remain allowed when not at a container boundary. Caching `(segStart, segEnd,
- * lastValidAt)` across the whole scan visits each character at most once (O(n) total) and validates
- * `@` candidates right-to-left stopping on the first valid host.
+ * 240-G-neon r5 必修1: incremental O(n) per-line enclosing-container tracker for monotonically
+ * ascending scheme start indices. Returns a 2-bit mask:
+ *   - bit 0 (1): enclosed in an unquoted `{` on the current line (structural `}` closes container)
+ *   - bit 1 (2): enclosed in an unquoted `[` on the current line (structural `]` closes container)
+ * Inside a double-quoted string (`"..."` or serialized JSON `\"...\"`), returns 0 because only
+ * a matching closing quote — never `}` or `]` — can end the string literal.
  */
-function createSameLineValidAtLookup(text: string): (pos: number) => boolean {
+function createEnclosingContainerLookup(text: string): (index: number) => number {
+  let cursor = 0;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  // -1 = outside double quotes; 0 = entered via even-backslash `"`; 1 = entered via odd-backslash `\"`.
+  let quoteBsParity = -1;
+  let bsRun = 0;
+  return (index: number): number => {
+    while (cursor < index) {
+      const c = text.charCodeAt(cursor);
+      if (c === 10 || c === 13) {
+        braceDepth = 0;
+        bracketDepth = 0;
+        quoteBsParity = -1;
+        bsRun = 0;
+        cursor += 1;
+        continue;
+      }
+      if (c === 92) { // '\'
+        bsRun += 1;
+        cursor += 1;
+        continue;
+      }
+      if (c === 34) { // '"'
+        const parity = bsRun & 1;
+        if (quoteBsParity < 0) quoteBsParity = parity;
+        else if (quoteBsParity === parity) quoteBsParity = -1;
+        bsRun = 0;
+        cursor += 1;
+        continue;
+      }
+      bsRun = 0;
+      if (quoteBsParity < 0) {
+        if (c === 123) braceDepth += 1;
+        else if (c === 125 && braceDepth > 0) braceDepth -= 1;
+        else if (c === 91) bracketDepth += 1;
+        else if (c === 93 && bracketDepth > 0) bracketDepth -= 1;
+      }
+      cursor += 1;
+    }
+    if (quoteBsParity >= 0) return 0;
+    return (braceDepth > 0 ? 1 : 0) | (bracketDepth > 0 ? 2 : 0);
+  };
+}
+
+/**
+ * 240-G-neon r3/r4/r5 修复引入2 + 必修4/r4必修2/r5必修1: unified strict O(n) same-line segment
+ * pre-scanner shared across `/ ? # \`, raw space, interior quote, and JSON escaped-quote password
+ * continuations.
+ *
+ * Partitioned into 4 constant enclosing-container modes (0..3) so each mode visits every character
+ * at most once (<= 4n = O(n) total): structural `}` / `]` only terminate the scan when the URL is
+ * actually wrapped inside an unquoted `{` / `[` container on the current line; plaintext URLs and
+ * double-quoted JSON strings allow `},`, `} `, `],`, `] ` inside passwords while stopping cleanly
+ * at closing quotes and fresh structural `{`/`[` openings.
+ */
+function createSameLineValidAtLookup(text: string): (pos: number, mode: number) => boolean {
   const n = text.length;
-  let cachedStart = -1;
-  let cachedEnd = -1;
-  let cachedLastValidAt = -1;
-  return (pos: number): boolean => {
-    if (pos < cachedStart || pos >= cachedEnd) {
+  const cachedStart = new Int32Array(4).fill(-1);
+  const cachedEnd = new Int32Array(4).fill(-1);
+  const cachedLastValidAt = new Int32Array(4).fill(-1);
+  return (pos: number, mode: number): boolean => {
+    const m = mode & 3;
+    if (pos < cachedStart[m]! || pos >= cachedEnd[m]!) {
+      const stopBrace = (m & 1) !== 0;
+      const stopBracket = (m & 2) !== 0;
       const atPositions: number[] = [];
       let i = pos;
       while (i < n) {
         const c = text.charCodeAt(i);
         if (c === 13 || c === 10) break;
-        if ((c === 125 || c === 93) && isStructuralCloseAt(text, i)) break;
+        if (((stopBrace && c === 125) || (stopBracket && c === 93)) && isStructuralCloseAt(text, i)) break;
         if ((c === 123 || c === 91) && isStructuralOpenAt(text, i)) break;
         if (c === 92) { // '\'
           let runEnd = i + 1;
@@ -588,29 +657,31 @@ function createSameLineValidAtLookup(text: string): (pos: number) => boolean {
           break;
         }
       }
-      cachedStart = pos;
-      cachedEnd = i;
-      cachedLastValidAt = lastValidAt;
+      cachedStart[m] = pos;
+      cachedEnd[m] = i;
+      cachedLastValidAt[m] = lastValidAt;
     }
-    return pos <= cachedLastValidAt;
+    return pos <= cachedLastValidAt[m]!;
   };
 }
 
 /**
- * 240-G-neon r4 必修2: strict O(n) cached cross-line whitespace-free `@<validHost>` lookup for
- * `/ ? # \` delimiter continuation when a password wraps across `\r`/`\n` (e.g.
- * `https://user:CANARY/PA\nSS@localhost/repo.git`). Strictly forbids raw spaces, quotes,
- * angle brackets, structural container closures, and fresh `scheme://` lines (so space+newline
- * negatives like `CANARY/PA SS\n@localhost` and JSON cross-line negatives stay false, and
- * consecutive URLs on separate lines never merge). Visits each character at most once globally.
+ * 240-G-neon r4/r5 必修2/r5必修1: strict O(n) 4-mode cached cross-line whitespace-free
+ * `@<validHost>` lookup for `/ ? # \` delimiter continuation across `\r`/`\n` (e.g.
+ * `https://user:CANARY/PA}\nSS@localhost/repo.git`). Strictly forbids raw spaces, quotes,
+ * angle brackets, enclosing container closures, standalone closing-brace lines (`\n}\n`), and
+ * fresh `scheme://` lines while keeping total scans <= 4n = O(n).
  */
-function createCrossLineNoSpaceAtLookup(text: string): (pos: number) => number {
+function createCrossLineNoSpaceAtLookup(text: string): (pos: number, mode: number) => number {
   const n = text.length;
-  let cachedStart = -1;
-  let cachedEnd = -1;
-  let cachedLastValidAt = -1;
-  return (pos: number): number => {
-    if (pos < cachedStart || pos >= cachedEnd) {
+  const cachedStart = new Int32Array(4).fill(-1);
+  const cachedEnd = new Int32Array(4).fill(-1);
+  const cachedLastValidAt = new Int32Array(4).fill(-1);
+  return (pos: number, mode: number): number => {
+    const m = mode & 3;
+    if (pos < cachedStart[m]! || pos >= cachedEnd[m]!) {
+      const stopBrace = (m & 1) !== 0;
+      const stopBracket = (m & 2) !== 0;
       const atPositions: number[] = [];
       let i = pos;
       while (i < n) {
@@ -618,7 +689,11 @@ function createCrossLineNoSpaceAtLookup(text: string): (pos: number) => number {
         if (c === 13 || c === 10) {
           let next = i + 1;
           while (next < n && isCtrlCode(text.charCodeAt(next))) next += 1;
-          if (next < n && isFreshUrlSchemeAt(text, next)) break;
+          if (next < n) {
+            const nc = text.charCodeAt(next);
+            if (isFreshUrlSchemeAt(text, next)) break;
+            if ((nc === 125 || nc === 93) && isStructuralCloseAt(text, next)) break;
+          }
           i = next;
           continue;
         }
@@ -626,7 +701,7 @@ function createCrossLineNoSpaceAtLookup(text: string): (pos: number) => number {
         // Stop on raw space, quotes, angle brackets, ellipsis, or non-tab/CR/LF whitespace.
         if (c === 32 || c === 34 || c === 60 || c === 62 || c === 0x2026 || c === 11 || c === 12) break;
         if (c > 0x7f && /\s/u.test(text[i]!)) break;
-        if ((c === 125 || c === 93) && isStructuralCloseAt(text, i)) break;
+        if (((stopBrace && c === 125) || (stopBracket && c === 93)) && isStructuralCloseAt(text, i)) break;
         if ((c === 123 || c === 91) && isStructuralOpenAt(text, i)) break;
         if (c === 64 && i + 1 < n && canStartCredentialHostCode(text.charCodeAt(i + 1))) {
           atPositions.push(i);
@@ -641,11 +716,11 @@ function createCrossLineNoSpaceAtLookup(text: string): (pos: number) => number {
           break;
         }
       }
-      cachedStart = pos;
-      cachedEnd = i;
-      cachedLastValidAt = lastValidAt;
+      cachedStart[m] = pos;
+      cachedEnd[m] = i;
+      cachedLastValidAt[m] = lastValidAt;
     }
-    return pos <= cachedLastValidAt ? cachedLastValidAt : -1;
+    return pos <= cachedLastValidAt[m]! ? cachedLastValidAt[m]! : -1;
   };
 }
 
@@ -753,11 +828,13 @@ function findSchemeStartsLinear(text: string): Array<{ index: number; colonEnd: 
 
 function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
   const spans: UrlCredentialSpan[] = [];
+  const getEnclosingContainerMode = createEnclosingContainerLookup(text);
   const hasSameLineValidAt = createSameLineValidAtLookup(text);
   const findCrossLineValidAt = createCrossLineNoSpaceAtLookup(text);
   let cursor = 0;
   for (const { index, colonEnd } of findSchemeStartsLinear(text)) {
     if (index < cursor) continue;
+    const containerMode = getEnclosingContainerMode(index);
     const rawScheme = text.slice(index, colonEnd);
     const scheme = rawScheme.replace(URL_CONTROL_CHARS, "").slice(0, -1).toLowerCase();
     const special = SPECIAL_URL_SCHEME_RE.test(scheme);
@@ -796,8 +873,8 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
     const delimiterContinues = (nextPos: number): boolean => {
       if (!inPasswordStage() || isOrdinaryHostPortAtDelim()) return false;
       if (nextPos <= nlValidThrough) return true;
-      if (hasSameLineValidAt(nextPos)) return true;
-      const crossTarget = findCrossLineValidAt(nextPos);
+      if (hasSameLineValidAt(nextPos, containerMode)) return true;
+      const crossTarget = findCrossLineValidAt(nextPos, containerMode);
       if (crossTarget >= 0) {
         nlValidThrough = Math.max(nlValidThrough, crossTarget);
         return true;
@@ -836,7 +913,7 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
         while (runEnd < text.length && text.charCodeAt(runEnd) === 92) runEnd += 1;
         const runLength = runEnd - end;
         if (text[runEnd] === '"') {
-          if (runLength % 2 === 1 && inPasswordStage() && hasSameLineValidAt(runEnd + 1)) {
+          if (runLength % 2 === 1 && inPasswordStage() && hasSameLineValidAt(runEnd + 1, containerMode)) {
             hasVisibleAuthChar = true;
             end = runEnd + 1;
             continue;
@@ -860,6 +937,12 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
         }
         break;
       }
+      if (
+        (((containerMode & 1) !== 0 && code === 125) || ((containerMode & 2) !== 0 && code === 93)) &&
+        isStructuralCloseAt(text, end)
+      ) {
+        break;
+      }
       if (URL_TEXT_TERMINATOR.test(ch)) {
         if (!inPasswordStage()) break;
         if (code === 34) { // '"'
@@ -874,7 +957,7 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
             if (next === "" || /[\s,}\]]/.test(next)) break;
           }
         }
-        if (hasSameLineValidAt(end + 1)) {
+        if (hasSameLineValidAt(end + 1, containerMode)) {
           hasVisibleAuthChar = true;
           end += 1;
           continue;

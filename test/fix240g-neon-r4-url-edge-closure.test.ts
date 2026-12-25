@@ -170,9 +170,10 @@ test("240-G-neon-r4 [修复引入1]: single-label, hyphenated and underscored ho
   ];
   for (const raw of normals) assertNormalNegative(raw);
 
-  // Genuine credentials with non-port / leading-zero / out-of-range passwords remain detected.
+  // Genuine credentials with non-port / out-of-range passwords remain detected (r5 aligns leading-zero
+  // WHATWG ports 0..65535 such as :08080/:01234 with normal URLs; >65535 like :065536/:99999 stay flagged).
   assertPositive("https://user:CANARY/PASS@localhost/repo.git", `https://user:${R}@localhost/repo.git`, "CANARY");
   assertPositive("https://user:12345abc/PASS@localhost/repo.git", `https://user:${R}@localhost/repo.git`, "12345abc");
-  assertPositive("https://user:01234/PASS@localhost/repo.git", `https://user:${R}@localhost/repo.git`, "01234");
+  assertPositive("https://user:065536/PASS@localhost/repo.git", `https://user:${R}@localhost/repo.git`, "065536");
   assertPositive("https://user:99999/PASS@localhost/repo.git", `https://user:${R}@localhost/repo.git`, "99999");
 });
