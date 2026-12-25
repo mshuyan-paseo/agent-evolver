@@ -461,3 +461,118 @@ test("origin push endpoint and early repository failures have accurate sanitized
   assert.equal(probed.protocol, "ssh");
   assert.equal(probed.remoteDisplay, "git.example.invalid:team/rules.git");
 });
+
+// 240-G (R100): the original-case URL host must come from the same authority the WHATWG URL
+// parser actually consumes. Credential-shaped samples below are public example identifiers
+// (AWS documentation keys) or synthetic fixture hosts only.
+function readinessAuthFailure(t: TestContext) {
+  const { config, paths, initRepo } = fixture(t);
+  initRepo();
+  const probe = (remoteUrl: string) => {
+    config.pack.remoteUrl = remoteUrl;
+    return checkPackPushReadiness(config, paths, {
+      runPushDryRun: () => {
+        throw Object.assign(new Error("Permission denied (publickey)."), { stderr: "Permission denied (publickey)." });
+      },
+    });
+  };
+  return probe;
+}
+
+test("240-G [必修]: backslash-terminated URL authorities never name the lowercased credential-shaped host in readiness guidance", (t) => {
+  const probe = readinessAuthFailure(t);
+  const cases: Array<{ raw: string; token: string }> = [
+    // One and two literal backslashes after a public AWS example key: WHATWG ends the special-scheme
+    // authority at the backslash, so the real host is the lowercased key-shaped token.
+    { raw: "https://AKIAIOSFODNN7EXAMPLE\\@github.com/org/repo.git", token: "akiaiosfodnn7example" },
+    { raw: "https://AKIAIOSFODNN7EXAMPLE\\\\@github.com/org/repo.git", token: "akiaiosfodnn7example" },
+    { raw: "https://ASIAIOSFODNN7EXAMPLE\\@gitlab.example-corp.test:8443/team/rules.git", token: "asiaiosfodnn7example" },
+  ];
+  for (const { raw, token } of cases) {
+    const result = probe(raw);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "auth_required", result.detail);
+    assert.equal(result.protocol, "https");
+    assert.ok(result.guidance?.includes("请在 Git 托管平台（支持 GitHub"), `credential-shaped host must use the generic fallback: ${raw} -> ${result.guidance}`);
+    const output = [result.remoteDisplay, result.detail, result.guidance].filter(Boolean).join("\n");
+    assert.ok(!output.toLowerCase().includes(token), `malformed authority leaked lowercased host token ${token}: ${raw} -> ${output}`);
+  }
+});
+
+test("240-G [边界]: URL host guidance mirrors WHATWG preprocessing for tabs/newlines/controls, ports, IPv6, punycode and mixed case", (t) => {
+  const probe = readinessAuthFailure(t);
+  const cases: Array<[string, string]> = [
+    ["https://user@gitlab.com/org/repo.git", "gitlab.com"],
+    ["https://first@second@gitlab.internal:8443/team/rules.git", "gitlab.internal"],
+    ["https://GitHub.COM:443/org/repo.git", "github.com"],
+    ["https://xn--bcher-kva.example/org/repo.git", "xn--bcher-kva.example"],
+    ["https://XN--BCHER-KVA.EXAMPLE:8443/org/repo.git", "xn--bcher-kva.example"],
+    ["https://[2001:DB8::1]:8443/org/repo.git", "[2001:db8::1]"],
+    ["https://git\thub.com/org/repo.git", "github.com"],
+    ["https://git\nhub.com/org/repo.git", "github.com"],
+    ["https://git\rhub.com/org/repo.git", "github.com"],
+    ["https://github.com/org/repo.git\u0001", "github.com"],
+    ["https://AKIAIOSFODNN7EXAMPLE\t@github.com/org/repo.git", "github.com"],
+  ];
+  for (const [raw, expected] of cases) {
+    const result = probe(raw);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "auth_required", result.detail);
+    assert.equal(result.protocol, "https", JSON.stringify(raw));
+    assert.ok(result.guidance?.includes(`请在 ${expected}（支持 GitHub`), `guidance must name the parsed host ${expected}: ${JSON.stringify(raw)} -> ${result.guidance}`);
+    const output = [result.remoteDisplay, result.detail, result.guidance].filter(Boolean).join("\n");
+    assert.ok(!output.toLowerCase().includes("akiaiosfodnn7example"), `userinfo token leaked for ${JSON.stringify(raw)}: ${output}`);
+  }
+});
+
+test("240-G [边界]: mismatched original/parsed hosts and control-split credential hosts fail closed to generic guidance", (t) => {
+  const probe = readinessAuthFailure(t);
+  const cases: Array<{ raw: string; protocol: "https" | "ssh"; named: string[]; token?: string }> = [
+    // Unicode IDN input normalizes to punycode, which differs from the original token beyond case.
+    { raw: "https://bücher.example/org/repo.git", protocol: "https", named: ["xn--bcher-kva.example", "bücher.example"] },
+    // Expanded IPv6 is compressed by the parser; original and parsed spellings differ beyond case.
+    { raw: "https://[0:0:0:0:0:0:0:1]/org/repo.git", protocol: "https", named: ["[::1]", "0:0:0:0:0:0:0:1"] },
+    // Percent-encoded host decodes in the parser only.
+    { raw: "https://%67ithub.com/org/repo.git", protocol: "https", named: ["github.com"] },
+    // Credential-shaped host remains caught when an explicit port follows or controls split the spelling.
+    { raw: "https://AKIAIOSFODNN7EXAMPLE:8443/org/repo.git", protocol: "https", named: ["akiaiosfodnn7example"], token: "akiaiosfodnn7example" },
+    { raw: "https://AKIAIOSFODNN7EXA\tMPLE/org/repo.git", protocol: "https", named: ["akiaiosfodnn7example"], token: "akiaiosfodnn7example" },
+    { raw: "https://AKIAIOSFODNN7EXA\nMPLE/org/repo.git", protocol: "https", named: ["akiaiosfodnn7example"], token: "akiaiosfodnn7example" },
+    // Non-special ssh URLs do not end the authority at a backslash: the two views disagree, so hide.
+    { raw: "ssh://git@github.com\\@gitlab.example-corp.test/org/rules.git", protocol: "ssh", named: ["gitlab.example-corp.test", "github.com"] },
+  ];
+  for (const { raw, protocol, named, token } of cases) {
+    const result = probe(raw);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "auth_required", result.detail);
+    assert.equal(result.protocol, protocol, JSON.stringify(raw));
+    const fallback = protocol === "ssh" ? "请在 远端 Git 平台 配置本机 SSH 公钥" : "请在 Git 托管平台（支持 GitHub";
+    assert.ok(result.guidance?.includes(fallback), `mismatched/unsafe host must use the generic fallback: ${JSON.stringify(raw)} -> ${result.guidance}`);
+    for (const fragment of named) {
+      assert.ok(!result.guidance?.toLowerCase().includes(fragment.toLowerCase()), `guidance unexpectedly named ${fragment} for ${JSON.stringify(raw)}: ${result.guidance}`);
+    }
+    if (token) {
+      const output = [result.remoteDisplay, result.detail, result.guidance].filter(Boolean).join("\n");
+      assert.ok(!output.toLowerCase().includes(token), `credential-shaped host leaked ${token}: ${JSON.stringify(raw)} -> ${output}`);
+    }
+  }
+});
+
+test("240-G [回归]: ordinary GitHub, enterprise Git and SSH addresses keep naming their real host", (t) => {
+  const probe = readinessAuthFailure(t);
+  const cases: Array<{ raw: string; expected: string; protocol: "https" | "ssh" }> = [
+    { raw: "https://github.com/org/rules.git", expected: "github.com", protocol: "https" },
+    { raw: "https://gitlab.internal:8443/team/rules.git", expected: "gitlab.internal", protocol: "https" },
+    { raw: "git@github.com:org/rules.git", expected: "github.com", protocol: "ssh" },
+    { raw: "deploy@gitlab.internal:team/rules.git", expected: "gitlab.internal", protocol: "ssh" },
+    { raw: "ssh://git@git.example-corp.test:2222/team/rules.git", expected: "git.example-corp.test", protocol: "ssh" },
+  ];
+  for (const { raw, expected, protocol } of cases) {
+    const result = probe(raw);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "auth_required", result.detail);
+    assert.equal(result.protocol, protocol, raw);
+    const prefix = protocol === "ssh" ? `请在 ${expected} 配置本机 SSH 公钥` : `请在 ${expected}（支持 GitHub`;
+    assert.ok(result.guidance?.includes(prefix), `ordinary address must keep naming ${expected}: ${raw} -> ${result.guidance}`);
+  }
+});

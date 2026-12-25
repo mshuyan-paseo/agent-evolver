@@ -55,11 +55,27 @@ export const rolePreviewSchema = z.object({ status: z.literal("role-preview"), l
     reviews: z.number().int().nonnegative(), worktree: z.boolean() }) });
 export const configPreviewSchema = z.discriminatedUnion("status", [sourcePreviewSchema, rolePreviewSchema]);
 
+// WHATWG-ignored bytes are removed before the URL parser locates the authority.
+const RULE_URL_EDGE_C0_OR_SPACE = /^[\u0000-\u0020]+|[\u0000-\u0020]+$/g;
+const RULE_URL_IGNORED_ASCII_TAB_OR_NEWLINE = /[\t\n\r]/g;
+// Special schemes treat backslash as slash (ending the authority); ssh is a non-special scheme.
+const RULE_URL_SPECIAL_SCHEME = /^(?:ftp|file|https?|wss?)$/;
+
 /** Reject credential-bearing repository URLs before sending them to another process. */
 export function privateRuleUrl(value: string): boolean {
-  if (!value.includes("://")) return false;
+  // Mirror the parser's preprocessing first so ignored bytes cannot hide the scheme/authority.
+  const input = value.replace(RULE_URL_EDGE_C0_OR_SPACE, "").replace(RULE_URL_IGNORED_ASCII_TAB_OR_NEWLINE, "");
+  if (!value.includes("://") && !input.includes("://")) return false;
   if (/[?#]/.test(value)) return true;
-  const authority = /^([a-z][\w+.-]*):\/\/([^/\\]*)/i.exec(value);
-  if (!authority || !authority[2].includes("@")) return false;
-  return authority[1].toLowerCase() !== "ssh" || authority[2].slice(0, authority[2].lastIndexOf("@")).includes(":");
+  const match = /^([a-z][\w+.-]*):\/\/([\s\S]*)$/i.exec(input);
+  if (!match) return false;
+  const scheme = match[1]!.toLowerCase();
+  const rest = match[2]!;
+  const end = rest.search(RULE_URL_SPECIAL_SCHEME.test(scheme) ? /[\/\\?#]/ : /[\/?#]/);
+  const authority = end >= 0 ? rest.slice(0, end) : rest;
+  const at = authority.lastIndexOf("@");
+  if (at < 0) return false;
+  // For https/http any userinfo is private; for ssh a bare transport username is allowed but a
+  // password separator before the last `@` is not.
+  return scheme !== "ssh" || authority.slice(0, at).includes(":");
 }

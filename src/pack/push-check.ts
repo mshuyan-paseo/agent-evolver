@@ -148,8 +148,11 @@ function extractHost(remote: string): string | null {
       // WHATWG URL lowercases ASCII hostnames. Shared credential rules can be case-sensitive
       // (for example AWS `AKIA…`/`ASIA…`), so validate BOTH the original authority spelling
       // (semantic credential gate sees the real token) and the normalized host (structural/IP form).
+      // The original-case token must also be the same host the parser actually consumed
+      // (ASCII case folding aside); any authority-boundary disagreement fails closed to null.
       const originalHost = originalUrlHostToken(trimmed);
-      return host && originalHost && isSafeScpHostToken(originalHost) && isSafeScpHostToken(host) ? host : null;
+      return host && originalHost && originalHost.toLowerCase() === host.toLowerCase() &&
+        isSafeScpHostToken(originalHost) && isSafeScpHostToken(host) ? host : null;
     } catch {
       return null;
     }
@@ -158,17 +161,32 @@ function extractHost(remote: string): string | null {
   return host && isSafeScpHostToken(host) ? host : null;
 }
 
+// WHATWG URL preprocessing (Basic URL parser): leading/trailing C0 controls or spaces are removed
+// and every ASCII tab/LF/CR is stripped from the whole input before the authority is located.
+// Special schemes (http/https) also end the authority at `\`, which they treat like `/`.
+const URL_EDGE_C0_OR_SPACE = /^[\u0000-\u0020]+|[\u0000-\u0020]+$/g;
+const URL_IGNORED_ASCII_TAB_OR_NEWLINE = /[\t\n\r]/g;
+
 /** Original-case host token from an absolute http(s)/ssh URL (userinfo and port excluded). */
 function originalUrlHostToken(trimmed: string): string | null {
-  const authority = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/.exec(trimmed)?.[1];
+  const input = trimmed.replace(URL_EDGE_C0_OR_SPACE, "").replace(URL_IGNORED_ASCII_TAB_OR_NEWLINE, "");
+  // Backslash terminates the host segment too: for special schemes it is a slash, and for
+  // non-special schemes such as ssh any disagreement with the parsed hostname is rejected below.
+  const authority = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/\\?#]*)/.exec(input)?.[1];
   if (!authority) return null;
   const withoutUser = authority.slice(authority.lastIndexOf("@") + 1);
+  if (!withoutUser) return null;
   if (withoutUser.startsWith("[")) {
     const close = withoutUser.indexOf("]");
-    return close > 0 ? withoutUser.slice(0, close + 1) : null;
+    if (close <= 1 || !/^(?::\d*)?$/.test(withoutUser.slice(close + 1))) return null;
+    return withoutUser.slice(0, close + 1);
   }
-  const port = withoutUser.lastIndexOf(":");
-  return (port >= 0 ? withoutUser.slice(0, port) : withoutUser) || null;
+  const colon = withoutUser.lastIndexOf(":");
+  if (colon < 0) return withoutUser;
+  // Ports are stripped only when the suffix is a pure ASCII port number (possibly empty, as in
+  // `host:`); anything else is malformed and must not be treated as a host token.
+  if (!/^\d*$/.test(withoutUser.slice(colon + 1))) return null;
+  return withoutUser.slice(0, colon) || null;
 }
 
 function asErrorText(value: unknown): string {

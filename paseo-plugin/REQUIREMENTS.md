@@ -702,6 +702,27 @@
   - `../test/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R2): private hosts and IPv4/IPv6 identifiers away from e-mails are still masked whole`
   - `tests/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R1 plugin): cleanBridgeDetail masks internal domains and private addresses via declared shared policy after whole e-mails`
 
+### REQ-27：派单 240-G（R100）畸形网址的主机名校验（AE-240E3-01 根治与同族横扫）
+- 状态：`active`
+- 来源：用户原始指令（2026-12-25 派单 240-G；依据 `artifacts/self-check-240/report-240-E3.md` 必修项 1 / `AE-240E3-01`，该项由上轮 246-R85-r2 引入）。仅改 `agent-evolver`，版本保持根/插件 `0.14.3`；只在 `dev` 本地提交，不推送、不发版、不打 tag、不安装或重载线上插件，证据与报告不入 Git。
+- 原始需求：修复 `src/pack/push-check.ts` 中保留原始大小写的 URL 主机名提取与 WHATWG URL 解析口径不一致导致的凭据形主机泄漏；同时横向检查本仓其他自行切分网址或主机名的位置，列清单并一并修正同类问题；正常 GitHub、企业 Git、SSH 地址的提示保持不变。
+- 验收场景与真实宿主契约：
+  1. **原始主机名按 WHATWG 口径提取**：`originalUrlHostToken` 先去除解析器会忽略的字节——首尾 C0 控制字符或空格、输入中任意位置的 ASCII 制表符/LF/CR——再用首个 `/`、`\`、`?`、`#`（反斜杠按斜杠处理）确定主机段结束位置，在主机段内取最后一个 `@` 之后的部分；方括号 IPv6 保留 `[addr]`（其后仅允许空或 `:端口`），普通主机仅在最后一个冒号后的后缀为纯 ASCII 数字端口（可为空）时剥离端口，否则返回 `null`。不逐样例特判。
+  2. **不一致即隐藏（fail-closed）**：`extractHost` 要求 `new URL(trimmed).hostname` 与原始主机名除大小写外严格一致，且两者都通过既有 `isSafeScpHostToken` 结构+共享母版语义闸，才返回规范化主机名；任一不一致或不安全均返回 `null`，`classifyPushError` 的认证/指纹/超时等 `guidance` 走现有通用回退（https 为「Git 托管平台」/「远端仓库」，ssh 为「远端 Git 平台」/「远端主机」），`remoteDisplay/detail/guidance` 均不得出现大小写折叠后的凭据形主机 token。
+  3. **必修样例关闭**：报告样例 `https://AKIAIOSFODNN7EXAMPLE\@github.com/org/repo.git`（一个与两个反斜杠）及带端口的 `https://ASIAIOSFODNN7EXAMPLE\@gitlab.example-corp.test:8443/team/rules.git` 在认证失败 readiness 中不再把 `akiaiosfodnn7example`/`asiaiosfodnn7example` 写入 guidance，改为通用回退；`remoteDisplay` 仍由共享母版遮罩且零泄漏。样例全部为公开示例密钥/合成主机。
+  4. **边界覆盖**：制表符/LF/CR 被解析器去除后主机一致的正例正常显示规范化主机（`https://git\thub.com/...`、`git\nhub.com`、`git\rhub.com` → `github.com`），尾部 C0 控制字符 `\u0001` 同样按解析器忽略后显示 `github.com`；`https://AKIAIOSFODNN7EXAMPLE\t@github.com/...` 的真实主机是 `github.com`（凭据形片段只是 userinfo）因此仍显示 `github.com` 且 token 零泄漏；控制字符切分的凭据形主机 `AKIAIOSFODNN7EXA\tMPLE`/`…\nMPLE`、显式端口 `AKIAIOSFODNN7EXAMPLE:8443` 仍被隐藏。多 `@`（`first@second@gitlab.internal:8443` → `gitlab.internal`）、合法端口（`GitHub.COM:443` → `github.com`、`[2001:DB8::1]:8443` → `[2001:db8::1]`）、小写与混合大小写 punycode（`xn--bcher-kva.example`/`XN--BCHER-KVA.EXAMPLE:8443` → `xn--bcher-kva.example`）正常；Unicode IDN `bücher.example`（规范化为 `xn--bcher-kva.example`，与原拼写差异超出大小写）、展开式 IPv6 `[0:0:0:0:0:0:0:1]`（规范化 `[::1]`）、百分号编码主机 `%67ithub.com` 以及非特殊协议 ssh 反斜杠导致两种口径主机不一致时一律隐藏走通用回退。
+  5. **正常地址提示不变**：`https://github.com/org/rules.git`、`https://gitlab.internal:8443/team/rules.git`、SCP `git@github.com:org/rules.git`、`deploy@gitlab.internal:team/rules.git` 与 `ssh://git@git.example-corp.test:2222/team/rules.git` 在认证失败 readiness 中仍分别命名真实主机 `github.com`、`gitlab.internal`、`github.com`、`gitlab.internal`、`git.example-corp.test`，protocol 与既有提示模板不变。
+  6. **同类横扫修正 `privateRuleUrl`**：`paseo-plugin/shared/sync-model.ts` 的 `privateRuleUrl` 同属自行切分 URL authority 判定凭据/查询字节。改为先按解析器口径去除首尾 C0/空格与全部 tab/LF/CR，再按 special scheme（ftp/file/http/https/ws/wss）以 `/ \ ? #` 结束 authority、非特殊 `ssh` 不以反斜杠结束；保留原有「含 `://` 且任意 `?`/`#` 视为私有」「https/http 等非 ssh 任意 userinfo 视为私有」「ssh 仅 userinfo 含 `:`（密码）视为私有」语义。`ht\ttps://user:pass@…`、`ht\ntps://…`、`https:\t//…`、`https:/\t/…`、前导 `\u0001`/空格、`ssh://user:pass\@…` 均判私有；普通无凭据 https/ssh/SCP 地址与仅含 ssh 传输用户名（含非特殊协议反斜杠属 userinfo 的无密码形态）仍判可用。
+  7. **同族核查清单（只读排查，不改非同类）**：`src/pack/push-check.ts` 的 `detectRemoteProtocol`（仅分类、不产出主机名，异常形状落 `other` 且 host 为 `null`）、`redactRemoteText`/`scpRemote`（独立 OpenSSH SCP 语法且仅返回经同一 `isSafeScpHostToken` 校验的固定主机 token）、`paseo-plugin/server/core-lifecycle.ts` 的 `cleanDetail`（已知来源归一化与自由文本 URL token 均调用 WHATWG `new URL`，正则只负责定位 token）、`src/pack/rule-credentials.ts` 的 `validateRuleAddress`/`httpsContext`/`sshDestination`（URL 形态走 `new URL`，SCP 分支为独立 OpenSSH 语法且提前拒绝全部控制字符并严格校验主机/用户/端口）、`src/utils/secret-patterns.ts` 的 `URL_USERINFO_RE`（旧采集/公开回滚路径的密码子串脱敏正则，不提取或展示主机名）；以上均不属本次 authority 双口径分歧，未改动。共享母版副本 `paseo-plugin/shared/private-text-redaction.ts` 与生成件 `src/generated/private-text-redaction.ts` 保持 `8d87cd82…` 冻结，未改共享母版/560 向量。
+- 验证级别：`auto`
+- 自动化验证：
+  - `../test/push-check.test.ts` :: `240-G [必修]: backslash-terminated URL authorities never name the lowercased credential-shaped host in readiness guidance`
+  - `../test/push-check.test.ts` :: `240-G [边界]: URL host guidance mirrors WHATWG preprocessing for tabs/newlines/controls, ports, IPv6, punycode and mixed case`
+  - `../test/push-check.test.ts` :: `240-G [边界]: mismatched original/parsed hosts and control-split credential hosts fail closed to generic guidance`
+  - `../test/push-check.test.ts` :: `240-G [回归]: ordinary GitHub, enterprise Git and SSH addresses keep naming their real host`
+  - `tests/private-rule-url.test.ts` :: `240-G [同类根治]: privateRuleUrl closes parser-ignored controls and ssh backslash-authority credential bypasses`
+  - `tests/private-rule-url.test.ts` :: `240-G [回归]: privateRuleUrl keeps ordinary credential-free GitHub, SSH and SCP-style addresses usable`
+
 ## 非目标与显式取舍
 
 - 本插件只操作本机守护进程；其他设备通过规则仓库获取更新，不向其他主机派发同步（OVERVIEW 明示）。
@@ -710,6 +731,8 @@
 - 本次 51-D 仅推 dev，不发版、不改版本号/清单版本前缀、不动 main、不打 tag、不安装/重载插件或重启 Paseo。
 
 ## 需求变更记录
+
+- `2026-12-25`（派单 240-G / R100，基线 `dev` `6ed352a` / 根与插件 v0.14.3，先红后绿，仅 `dev` 本地提交不推送/不发版/不改版本号）：新增 REQ-27 并绑定 6 条新回归。根 `src/pack/push-check.ts` 按 WHATWG 口径重写 `originalUrlHostToken`（去首尾 C0/空格与全部 tab/LF/CR、反斜杠按斜杠终止 authority、host 段内取最后一个 `@` 之后、仅剥纯数字端口/保留方括号 IPv6），`extractHost` 追加原始主机与规范化主机仅可差大小写的一致性不变量，任一不通过走既有通用回退。旧 `dist` 上根 `test/push-check.test.ts` 20 条中 17 pass / 3 fail（报告样例 one/two backslash 与带端口 ASIA 变体真实泄漏小写凭据形主机；tab/newline/尾部控制字符规范化正例与展开式 IPv6 等边界也红），重建后 20/20 pass。同类横扫同步修正插件 `paseo-plugin/shared/sync-model.ts` 的 `privateRuleUrl`（解析器忽略字节可藏匿 scheme/`://`，ssh 非特殊协议反斜杠属于 userinfo），新增 `paseo-plugin/tests/private-rule-url.test.ts` 旧源码 1 pass / 1 fail → 修正后 2/2 pass；既有 `tests/sync-model.test.ts` 17/17 pass。根/插件 `typecheck`、插件 `build:check`/`check-host-compile --managed-install`/`check-requirements`（active=27 bindings=366）/`check-docs`/`check-log-sanitize` 及根两个同步 `--check` 全部通过；经统一调度器执行完整根 `npm test` exit 0（并行 834 tests / 829 pass / 5 skipped / 0 fail + serial 52/52 pass），完整插件 `npm test` exit 0（server 348/348 pass、`test:ui-structure` 56/56 pass、真实浏览器 `verify:ui` 18/18 pass）。未改共享母版、向量、版本号或线上插件。证据 `artifacts/self-check-240/evidence-240-G/`、报告 `artifacts/self-check-240/report-240-G.md`（均不入 Git）。
 
 - `2026-12-24`（派单 228-A 阶段二，基线 dev `8a4dff1` / 根与插件 v0.14.2，两仓普通提交并推送 `origin dev`，不改版本号/不发版/不安装重载插件/不改顶层 `scripts/` 或其他 8 仓）：新增 REQ-21，清除 REQ-20 与阶段一记录中的 PEM 暂留说明。`isEmailAdjacent` 正则改为 `/@(?:\[(?:IPv6:)?|(?:[A-Za-z0-9_-]+\.)*)$/i`，旧谓词对 `alice@[IPv6:fe80::1]` 红（1 fail）→新谓词绿，`publish` 与插件回归均整封邮箱。`sync-gates --apply --repos agent-evolver,antigravity-accounts` 精准同步 228-M（模板 `13a1fb26…`、487 向量 `a494b1f3…`）；根 `npm run build` 重建生成件 `a50b0400…` 与 `dist/` 且 `sync-shared-redaction --check` PASS。新增根/插件 PEM 端到端测试各 2 条，真实 `dist/cli.js` 顶层 catch、`context.warn` 与 `cleanDetail` 闭合（12 字 `<32` 末行）/未闭合截断块全部整块遮蔽、零泄漏且幂等。向量计数测试 475→487 同步更新（`d144`、`fix137c-r3`、`fix218a-ae-email`、根 `fix218a-root-cli-redaction`），`REQUIREMENTS.md` active 绑定同步；全套门禁与全量测试结果见 `artifacts/self-check-204/fix-228a/report-228a-stage2.md`。
 

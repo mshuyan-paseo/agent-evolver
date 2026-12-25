@@ -1,5 +1,13 @@
 # 更新日志
 
+## Unreleased
+
+- 派单 240-G（R100）畸形网址主机名校验根治与同族横扫（先红后绿；仅 `dev` 本地提交，不推送、不发版、不打 tag、不改版本号、不安装/重载线上插件；证据 `artifacts/self-check-240/evidence-240-G/`、报告 `artifacts/self-check-240/report-240-G.md`，均不入 Git）：
+  - **根因（`AE-240E3-01`）**：`src/pack/push-check.ts` 的 `originalUrlHostToken` 用正则截取 authority 并取原始串最后一个 `@` 之后部分，未按 WHATWG 去除 tab/LF/CR 与首尾控制字符，也未把反斜杠当作斜杠结束 special scheme 的 authority。`https://AKIAIOSFODNN7EXAMPLE\@github.com/org/repo.git` 被旧逻辑提取为 `github.com`，但 `new URL().hostname` 实际是大小写折叠后的 `akiaiosfodnn7example`，绕过大小写敏感的共享凭据语义闸后写入用户可见 guidance。
+  - **修复**：`originalUrlHostToken` 先按解析器口径去首尾 C0/空格与全部 ASCII tab/LF/CR，再以首个 `/`、`\`、`?`、`#` 界定 authority，取最后一个 `@` 之后部分；方括号 IPv6 保留 `[addr]`（其后仅允许空或 `:端口`），普通主机仅剥最后一个冒号后的纯数字端口（可为空），其余畸形返回 `null`。`extractHost` 要求保留大小写的原始主机与 `new URL().hostname` 仅差大小写，且两者都通过既有 `isSafeScpHostToken` 结构+共享母版语义闸，否则返回 `null` 走既有通用回退；不写逐样例特判、不改共享母版/560 向量/版本号。
+  - **同类横扫**：`paseo-plugin/shared/sync-model.ts` 的 `privateRuleUrl` 原同样直接正则切 authority/lastIndexOf。改为先去除解析器忽略的字节（防止 `ht\ttps://`、`https:\t//`、前导 `\u0001`/空格藏匿 scheme），special scheme 以 `/ \ ? #` 结束 authority、非特殊 `ssh` 不把反斜杠当结束符（`ssh://user:pass\@host` 实为带密码 URL），同时保留既有 https/http userinfo 与 ssh 仅密码视为私有、含 `?`/`#` 视为私有的语义。其余自查位置（`detectRemoteProtocol`、`redactRemoteText`/`scpRemote`、插件 `cleanDetail`、`rule-credentials.ts`、旧 `URL_USERINFO_RE`）均非 URL authority 双口径分歧，未改，清单见 REQUIREMENTS REQ-27。
+  - **测试与门禁**：旧代码上根 `test/push-check.test.ts` **20 tests / 17 pass / 3 fail**（报告 one/two backslash 与带端口 ASIA 变体实例稳定复现小写凭据形主机进入 guidance；tab/LF/尾部控制字符与展开式 IPv6 边界同时红），重建后 **20/20 pass**；新增插件 `tests/private-rule-url.test.ts` 旧源码 **1 pass / 1 fail** → 修正后 **2/2 pass**；既有插件 `tests/sync-model.test.ts` **17/17 pass**。根/插件 `typecheck` 通过；插件 `build:check`、`check-host-compile --managed-install`、`check-requirements`（active=27 bindings=366）、`check-docs`（version=0.14.3）、`check-log-sanitize` 全部 PASS；根 `sync-shared-redaction --check`（`8d87cd82…`）、`sync-tree-termination --check`（`b1f5ec09…`）PASS。经调度器 `test-scheduler.mjs run --label 240G-ae-root-npmtest` 执行完整根 `npm test` exit 0：并行 **834 tests / 829 pass / 5 skipped / 0 fail** + serial **52/52 pass**；经调度器 `run --label 240G-ae-plugin-npmtest` 执行完整插件 `npm test` exit 0：server **348/348 pass**、`test:ui-structure` **56/56 pass**、真实浏览器 `verify:ui` **18/18 pass**。同步更新 `paseo-plugin/REQUIREMENTS.md` 新增 REQ-27 与 6 条测试绑定。
+
 ## v0.14.3（2026-12-25）
 
 - 派单 258-A（R76+R85）终审权威共享脱敏母版同步、两处母版回归关闭与 v0.14.3 正式发版（仅 `agent-evolver`，根/插件统一升至 `0.14.3`；证据 `artifacts/self-check-204/redesign-229/release-ae-v0.14.3/`，不入 Git）：
