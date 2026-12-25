@@ -19,6 +19,9 @@ export interface RuleCredentialRuntime {
 }
 
 const control = /[\u0000-\u001f\u007f]/;
+const urlSchemePrefix = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const windowsDrivePath = /^[A-Za-z]:[\\/]/;
+const edgeC0OrSpace = /^[\u0000-\u0020]+|[\u0000-\u0020]+$/g;
 const fingerprintPattern = /^SHA256:[A-Za-z0-9+/]{43}$/;
 const platform = (runtime?: RuleCredentialRuntime) => runtime?.platform ?? process.platform;
 const shellWord = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -27,11 +30,16 @@ export function validateRuleAddress(source: string): void {
   if (!source.trim() || source.startsWith("-") || control.test(source) || /^\w[\w-]*::/.test(source)) {
     throw new Error("Invalid rule repository address");
   }
-  if (source.includes("://")) {
+  // Treat every scheme-like absolute URL (including WHATWG special-scheme zero/one/many-slash or
+  // backslash forms such as `https:user:pass@host`, `https:/...`, `https:\\...`) as a URL. Only
+  // non-URL shapes (for example `user@host:path`) remain on the controlled SCP path.
+  const normalized = source.replace(edgeC0OrSpace, "");
+  // Windows drive paths (`C:\repo`, `D:/repo`) are local filesystem paths, not URL schemes.
+  if (!windowsDrivePath.test(normalized) && urlSchemePrefix.test(normalized)) {
     let url: URL;
-    try { url = new URL(source); } catch { throw new Error("Invalid rule repository URL"); }
+    try { url = new URL(normalized); } catch { throw new Error("Invalid rule repository URL"); }
     if (!["https:", "http:", "ssh:", "file:"].includes(url.protocol) || url.password ||
-        (/^https?:$/.test(url.protocol) && url.username) || url.search || url.hash) {
+        (/^https?:$/.test(url.protocol) && url.username) || url.search || url.hash || /[?#]/.test(normalized)) {
       throw new Error("Rule repository URL must not embed credentials, query parameters or fragments");
     }
   }

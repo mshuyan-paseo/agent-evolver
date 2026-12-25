@@ -52,6 +52,11 @@ export interface PushReadinessOptions {
 }
 
 const SCP_DNS_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+// 240-G-r2 S1: well-known credential-shaped host prefixes are rejected ASCII-case-insensitively
+// before any host token is named (mixed/lowercase variants such as `AKIAios…`, `SK-PROJ-…`,
+// `AIza…` are otherwise structurally valid LDH hosts). This is only a narrow fail-closed prefix
+// precheck; the shared master remains the semantic credential authority for full token shapes.
+const SUSPECTED_CREDENTIAL_HOST_PREFIX = /^(?:akia|asia|aiza|gh[pousr]_|github_pat_|glpat-|sk-|xox[baprs]-|xapp-|eyj)/i;
 // Single shared redaction invocation for remote display/gates. Network masking is deliberately
 // NOT enabled here: valid private/internal hostnames and IP literals must remain host tokens.
 const REMOTE_CREDENTIAL_REDACTION = {
@@ -67,15 +72,17 @@ const REMOTE_CREDENTIAL_REDACTION = {
  * [246-R85 必修-1 / r2 残留] Only provably safe host tokens may leave the structured SCP formatter.
  * Accepted: ASCII LDH hostname/labels (<=253 chars, labels 1..63), canonical dotted-decimal
  * IPv4 (0..255, no octal-looking leading zeros), or a bracketed RFC-style IPv6 literal.
- * Everything else (query/fragment/percent/equal/slash/backslash/underscore/credential-shaped
- * tokens, zone IDs, bad labels or malformed brackets) is NOT a safe host and must never be
- * returned raw by redactRemoteText or inserted into guidance. After structural validation,
- * the single shared master is the sole semantic credential authority: a credential-shaped
- * token made only of otherwise-valid LDH characters (AKIA/ASIA/glpat/sk-proj/xoxb/AIza/JWT…)
- * is rejected whenever the master changes it. No repo-local credential regex is maintained here.
+ * Everything else (query/fragment/percent/equal/slash/backslash/underscore/suspected credential
+ * prefixes/tokens, zone IDs, bad labels or malformed brackets) is NOT a safe host and must never
+ * be returned raw by redactRemoteText or inserted into guidance. After structural validation,
+ * known credential-shaped prefixes are rejected case-insensitively (240-G-r2 S1), and the single
+ * shared master remains the semantic credential authority for full token shapes: a token made
+ * only of otherwise-valid LDH characters (AKIA/ASIA/glpat/sk-proj/xoxb/AIza/JWT…) is rejected
+ * whenever the master changes it. No parallel full credential regex is maintained here.
  */
 function isSafeScpHostToken(candidate: string): boolean {
   if (!hasSafeScpHostShape(candidate)) return false;
+  if (SUSPECTED_CREDENTIAL_HOST_PREFIX.test(candidate)) return false;
   return redactPrivateText(candidate, REMOTE_CREDENTIAL_REDACTION) === candidate;
 }
 
@@ -130,42 +137,48 @@ export function redactRemoteText(text: string): string {
 
 const scpRemote = /^(?:[^/\\:\s@]+@)?(\[[^\]\s]+\]|[^/\\:\s@]+):[^:].*$/;
 
+// WHATWG URL preprocessing (Basic URL parser): leading/trailing C0 controls or spaces are removed
+// and every ASCII tab/LF/CR is stripped from the whole input before the authority is located.
+// Special schemes (http/https/ws/wss/ftp/file) also end the authority at `\`, which they treat as `/`.
+const URL_EDGE_C0_OR_SPACE = /^[\u0000-\u0020]+|[\u0000-\u0020]+$/g;
+const URL_IGNORED_ASCII_TAB_OR_NEWLINE = /[\t\n\r]/g;
+const urlParserInput = (value: string): string =>
+  value.replace(URL_EDGE_C0_OR_SPACE, "").replace(URL_IGNORED_ASCII_TAB_OR_NEWLINE, "");
+
 export function detectRemoteProtocol(remote: string): PushRemoteProtocol {
-  const trimmed = remote.trim();
-  if (/^https?:\/\//i.test(trimmed)) return "https";
-  if (/^ssh:\/\//i.test(trimmed)) return "ssh";
-  if (/^file:\/\//i.test(trimmed) || /^(?:[a-z]:[\\/]|[\\/]{1,2}|\.\.?[\\/])/i.test(trimmed) || fs.existsSync(trimmed)) {
+  const input = urlParserInput(remote);
+  // Known special-scheme prefixes are never SCP addresses. Only the canonical `http(s)://host`
+  // spelling may be named as https; zero/one/extra-slash or backslash forms fail closed as other.
+  if (/^https?:/i.test(input)) return /^https?:\/\/(?![\/\\])/i.test(input) ? "https" : "other";
+  if (/^ssh:\/\//i.test(input)) return "ssh";
+  if (/^(?:ssh|wss?|ftp):/i.test(input)) return "other";
+  if (/^file:/i.test(input)) return "local";
+  if (/^(?:[a-z]:[\\/]|[\\/]{1,2}|\.\.?[\\/])/i.test(input) || fs.existsSync(input)) {
     return "local";
   }
-  return !trimmed.includes("://") && scpRemote.test(trimmed) ? "ssh" : "other";
+  return !input.includes("://") && scpRemote.test(input) ? "ssh" : "other";
 }
 
 function extractHost(remote: string): string | null {
-  const trimmed = remote.trim();
-  if (/^(?:https?|ssh):\/\//i.test(trimmed)) {
+  const input = urlParserInput(remote);
+  if (/^(?:https?|ssh):\/\//i.test(input)) {
     try {
-      const host = new URL(trimmed).hostname;
+      const host = new URL(input).hostname;
       // WHATWG URL lowercases ASCII hostnames. Shared credential rules can be case-sensitive
       // (for example AWS `AKIA…`/`ASIA…`), so validate BOTH the original authority spelling
       // (semantic credential gate sees the real token) and the normalized host (structural/IP form).
       // The original-case token must also be the same host the parser actually consumed
       // (ASCII case folding aside); any authority-boundary disagreement fails closed to null.
-      const originalHost = originalUrlHostToken(trimmed);
+      const originalHost = originalUrlHostToken(input);
       return host && originalHost && originalHost.toLowerCase() === host.toLowerCase() &&
         isSafeScpHostToken(originalHost) && isSafeScpHostToken(host) ? host : null;
     } catch {
       return null;
     }
   }
-  const host = scpRemote.exec(trimmed)?.[1];
+  const host = scpRemote.exec(input)?.[1];
   return host && isSafeScpHostToken(host) ? host : null;
 }
-
-// WHATWG URL preprocessing (Basic URL parser): leading/trailing C0 controls or spaces are removed
-// and every ASCII tab/LF/CR is stripped from the whole input before the authority is located.
-// Special schemes (http/https) also end the authority at `\`, which they treat like `/`.
-const URL_EDGE_C0_OR_SPACE = /^[\u0000-\u0020]+|[\u0000-\u0020]+$/g;
-const URL_IGNORED_ASCII_TAB_OR_NEWLINE = /[\t\n\r]/g;
 
 /** Original-case host token from an absolute http(s)/ssh URL (userinfo and port excluded). */
 function originalUrlHostToken(trimmed: string): string | null {

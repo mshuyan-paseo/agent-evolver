@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runDoctor } from "../dist/commands/doctor.js";
 import { createDefaultConfig, saveConfig } from "../dist/config.js";
-import { checkPackPushReadiness, redactRemoteText } from "../dist/pack/push-check.js";
+import { checkPackPushReadiness, detectRemoteProtocol, redactRemoteText } from "../dist/pack/push-check.js";
 import { resolvePaths } from "../dist/paths.js";
 import { runGit } from "../dist/utils/git.js";
 
@@ -575,4 +575,89 @@ test("240-G [回归]: ordinary GitHub, enterprise Git and SSH addresses keep nam
     const prefix = protocol === "ssh" ? `请在 ${expected} 配置本机 SSH 公钥` : `请在 ${expected}（支持 GitHub`;
     assert.ok(result.guidance?.includes(prefix), `ordinary address must keep naming ${expected}: ${raw} -> ${result.guidance}`);
   }
+});
+
+// 240-G-r2 (R100): suspected credential prefixes are rejected ASCII-case-insensitively before a
+// host token may be named; samples are synthetic fixture-shaped identifiers only.
+const R2_SUSPECTED_PREFIX_HOSTS = [
+  "AKIAiosfodnn7example",
+  "AsiaIosfodnn7example",
+  "AIzasyA1234567890abcdefghijklmnopqrstu",
+  "SK-PROJ-AbCdEf1234567890",
+  "GlPat-AbCdEf1234567890",
+  "XoXb-123456789012-AbCdEfGhIj",
+  "XaPp-AbCdEf1234567890",
+  "ghp_AbCdEf1234567890",
+  "gho_AbCdEf1234567890",
+  "ghu_AbCdEf1234567890",
+  "ghs_AbCdEf1234567890",
+  "ghr_AbCdEf1234567890",
+  "GHP_AbCdEf1234567890",
+  "github_pat_AbCdEf1234567890",
+  "eyjhbGciOiJIUzI1NiJ9.eyjzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnopqrstuvwxyz",
+] as const;
+
+test("240-G-r2 [S1]: suspected credential-prefix host spellings fail closed ASCII-case-insensitively in guidance and SCP remoteDisplay", (t) => {
+  const probe = readinessAuthFailure(t);
+  for (const host of R2_SUSPECTED_PREFIX_HOSTS) {
+    // SCP-style structured display returns only a validated host token, or the fixed placeholder.
+    assert.equal(redactRemoteText(`git@${host}:org/repo.git`), "***", `SCP credential-prefix host must be hidden: ${host}`);
+    const httpsResult = probe(`https://${host}/org/repo.git`);
+    assert.equal(httpsResult.ok, false);
+    assert.equal(httpsResult.code, "auth_required", httpsResult.detail);
+    assert.equal(httpsResult.protocol, "https", host);
+    assert.ok(httpsResult.guidance?.includes("请在 Git 托管平台（支持 GitHub"), `credential-prefix host must use generic fallback: ${host} -> ${httpsResult.guidance}`);
+    assert.ok(!httpsResult.guidance?.toLowerCase().includes(host.toLowerCase()), `https guidance named credential-prefix host ${host}: ${httpsResult.guidance}`);
+  }
+  for (const host of ["AKIAiosfodnn7example", "SK-PROJ-AbCdEf1234567890", "AIzasyA1234567890abcdefghijklmnopqrstu"]) {
+    const sshResult = probe(`ssh://${host}/org/repo.git`);
+    assert.equal(sshResult.ok, false);
+    assert.equal(sshResult.protocol, "ssh", host);
+    assert.ok(sshResult.guidance?.includes("请在 远端 Git 平台 配置本机 SSH 公钥"), `ssh credential-prefix host must use generic fallback: ${host} -> ${sshResult.guidance}`);
+    assert.ok(!sshResult.guidance?.toLowerCase().includes(host.toLowerCase()), `ssh guidance named credential-prefix host ${host}: ${sshResult.guidance}`);
+  }
+  // Ordinary hosts with similar but non-credential prefixes remain nameable.
+  for (const host of ["github.com", "gitlab.internal", "build-01.example-corp.test", "localhost"]) {
+    assert.equal(redactRemoteText(`git@${host}:org/repo.git`), host, host);
+    assert.ok(probe(`https://${host}/org/repo.git`).guidance?.includes(`请在 ${host}（支持 GitHub`), host);
+  }
+});
+
+test("240-G-r2 [S2]: detectRemoteProtocol preprocesses WHATWG input and never misclassifies noncanonical special-scheme URLs as ssh/SCP", (t) => {
+  const probe = readinessAuthFailure(t);
+  const abnormal = [
+    "https:github.com/org/rules.git",
+    "https:/github.com/org/rules.git",
+    "https:///github.com/org/rules.git",
+    "https:////github.com/org/rules.git",
+    "https:\\\\github.com\\org\\rules.git",
+    "https:/\\github.com/org/rules.git",
+    "https://\\github.com/org/rules.git",
+    "HTTP:github.com/org/rules.git",
+    "http:/github.com/org/rules.git",
+    "ws:github.com/org/rules.git",
+    "wss:/github.com/org/rules.git",
+    "ftp:github.com/org/rules.git",
+    "https:github.com/org/rules.git?token=CANARYQUERY",
+    "https:/github.com/org/rules.git#CANARYFRAG",
+  ];
+  for (const raw of abnormal) {
+    assert.equal(detectRemoteProtocol(raw), "other", `noncanonical special scheme must be other: ${raw}`);
+    const result = probe(raw);
+    assert.equal(result.ok, false);
+    assert.equal(result.protocol, "other", raw);
+    assert.equal(result.code, "auth_required", result.detail);
+    assert.ok(result.guidance?.includes("请在 Git 托管平台（支持 GitHub"), `other protocol must not name an SCP host: ${raw} -> ${result.guidance}`);
+    assert.ok(!/请在\s+(?:https?|ssh|ftp|wss?)\s/.test(result.guidance ?? ""), `scheme keywords must not be named as host: ${raw} -> ${result.guidance}`);
+  }
+  // WHATWG pre-processing (controls) and canonical known transports keep their existing mapping.
+  assert.equal(detectRemoteProtocol("ht\ttps://github.com/org/rules.git"), "https");
+  assert.equal(detectRemoteProtocol("\u0001https://github.com/org/rules.git"), "https");
+  assert.equal(detectRemoteProtocol("https://github.com/org/rules.git"), "https");
+  assert.equal(detectRemoteProtocol("http://github.com/org/rules.git"), "https");
+  assert.equal(detectRemoteProtocol("ssh://git@github.com/org/rules.git"), "ssh");
+  assert.equal(detectRemoteProtocol("git@github.com:org/rules.git"), "ssh");
+  assert.equal(detectRemoteProtocol("deploy@gitlab.internal:team/rules.git"), "ssh");
+  assert.equal(detectRemoteProtocol("file:///tmp/rules.git"), "local");
+  assert.equal(detectRemoteProtocol("file:/tmp/rules.git"), "local");
 });

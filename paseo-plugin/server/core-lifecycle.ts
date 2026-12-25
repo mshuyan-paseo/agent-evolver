@@ -312,6 +312,92 @@ function childOutput(
     });
   });
 }
+// 240-G-r2 D4: locate URL tokens with WHATWG-style preprocessing before the shared redaction
+// funnel. Special schemes may omit slashes or use any run of `/`/`\`, and tab/CR/LF inside
+// userinfo are ignored by the parser. Canonical legacy forms without split controls still flow
+// through the existing per-line pass below unchanged.
+const URL_TOKEN_TERMINATOR = /[\s"<>\u2026]/;
+// Already-redacted URL tokens must pass through untouched so cleanDetail stays idempotent.
+const EMBEDDED_URL_PLACEHOLDER = /\[邮箱已隐藏\]|\[REDACTED(?::[^\]]*)?\]|\[redacted\]|<(?:email|redacted|HOME|PATH|HOST_PATH|INTERNAL_HOST|IP|REDACTED:[^>]+)>|\[来源地址\]/;
+const URL_SCHEME_CONTROL_GAP = String.raw`[\t\r\n]*`;
+const urlSchemeWithControlGaps = (word: string): string =>
+  [...word].map((letter) => letter + URL_SCHEME_CONTROL_GAP).join("");
+const EMBEDDED_URL_START = new RegExp(
+  String.raw`(?<![A-Za-z0-9+._-])(?:(?:${urlSchemeWithControlGaps("http")}s?${URL_SCHEME_CONTROL_GAP}:|${urlSchemeWithControlGaps("ws")}s?${URL_SCHEME_CONTROL_GAP}:|${urlSchemeWithControlGaps("ftp")}:|${urlSchemeWithControlGaps("file")}:)[\/\\\t\r\n]*|(?:${urlSchemeWithControlGaps("ssh")}:|${urlSchemeWithControlGaps("git")}:)\/\/)`,
+  "gi",
+);
+
+function lineBreakContinuesUserinfo(value: string, pos: number, special: boolean, authoritySoFar: string): boolean {
+  let i = pos;
+  while (i < value.length && (value[i] === "\t" || value[i] === "\r" || value[i] === "\n")) i += 1;
+  const segmentStart = i;
+  let hasColon = false;
+  for (; i < value.length; i += 1) {
+    const ch = value[i]!;
+    if (ch === "\t" || ch === "\r" || ch === "\n") continue;
+    if (ch === "@") return hasColon || i === segmentStart || authoritySoFar.includes(":") || authoritySoFar.includes("@");
+    if (ch === "/" || ch === "?" || ch === "#" || (special && ch === "\\") || URL_TOKEN_TERMINATOR.test(ch)) return false;
+    if (ch === ":") hasColon = true;
+  }
+  return false;
+}
+
+function scanUrlTokenEnd(value: string, start: number, special: boolean): number {
+  let i = start;
+  while (i < value.length) {
+    const ch = value[i]!;
+    if (ch === "\t") { i += 1; continue; }
+    if (ch === "\r" || ch === "\n") {
+      if (lineBreakContinuesUserinfo(value, i, special, value.slice(start, i))) { i += 1; continue; }
+      break;
+    }
+    if (ch === "/" || (special && ch === "\\") || ch === "?" || ch === "#") break;
+    if (URL_TOKEN_TERMINATOR.test(ch)) break;
+    i += 1;
+  }
+  while (i < value.length && !URL_TOKEN_TERMINATOR.test(value[i]!)) i += 1;
+  return i;
+}
+
+function sanitizeMatchedUrlToken(raw: string, preceding: string): string {
+  const closingQuote = preceding === "'" ? raw.lastIndexOf("'") : -1;
+  const suffix = closingQuote >= 0 && /^[,;:.)\]]*$/.test(raw.slice(closingQuote + 1))
+    ? raw.slice(closingQuote) : /[,;:.)\]]+$/.exec(raw)?.[0] ?? "";
+  const address = raw.slice(0, raw.length - suffix.length);
+  try {
+    const url = new URL(address);
+    if (!url.username && !url.password && !url.search && !url.hash) return raw;
+    url.username = url.password = url.search = url.hash = "";
+    return url.href + suffix;
+  } catch {
+    if (/\[邮箱已隐藏\]|\[REDACTED\]|\[redacted\]|<email>|<redacted>|\[来源地址\]/.test(address)) return raw;
+    return "[来源地址]" + suffix;
+  }
+}
+
+function sanitizeEmbeddedUrls(value: string): string {
+  let out = "";
+  let last = 0;
+  EMBEDDED_URL_START.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = EMBEDDED_URL_START.exec(value))) {
+    const start = match.index;
+    if (start < last) continue;
+    const prefix = match[0];
+    const special = /^(?:https?|wss?|ftp|file):/i.test(prefix.replace(/[\t\r\n]/g, ""));
+    const end = scanUrlTokenEnd(value, start + prefix.length, special);
+    const raw = value.slice(start, end);
+    EMBEDDED_URL_START.lastIndex = end;
+    out += value.slice(last, start);
+    const legacyCanonical = /^(?:https?|ssh|git|file):\/\/$/i.test(prefix) && !/[\t\r\n]/.test(raw);
+    out += legacyCanonical || EMBEDDED_URL_PLACEHOLDER.test(raw)
+      ? raw : sanitizeMatchedUrlToken(raw, start > 0 ? value[start - 1]! : "");
+    last = end;
+  }
+  out += value.slice(last);
+  return out;
+}
+
 export function cleanDetail(value: string, sources: (string | undefined)[] = []): string {
   const variants = new Set<string>();
   for (const source of sources) {
@@ -337,7 +423,7 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   // quoted home/source spans whole, so literal known-source replacement can never expose a
   // suffix) and generic credentials (Bearer/Basic, key/value assignments, token prefixes).
   // Remaining literal sources (SCP remotes / normalized URLs) keep the legacy [来源地址] label.
-  const prepared = value.split(/\r?\n/).map((line) => {
+  const prepared = sanitizeEmbeddedUrls(value).split(/\r?\n/).map((line) => {
     if (/command failed:|\bspawn(?:sync)?(?:\s+|\s*\()/i.test(line)) return "子进程执行失败";
     // R3: the cap marker "…" terminates a URL token; credential-less addresses are kept
     // verbatim (no href normalization) so re-redacting a capped fragment is idempotent.

@@ -58,24 +58,37 @@ export const configPreviewSchema = z.discriminatedUnion("status", [sourcePreview
 // WHATWG-ignored bytes are removed before the URL parser locates the authority.
 const RULE_URL_EDGE_C0_OR_SPACE = /^[\u0000-\u0020]+|[\u0000-\u0020]+$/g;
 const RULE_URL_IGNORED_ASCII_TAB_OR_NEWLINE = /[\t\n\r]/g;
-// Special schemes treat backslash as slash (ending the authority); ssh is a non-special scheme.
-const RULE_URL_SPECIAL_SCHEME = /^(?:ftp|file|https?|wss?)$/;
+const RULE_URL_SCHEME = /^([A-Za-z][A-Za-z0-9+.-]*):/;
+// Special schemes treat any run of `/` or `\` after the colon as authority separators.
+const RULE_URL_SPECIAL_SCHEME = /^(?:ftp|file|https?|wss?)$/i;
+
+/** Fail-closed authority inspection only when WHATWG parsing itself rejects the URL-like input. */
+function unparseablePrivateRuleUrl(input: string, scheme: string): boolean {
+  const rest = input.slice(scheme.length + 1);
+  if (/[?#]/.test(rest)) return true;
+  const special = RULE_URL_SPECIAL_SCHEME.test(scheme);
+  const candidate = special ? rest.replace(/^[\/\\]+/, "") : rest;
+  const end = candidate.search(special ? /[\/\\]/ : /[\/]/);
+  const authority = end >= 0 ? candidate.slice(0, end) : candidate;
+  const at = authority.lastIndexOf("@");
+  if (at < 0) return false;
+  return scheme.toLowerCase() !== "ssh" || authority.slice(0, at).includes(":");
+}
 
 /** Reject credential-bearing repository URLs before sending them to another process. */
 export function privateRuleUrl(value: string): boolean {
   // Mirror the parser's preprocessing first so ignored bytes cannot hide the scheme/authority.
   const input = value.replace(RULE_URL_EDGE_C0_OR_SPACE, "").replace(RULE_URL_IGNORED_ASCII_TAB_OR_NEWLINE, "");
-  if (!value.includes("://") && !input.includes("://")) return false;
-  if (/[?#]/.test(value)) return true;
-  const match = /^([a-z][\w+.-]*):\/\/([\s\S]*)$/i.exec(input);
-  if (!match) return false;
-  const scheme = match[1]!.toLowerCase();
-  const rest = match[2]!;
-  const end = rest.search(RULE_URL_SPECIAL_SCHEME.test(scheme) ? /[\/\\?#]/ : /[\/?#]/);
-  const authority = end >= 0 ? rest.slice(0, end) : rest;
-  const at = authority.lastIndexOf("@");
-  if (at < 0) return false;
-  // For https/http any userinfo is private; for ssh a bare transport username is allowed but a
-  // password separator before the last `@` is not.
-  return scheme !== "ssh" || authority.slice(0, at).includes(":");
+  const schemeMatch = RULE_URL_SCHEME.exec(input);
+  if (!schemeMatch) return false;
+  try {
+    const url = new URL(input);
+    // Raw `?`/`#` markers are private even when the parsed search/hash component is empty.
+    if (/[?#]/.test(input)) return true;
+    // For ssh a bare transport username is allowed; every other URL with userinfo is private.
+    if (url.protocol === "ssh:") return Boolean(url.password);
+    return Boolean(url.username || url.password || url.search || url.hash);
+  } catch {
+    return unparseablePrivateRuleUrl(input, schemeMatch[1]!);
+  }
 }

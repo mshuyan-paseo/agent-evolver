@@ -44,3 +44,40 @@ test("240-G [回归]: privateRuleUrl keeps ordinary credential-free GitHub, SSH 
     assert.equal(privateRuleUrl(value), false, `credential-free URL must stay usable: ${JSON.stringify(value)}`);
   }
 });
+
+// 240-G-r2 (R100) D1: WHATWG parses a special scheme regardless of how many `/` or `\` follow
+// the colon (zero, one, two, many). privateRuleUrl must decide from the parsed URL components.
+test("240-G-r2 [D1]: privateRuleUrl treats zero/one/many slash or backslash special-scheme credentials, queries and fragments as private", () => {
+  const privateUrls = [
+    "https:user:pass@host.example/repo.git",
+    "https:/user:pass@host.example/repo.git",
+    "https:///user:pass@host.example/repo.git",
+    "https:////user:pass@host.example/repo.git",
+    "https:\\\\user:pass@host.example/repo.git",
+    "https:\\\\\\user:pass@host.example/repo.git",
+    "https:/\\user:pass@host.example/repo.git",
+    "https://\\user:pass@host.example/repo.git",
+    "https:user:pass@host.example/repo.git?token=CANARYQUERY",
+    "https:/user:pass@host.example/repo.git#CANARYFRAG",
+    "https:user:pass@host.example/repo.git?token=CANARYQUERY#CANARYFRAG",
+    "https:github.com/org/rules.git?token=CANARYQUERY",
+    "https:/github.com/org/rules.git#CANARYFRAG",
+    "https://github.com/org/rules.git?token=CANARYQUERY",
+    "https://github.com/org/rules.git#CANARYFRAG",
+    "http:user:pass@host.example/repo.git",
+    "ws:user:pass@host.example/repo.git",
+    "wss:/user:pass@host.example/repo.git",
+    "ftp:user:pass@host.example/repo.git",
+    "https:user@host.example/repo.git",
+    "https:USER\t:PASS@host.example/repo.git",
+    "https://USER\n:PASS@host.example/repo.git",
+    "https://USER\r:PASS@host.example/repo.git",
+    "https://user:pass@host.example:badport/repo.git",
+    "https:user:pass@host.example:badport/repo.git",
+    "ssh:user:pass@host.example/repo.git?x=1",
+    "ssh://git@host.example/repo.git?token=CANARYQUERY",
+  ];
+  for (const value of privateUrls) {
+    assert.equal(privateRuleUrl(value), true, `credential/query/fragment URL must be private: ${JSON.stringify(value)}`);
+  }
+});

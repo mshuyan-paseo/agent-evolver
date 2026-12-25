@@ -124,12 +124,36 @@ export function secretRedactRegexes(): RegExp[] {
     new RegExp(redactSource ?? source, flags.includes("g") ? flags : flags + "g"));
 }
 
+// WHATWG removes ASCII tab/CR/LF before parsing; special schemes additionally accept zero, one or
+// many `/` or `\` after the colon before the authority (for example `https:user:PASS@host`,
+// `https:/user:PASS@host`, `https:///user:PASS@host`, `https:\\\\user:PASS@host`).
+const URL_CONTROL_GAP = String.raw`[\t\r\n]*`;
+const withUrlControlGaps = (word: string): string => [...word].map((letter) => letter + URL_CONTROL_GAP).join("");
+const URL_SPECIAL_SCHEME_SOURCE = [
+  `${withUrlControlGaps("http")}s?${URL_CONTROL_GAP}:`,
+  `${withUrlControlGaps("ws")}s?${URL_CONTROL_GAP}:`,
+  `${withUrlControlGaps("ftp")}:`,
+  `${withUrlControlGaps("file")}:`,
+].join("|");
+
 /**
- * URL-embedded password: `scheme://user:PASSWORD@host`. Group 1 keeps the
- * scheme and username so callers can preserve the display shape; group 2 is
- * the secret password.
+ * URL-embedded password: `scheme://user:PASSWORD@host` plus WHATWG special-scheme
+ * noncanonical separators and tab/CR/LF split userinfo. Group 1 keeps the scheme,
+ * separators and username so callers can preserve the display shape; group 2 is the
+ * secret password. Canonical non-special schemes (`ssh://`, `git+ssh://`, …) stay supported.
  */
-export const URL_USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)([^/\s@]+)@/gi;
+export const URL_USERINFO_RE = new RegExp(
+  String.raw`(?<![A-Za-z0-9+._-])((?:(?:${URL_SPECIAL_SCHEME_SOURCE})[\/\\\t\r\n]*|[A-Za-z][A-Za-z0-9+.-]*:\/\/)(?:[^/\s:@]|[\t\r\n])+:)((?:[^/\s@]|[\t\r\n])+)@`,
+  "gi",
+);
+
+/** Present special-scheme userinfo in canonical `scheme://username:` shape without split controls. */
+function canonicalUrlUserinfoPrefix(prefix: string): string {
+  const compact = prefix.replace(/[\t\r\n]/g, "");
+  const special = /^([A-Za-z][A-Za-z0-9+.-]*):[\/\\]*(.*)$/s.exec(compact);
+  if (!special || !/^(?:https?|wss?|ftp|file)$/i.test(special[1]!)) return prefix;
+  return `${special[1]}://${special[2]!}`;
+}
 
 /** Long mixed-case/digit tokens (catch-all for unknown vendor formats). */
 export const HIGH_ENTROPY_TOKEN_RE = /\b(?=[A-Za-z0-9_-]{32,}\b)(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z0-9_-]{32,}\b/g;
@@ -143,7 +167,8 @@ export const HIGH_ENTROPY_TOKEN_RE = /\b(?=[A-Za-z0-9_-]{32,}\b)(?=.*[a-z])(?=.*
 export function redactSecretTokens(text: string, label: (secret: string) => string): string {
   let out = text;
   for (const re of secretRedactRegexes()) out = out.replace(re, (match) => label(match));
-  out = out.replace(URL_USERINFO_RE, (_full, prefix: string, password: string) => prefix + label(password) + "@");
+  out = out.replace(URL_USERINFO_RE, (_full, prefix: string, password: string) =>
+    canonicalUrlUserinfoPrefix(prefix) + label(password) + "@");
   out = out.replace(HIGH_ENTROPY_TOKEN_RE, (match) => label(match));
   return out;
 }

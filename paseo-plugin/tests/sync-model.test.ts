@@ -202,6 +202,39 @@ test("inactive repository edits are config only and never forward embedded crede
   assert.doesNotMatch(JSON.stringify([argv, invalid, invalidPatch]), /do-not-forward/);
 });
 
+test("240-G-r2 [D1]: noncanonical credential-bearing repository URLs are rejected before any core argv forwarding", async t => {
+  const { opts, calls } = await fixture(t, true, false);
+  const saved = await bridge.saveEvolverPluginConfig({ source: { remoteUrl: remote, branch: "next" } }, opts);
+  assert.equal(saved.ok, true);
+  const before = await calls();
+  for (const remoteUrl of [
+    "https:CANARYUSER:CANARYPASS@example.invalid/rules.git",
+    "https:/CANARYUSER:CANARYPASS@example.invalid/rules.git",
+    "https:///CANARYUSER:CANARYPASS@example.invalid/rules.git",
+    "https:////CANARYUSER:CANARYPASS@example.invalid/rules.git",
+    "https:\\\\CANARYUSER:CANARYPASS@example.invalid/rules.git",
+    "https:\\\\\\CANARYUSER:CANARYPASS@example.invalid/rules.git",
+    "https:/\\CANARYUSER:CANARYPASS@example.invalid/rules.git",
+    "https://\\CANARYUSER:CANARYPASS@example.invalid/rules.git",
+    "https:CANARYUSER:CANARYPASS@example.invalid/rules.git?token=CANARYQUERY",
+    "https:/example.invalid/rules.git#CANARYFRAG",
+    "https:example.invalid/rules.git?token=CANARYQUERY",
+    "https:example.invalid/rules.git#CANARYFRAG",
+  ]) {
+    const rejected = await bridge.saveEvolverPluginConfig({ source: { remoteUrl, branch: "main" } }, opts);
+    assert.equal(rejected.ok, false, `noncanonical private URL must be rejected before forwarding: ${JSON.stringify(remoteUrl)}`);
+    assert.doesNotMatch(JSON.stringify(rejected), /CANARYUSER|CANARYPASS|CANARYQUERY|CANARYFRAG/);
+  }
+  const after = await calls();
+  assert.deepEqual(after.slice(0, before.length), before);
+  // Capability probing without the remote URL may still run, but no credential URL or config
+  // patch may be forwarded to any child argv.
+  for (const argv of after.slice(before.length)) {
+    assert.deepEqual(argv, ["config", "--capabilities"], "rejected URL must not be forwarded to child argv");
+  }
+  assert.doesNotMatch(JSON.stringify(after), /CANARYUSER|CANARYPASS|CANARYQUERY|CANARYFRAG/);
+});
+
 test("whole restore forwards preview binding; single release revert never falls through to --to", async t => {
   const { opts, calls } = await fixture(t);
   assert.equal((await bridge.runEvolverReleaseRollback({ operation: "revert", revertTag: "v1.0.1", reason: "test" }, opts)).ok, true);
