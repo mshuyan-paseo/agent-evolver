@@ -622,10 +622,12 @@ function isPrivateIpv6Hextets(h: Uint16Array): boolean {
 }
 
 /**
- * 240-G-neon r3 必修3: normalized transport host classifier. Strips trailing FQDN dots, expands
- * bracketed IPv6 into 8 16-bit hextets (covering dotted & hex IPv4-mapped, expanded loopback,
- * unspecified, ULA, link-local and deprecated site-local), parses standard and non-canonical
- * (shorthand/octal/hex/single-int) IPv4, and fails closed on malformed/placeholder hosts.
+ * 240-G-neon r3/r4 必修3: normalized transport host classifier. Strips any trailing colon/port
+ * suffix (empty, non-numeric or multi-colon) from non-bracket hosts, safely percent-decodes ASCII
+ * escapes (e.g. `%2E` trailing/interior dots, `%67` host letters; malformed `%` fails closed),
+ * strips trailing FQDN dots, expands bracketed IPv6 into 8 16-bit hextets (dotted & hex
+ * IPv4-mapped, expanded loopback, unspecified, ULA, link-local, deprecated site-local), parses
+ * standard and WHATWG/inet_aton IPv4, and fails closed on malformed/placeholder hosts.
  */
 function classifyTransportHost(host: string): { isPrivate: boolean; placeholder: string } {
   if (host.startsWith("[")) {
@@ -640,7 +642,18 @@ function classifyTransportHost(host: string): { isPrivate: boolean; placeholder:
   if (host.includes("<") || host.includes(">")) {
     return { isPrivate: true, placeholder: host.startsWith("<IP>") ? "<IP>" : "<INTERNAL_HOST>" };
   }
-  const stripped = host.replace(/\.+$/, "");
+  const firstColon = host.indexOf(":");
+  let candidate = firstColon >= 0 ? host.slice(0, firstColon) : host;
+  if (candidate.includes("%")) {
+    try {
+      candidate = decodeURIComponent(candidate);
+    } catch {
+      return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
+    }
+    const decodedColon = candidate.indexOf(":");
+    if (decodedColon >= 0) candidate = candidate.slice(0, decodedColon);
+  }
+  const stripped = candidate.replace(/\.+$/, "");
   if (!stripped) return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
   const ipv4 = parseTransportIpv4(stripped);
   if (ipv4 !== null) {
@@ -650,10 +663,10 @@ function classifyTransportHost(host: string): { isPrivate: boolean; placeholder:
     if (!stripped.includes(".")) return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
     return { isPrivate: false, placeholder: "" };
   }
-  // All-numeric / hex-like dotted host that failed IPv4 parsing (e.g. invalid octal 0178.0.0.1)
-  // cannot be a public DNS TLD; fail closed as private IP.
+  // All-numeric / hex-like dotted host that failed IPv4 parsing (e.g. invalid octal 0178.0.0.1 or
+  // 5-part 1.2.3.4.5) cannot be a public DNS TLD; fail closed as private IP.
   const dotParts = stripped.split(".");
-  if (dotParts.length <= 4 && dotParts.every((p) => /^(?:0[xX][0-9A-Fa-f]*|[0-9]+)$/.test(p))) {
+  if (dotParts.every((p) => /^(?:0[xX][0-9A-Fa-f]*|[0-9]+)$/.test(p))) {
     return { isPrivate: true, placeholder: "<IP>" };
   }
   const lower = stripped.toLowerCase();
@@ -773,6 +786,11 @@ function isCompleteHostAuthority(authority: string): boolean {
   if (stripped.toLowerCase() === "localhost") return true;
   return /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/.test(stripped);
 }
+
+// 240-G-neon r4 可选1: Unicode invisible format/zero-width characters that JS `/\s/u` does not
+// classify as whitespace (e.g. U+200B ZWSP, U+180E MVS); strip them when testing whether a
+// line-ending special-scheme URL authority is complete so R98 cannot merge across `\n` to `@mention`.
+const INVISIBLE_LINE_END_FORMAT_RE = /[\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]+$/;
 
 /** Pick a 1-char non-WHATWG-ignored whitespace boundary not present in `text` to stop R98's
  * WHATWG LF-stripper from merging a credential-less authority-only URL line with the next line's
@@ -939,7 +957,7 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     const candidate = chooseLineBoundaryGuard(out);
     let guarded = false;
     out = out.replace(/(?<![A-Za-z0-9+._-])(?:https?|wss?|ftp|file):\/\/((?:<INTERNAL_HOST>|<IP>|[^\s"'<>\u2026/?#@])+)(?=\n)/gi, (match, authority: string) => {
-      if (!isCompleteHostAuthority(authority)) return match;
+      if (!isCompleteHostAuthority(authority.replace(INVISIBLE_LINE_END_FORMAT_RE, ""))) return match;
       guarded = true;
       return match + candidate;
     });

@@ -279,6 +279,8 @@ function canonicalUrlUserinfoPrefix(prefix: string): string {
 const URL_TEXT_TERMINATOR = /[\s"<>\u2026]/;
 
 const SPECIAL_URL_SCHEME_RE = /^(?:ftp|file|https?|wss?)$/;
+const KNOWN_URL_SCHEME_RE = /^(?:ftp|file|https?|wss?|ssh|git|git\+ssh|ssh\+git)$/;
+const MAX_KNOWN_URL_SCHEME_LEN = 7; // "git+ssh" / "ssh+git"
 const compactAuthority = (authoritySoFar: string): string => authoritySoFar.replace(URL_CONTROL_CHARS, "");
 
 function isCtrlCode(code: number): boolean {
@@ -347,6 +349,7 @@ function isValidCredentialHostAt(text: string, start: number): boolean {
 const HOSTLIKE_PREFIX_RE = /^(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?\.)+[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$/;
 const HOSTLIKE_PORT_PREFIX_RE = /^(?:[^@\s]+@)?(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?\.)+[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$/;
 const HOSTLIKE_IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const HOSTLIKE_LABEL_RE = /^[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$/;
 
 function isHostLikeToken(host: string): boolean {
   const stripped = host.endsWith(".") ? host.slice(0, -1) : host;
@@ -355,22 +358,25 @@ function isHostLikeToken(host: string): boolean {
   if (HOSTLIKE_IPV4_RE.test(stripped)) {
     return stripped.split(".").every((octet) => Number(octet) <= 255);
   }
-  return HOSTLIKE_PREFIX_RE.test(stripped);
+  if (HOSTLIKE_PREFIX_RE.test(stripped)) return true;
+  // 240-G-neon r4 修复引入1: accept single-label intranet/service hostnames (letters/digits with
+  // optional interior `-`/`_`, at least one ASCII letter) so `http://intranet:8080/@scope/pkg` and
+  // `https://my-service:3000/docs/alice@example.com` are never flagged as credentials.
+  return HOSTLIKE_LABEL_RE.test(stripped) && /[A-Za-z]/.test(stripped);
 }
 
 /**
- * 240-G-neon r3 修复引入1: recognize a complete `host:port` (or `user@host:port`, e.g.
- * `ssh://git@github.com:22/org/alice@example.com`) prefix right before `/ ? # \`. Only a
- * dotted host / localhost / IPv4 paired with a pure numeric port 1..65535 matches; terminating
- * there prevents normal URLs (`https://registry.example.com:443/@scope/pkg`, docs/query/fragment
- * e-mails) from being rewritten as `LEAK_URL_PASSWORD` credentials.
+ * 240-G-neon r3/r4 修复引入1: recognize a complete `host:port` (or `user@host:port`, e.g.
+ * `ssh://git@github.com:22/org/alice@example.com`) prefix right before `/ ? # \`. Dotted hosts,
+ * single-label intranet/service names, localhost and IPv4 paired with a valid port 1..65535 (no
+ * leading zero) match; terminating there prevents normal URLs from being rewritten as credentials.
  */
 function isHostPortAuthorityPrefix(compact: string): boolean {
   const colon = compact.indexOf(":");
   if (colon <= 0) return false;
   if (compact.indexOf(":", colon + 1) >= 0) return false;
   const portStr = compact.slice(colon + 1);
-  if (!/^\d{1,5}$/.test(portStr)) return false;
+  if (!/^[1-9]\d{0,4}$/.test(portStr)) return false;
   const port = Number(portStr);
   if (port < 1 || port > 65535) return false;
   const hostPart = compact.slice(0, colon);
@@ -507,14 +513,33 @@ function canStartCredentialHostCode(code: number): boolean {
   return true;
 }
 
+/** True when `}` or `]` at `i` closes a surrounding JSON/container structure rather than appearing
+ * inside a plaintext password (e.g. `PA}SS@localhost`, `PA]SS@localhost`, `PA{SS}@localhost`). */
+function isStructuralCloseAt(text: string, i: number): boolean {
+  if (i + 1 >= text.length) return true;
+  const next = text[i + 1]!;
+  return /[\s,}\]"']/.test(next);
+}
+
+/** True when `{` or `[` at `i` opens a fresh JSON/container structure rather than appearing inside
+ * a plaintext password (e.g. `PA{SS@localhost`, `PA[SS@localhost`, or `@[2001:db8::1]`). */
+function isStructuralOpenAt(text: string, i: number): boolean {
+  const prevCode = i > 0 ? text.charCodeAt(i - 1) : -1;
+  const prevBound =
+    prevCode < 0 || prevCode <= 0x20 || prevCode === 44 || prevCode === 58 || prevCode === 123 || prevCode === 91;
+  if (!prevBound) return false;
+  const nextCode = i + 1 < text.length ? text.charCodeAt(i + 1) : -1;
+  return nextCode < 0 || nextCode === 34 || nextCode === 123 || nextCode === 91 || nextCode <= 0x20;
+}
+
 /**
- * 240-G-neon r3 修复引入2 + 必修4: unified strict O(n) same-line segment pre-scanner shared across
- * `/ ? # \`, raw space, interior quote, and JSON escaped-quote password continuations.
+ * 240-G-neon r3/r4 修复引入2 + 必修4/r4必修2: unified strict O(n) same-line segment pre-scanner
+ * shared across `/ ? # \`, raw space, interior quote, and JSON escaped-quote password continuations.
  *
- * Every physical line is partitioned by context-free hard boundaries (`\r`, `\n`, `{`, `}`, `[`,
- * `]`, even-backslash `"` closing quotes, bare closing quotes followed by end/`[\s,}\]]`, or a
- * whitespace-preceded fresh `scheme://`). Within any segment `[segStart, segEnd)`, a valid
- * `@<validHost>` is reachable from `pos` iff `pos <= lastValidAt`. Caching `(segStart, segEnd,
+ * Every physical line is partitioned by context-free hard boundaries (`\r`, `\n`, structural JSON/
+ * container `{`/`}`/`[`/`]`, even-backslash `"` closing quotes, bare closing quotes followed by
+ * end/`[\s,}\]]`, or a whitespace-preceded fresh `scheme://`). Plaintext password characters `{`,
+ * `}`, `[`, `]` remain allowed when not at a container boundary. Caching `(segStart, segEnd,
  * lastValidAt)` across the whole scan visits each character at most once (O(n) total) and validates
  * `@` candidates right-to-left stopping on the first valid host.
  */
@@ -529,8 +554,9 @@ function createSameLineValidAtLookup(text: string): (pos: number) => boolean {
       let i = pos;
       while (i < n) {
         const c = text.charCodeAt(i);
-        // Hard boundaries: CR, LF, JSON braces/brackets (note `@` before `[IPv6]` is recorded first).
-        if (c === 13 || c === 10 || c === 123 || c === 125 || c === 91 || c === 93) break;
+        if (c === 13 || c === 10) break;
+        if ((c === 125 || c === 93) && isStructuralCloseAt(text, i)) break;
+        if ((c === 123 || c === 91) && isStructuralOpenAt(text, i)) break;
         if (c === 92) { // '\'
           let runEnd = i + 1;
           while (runEnd < n && text.charCodeAt(runEnd) === 92) runEnd += 1;
@@ -571,46 +597,123 @@ function createSameLineValidAtLookup(text: string): (pos: number) => boolean {
 }
 
 /**
- * 240-G-neon r3 必修2: true O(n) forward linear state machine for URL scheme-start discovery with
- * ZERO length/control-gap budget. Supports arbitrary-length schemes and arbitrary numbers of
- * WHATWG-ignored tab/CR/LF gaps before `:` without backtracking or quadratic scans. When an
- * ordinary word on an earlier line precedes a special scheme (`hello\nhttps:user:pass@host`), the
- * latest non-control special-scheme segment is preferred so the preceding word is preserved.
+ * 240-G-neon r4 必修2: strict O(n) cached cross-line whitespace-free `@<validHost>` lookup for
+ * `/ ? # \` delimiter continuation when a password wraps across `\r`/`\n` (e.g.
+ * `https://user:CANARY/PA\nSS@localhost/repo.git`). Strictly forbids raw spaces, quotes,
+ * angle brackets, structural container closures, and fresh `scheme://` lines (so space+newline
+ * negatives like `CANARY/PA SS\n@localhost` and JSON cross-line negatives stay false, and
+ * consecutive URLs on separate lines never merge). Visits each character at most once globally.
+ */
+function createCrossLineNoSpaceAtLookup(text: string): (pos: number) => number {
+  const n = text.length;
+  let cachedStart = -1;
+  let cachedEnd = -1;
+  let cachedLastValidAt = -1;
+  return (pos: number): number => {
+    if (pos < cachedStart || pos >= cachedEnd) {
+      const atPositions: number[] = [];
+      let i = pos;
+      while (i < n) {
+        const c = text.charCodeAt(i);
+        if (c === 13 || c === 10) {
+          let next = i + 1;
+          while (next < n && isCtrlCode(text.charCodeAt(next))) next += 1;
+          if (next < n && isFreshUrlSchemeAt(text, next)) break;
+          i = next;
+          continue;
+        }
+        if (c === 9) { i += 1; continue; }
+        // Stop on raw space, quotes, angle brackets, ellipsis, or non-tab/CR/LF whitespace.
+        if (c === 32 || c === 34 || c === 60 || c === 62 || c === 0x2026 || c === 11 || c === 12) break;
+        if (c > 0x7f && /\s/u.test(text[i]!)) break;
+        if ((c === 125 || c === 93) && isStructuralCloseAt(text, i)) break;
+        if ((c === 123 || c === 91) && isStructuralOpenAt(text, i)) break;
+        if (c === 64 && i + 1 < n && canStartCredentialHostCode(text.charCodeAt(i + 1))) {
+          atPositions.push(i);
+        }
+        i += 1;
+      }
+      let lastValidAt = -1;
+      for (let k = atPositions.length - 1; k >= 0; k -= 1) {
+        const at = atPositions[k]!;
+        if (isValidCredentialHostAt(text, at + 1)) {
+          lastValidAt = at;
+          break;
+        }
+      }
+      cachedStart = pos;
+      cachedEnd = i;
+      cachedLastValidAt = lastValidAt;
+    }
+    return pos <= cachedLastValidAt ? cachedLastValidAt : -1;
+  };
+}
+
+/**
+ * 240-G-neon r3/r4 必修1+必修2: true O(n) forward linear state machine for URL scheme-start
+ * discovery with ZERO length/control-gap budget. Uses an O(1) 8-slot circular buffer of trailing
+ * non-control segments to match known WHATWG special & transport schemes (`http`/`https`/`ws`/
+ * `wss`/`ftp`/`file`/`ssh`/`git`/`git+ssh`/`ssh+git`) across arbitrary internal control gaps
+ * without swallowing an earlier line's word (`hello\nh\t…ttps:…` → starts at `h`, preserving
+ * `hello\n`), and tracks the current line's scheme start (`lineRunStart`) for custom schemes
+ * (`hello\nht\t…ps://…` → starts at `ht`, preserving `hello\n`).
  */
 function findSchemeStartsLinear(text: string): Array<{ index: number; colonEnd: number }> {
   const out: Array<{ index: number; colonEnd: number }> = [];
   const n = text.length;
+  const RING = 8;
+  const segStarts = new Int32Array(RING);
+  const segEnds = new Int32Array(RING);
+  const segAlpha = new Uint8Array(RING);
+  let segCount = 0;
+  let segWrite = 0;
   let runStart = -1;
-  let segmentStart = -1;
-  let segEnd = -1;
-  let sawCtrlInRun = false;
+  let lineRunStart = -1;
+  let sawLineBreakInRun = false;
   let afterCtrl = false;
+  const reset = (): void => {
+    runStart = -1;
+    lineRunStart = -1;
+    segCount = 0;
+    segWrite = 0;
+    sawLineBreakInRun = false;
+    afterCtrl = false;
+  };
   for (let i = 0; i < n; i += 1) {
     const c = text.charCodeAt(i);
     if (c === 58) { // ':'
       if (runStart >= 0) {
-        if (sawCtrlInRun && segmentStart > runStart && segEnd > segmentStart) {
-          const segLower = text.slice(segmentStart, segEnd).toLowerCase();
-          if (SPECIAL_URL_SCHEME_RE.test(segLower)) {
-            out.push({ index: segmentStart, colonEnd: i + 1 });
-          } else {
-            out.push({ index: runStart, colonEnd: i + 1 });
+        let chosen = -1;
+        // 1. Check the trailing segments (up to MAX_KNOWN_URL_SCHEME_LEN chars) for the longest
+        //    known special/transport scheme split by arbitrary control gaps.
+        const inspect = Math.min(segCount, RING);
+        let suffix = "";
+        for (let k = 0; k < inspect; k += 1) {
+          const slot = (segWrite - 1 - k + RING * 2) & (RING - 1);
+          const partLen = segEnds[slot]! - segStarts[slot]!;
+          if (suffix.length + partLen > MAX_KNOWN_URL_SCHEME_LEN) break;
+          suffix = text.slice(segStarts[slot]!, segEnds[slot]!).toLowerCase() + suffix;
+          if (segAlpha[slot] === 1 && KNOWN_URL_SCHEME_RE.test(suffix)) {
+            chosen = segStarts[slot]!;
           }
-        } else {
-          out.push({ index: runStart, colonEnd: i + 1 });
         }
+        // 2. For arbitrary/custom schemes preceded by a word on an earlier line, start on the
+        //    current physical line when it has a valid alpha-led scheme prefix.
+        if (chosen < 0) {
+          chosen = sawLineBreakInRun && lineRunStart > runStart ? lineRunStart : runStart;
+        }
+        out.push({ index: chosen, colonEnd: i + 1 });
       }
-      runStart = -1;
-      segmentStart = -1;
-      segEnd = -1;
-      sawCtrlInRun = false;
-      afterCtrl = false;
+      reset();
       continue;
     }
     if (isCtrlCode(c)) {
       if (runStart >= 0) {
-        sawCtrlInRun = true;
         afterCtrl = true;
+        if (c === 10 || c === 13) {
+          sawLineBreakInRun = true;
+          lineRunStart = -1;
+        }
       }
       continue;
     }
@@ -618,30 +721,32 @@ function findSchemeStartsLinear(text: string): Array<{ index: number; colonEnd: 
       if (runStart < 0) {
         if (isAlphaCode(c) && (i === 0 || !isPrevDisallowedCode(text.charCodeAt(i - 1)))) {
           runStart = i;
-          segmentStart = i;
-          segEnd = i + 1;
-          sawCtrlInRun = false;
+          lineRunStart = i;
+          segStarts[0] = i;
+          segEnds[0] = i + 1;
+          segAlpha[0] = 1;
+          segCount = 1;
+          segWrite = 1;
+          sawLineBreakInRun = false;
           afterCtrl = false;
         }
       } else if (afterCtrl) {
-        if (isAlphaCode(c)) {
-          segmentStart = i;
-          segEnd = i + 1;
-        } else {
-          segmentStart = -1;
-          segEnd = -1;
-        }
+        const slot = segWrite & (RING - 1);
+        const alpha = isAlphaCode(c) ? 1 : 0;
+        segStarts[slot] = i;
+        segEnds[slot] = i + 1;
+        segAlpha[slot] = alpha;
+        segWrite = (slot + 1) & (RING - 1);
+        if (segCount < RING) segCount += 1;
+        if (lineRunStart < 0 && alpha === 1) lineRunStart = i;
         afterCtrl = false;
-      } else if (segmentStart >= 0) {
-        segEnd = i + 1;
+      } else {
+        const prevSlot = (segWrite - 1 + RING) & (RING - 1);
+        segEnds[prevSlot] = i + 1;
       }
       continue;
     }
-    runStart = -1;
-    segmentStart = -1;
-    segEnd = -1;
-    sawCtrlInRun = false;
-    afterCtrl = false;
+    reset();
   }
   return out;
 }
@@ -649,6 +754,7 @@ function findSchemeStartsLinear(text: string): Array<{ index: number; colonEnd: 
 function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
   const spans: UrlCredentialSpan[] = [];
   const hasSameLineValidAt = createSameLineValidAtLookup(text);
+  const findCrossLineValidAt = createCrossLineNoSpaceAtLookup(text);
   let cursor = 0;
   for (const { index, colonEnd } of findSchemeStartsLinear(text)) {
     if (index < cursor) continue;
@@ -670,6 +776,8 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
     const authorityStart = pos;
     let end = authorityStart;
     // Incremental O(1) prefix state: eliminates repeated O(k) slice/compact inside the scan loop.
+    const authorityStartsBracket = authorityStart < text.length && text.charCodeAt(authorityStart) === 91;
+    let seenAtBracket = false;
     let seenBracketClose = false;
     let colonPos = -1;
     let atAfterColon = false;
@@ -684,6 +792,17 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
       checkedHostPortAtDelim = true;
       if (end - authorityStart > 320) return false;
       return isHostPortAuthorityPrefix(compactAuthority(text.slice(authorityStart, end)));
+    };
+    const delimiterContinues = (nextPos: number): boolean => {
+      if (!inPasswordStage() || isOrdinaryHostPortAtDelim()) return false;
+      if (nextPos <= nlValidThrough) return true;
+      if (hasSameLineValidAt(nextPos)) return true;
+      const crossTarget = findCrossLineValidAt(nextPos);
+      if (crossTarget >= 0) {
+        nlValidThrough = Math.max(nlValidThrough, crossTarget);
+        return true;
+      }
+      return false;
     };
     while (end < text.length) {
       const ch = text[end]!;
@@ -724,8 +843,8 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
           }
           break;
         }
-        // 必修4 + 修复引入1 + 修复引入2: exclude normal host:port before continuing across `\` in an unclosed password.
-        if (inPasswordStage() && !isOrdinaryHostPortAtDelim() && hasSameLineValidAt(runEnd)) {
+        // 必修4 + r4必修2 + 修复引入1 + 修复引入2: exclude normal host:port, support same-line and cross-line continuation.
+        if (delimiterContinues(runEnd)) {
           hasVisibleAuthChar = true;
           end = runEnd;
           continue;
@@ -733,8 +852,8 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
         break;
       }
       if (code === 47 || code === 63 || code === 35) { // '/' | '?' | '#'
-        // 必修4 + 修复引入1 + 修复引入2: exclude normal host:port (`example.com:443/@scope`) before continuing.
-        if (inPasswordStage() && !isOrdinaryHostPortAtDelim() && hasSameLineValidAt(end + 1)) {
+        // 必修4 + r4必修2 + 修复引入1 + 修复引入2: exclude normal host:port, support same-line and cross-line continuation.
+        if (delimiterContinues(end + 1)) {
           hasVisibleAuthChar = true;
           end += 1;
           continue;
@@ -763,12 +882,13 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
         break;
       }
       hasVisibleAuthChar = true;
-      if (code === 93) seenBracketClose = true;
+      if (code === 93 && (authorityStartsBracket || seenAtBracket)) seenBracketClose = true;
       else if (code === 46) hasDotInAuth = true;
       else if (code === 58 && colonPos < 0) colonPos = end;
       else if (code === 64) {
         hasAtInAuth = true;
         if (colonPos >= 0) atAfterColon = true;
+        if (end + 1 < text.length && text.charCodeAt(end + 1) === 91) seenAtBracket = true;
       }
       end += 1;
     }
