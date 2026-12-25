@@ -278,32 +278,27 @@ function canonicalUrlUserinfoPrefix(prefix: string): string {
 
 const URL_TEXT_TERMINATOR = /[\s"<>\u2026]/;
 
+const SPECIAL_URL_SCHEME_RE = /^(?:ftp|file|https?|wss?)$/;
 const compactAuthority = (authoritySoFar: string): string => authoritySoFar.replace(URL_CONTROL_CHARS, "");
 
-function closedAuthorityPrefix(authoritySoFar: string): boolean {
-  const compact = compactAuthority(authoritySoFar);
-  if (!compact) return false;
-  if (compact.includes("@") || compact.includes("]") || compact.includes(".")) return true;
-  const colon = compact.lastIndexOf(":");
-  if (colon < 0) return false;
-  const suffix = compact.slice(colon + 1);
-  return suffix.length > 0 && /^\d+$/.test(suffix);
+function isCtrlCode(code: number): boolean {
+  return code === 9 || code === 10 || code === 13;
 }
 
-/**
- * The prefix is already inside an unclosed userinfo password. A first colon is the
- * username/password separator; `@` before that colon is part of a username containing `@`, while
- * an `@` after it already closed the userinfo. Numeric-leading values are still passwords until
- * the final candidate classifier proves a complete `host:port` + independent e-mail false positive.
- */
-function authorityPasswordStage(authoritySoFar: string): boolean {
-  const compact = compactAuthority(authoritySoFar);
-  if (!compact || compact.includes("]")) return false;
-  const colon = compact.indexOf(":");
-  if (colon < 0) return false;
-  const firstAt = compact.indexOf("@");
-  if (firstAt >= 0 && firstAt > colon) return false;
-  return true;
+function isAlphaCode(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isDigitCode(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isSchemeTailCode(code: number): boolean {
+  return isAlphaCode(code) || isDigitCode(code) || code === 43 || code === 45 || code === 46; // + - .
+}
+
+function isPrevDisallowedCode(code: number): boolean {
+  return isSchemeTailCode(code) || code === 95; // _
 }
 
 /**
@@ -351,6 +346,41 @@ function isValidCredentialHostAt(text: string, start: number): boolean {
 
 const HOSTLIKE_PREFIX_RE = /^(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?\.)+[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$/;
 const HOSTLIKE_PORT_PREFIX_RE = /^(?:[^@\s]+@)?(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?\.)+[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$/;
+const HOSTLIKE_IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+function isHostLikeToken(host: string): boolean {
+  const stripped = host.endsWith(".") ? host.slice(0, -1) : host;
+  if (!stripped) return false;
+  if (stripped.toLowerCase() === "localhost") return true;
+  if (HOSTLIKE_IPV4_RE.test(stripped)) {
+    return stripped.split(".").every((octet) => Number(octet) <= 255);
+  }
+  return HOSTLIKE_PREFIX_RE.test(stripped);
+}
+
+/**
+ * 240-G-neon r3 修复引入1: recognize a complete `host:port` (or `user@host:port`, e.g.
+ * `ssh://git@github.com:22/org/alice@example.com`) prefix right before `/ ? # \`. Only a
+ * dotted host / localhost / IPv4 paired with a pure numeric port 1..65535 matches; terminating
+ * there prevents normal URLs (`https://registry.example.com:443/@scope/pkg`, docs/query/fragment
+ * e-mails) from being rewritten as `LEAK_URL_PASSWORD` credentials.
+ */
+function isHostPortAuthorityPrefix(compact: string): boolean {
+  const colon = compact.indexOf(":");
+  if (colon <= 0) return false;
+  if (compact.indexOf(":", colon + 1) >= 0) return false;
+  const portStr = compact.slice(colon + 1);
+  if (!/^\d{1,5}$/.test(portStr)) return false;
+  const port = Number(portStr);
+  if (port < 1 || port > 65535) return false;
+  const hostPart = compact.slice(0, colon);
+  const at = hostPart.indexOf("@");
+  if (at >= 0) {
+    if (hostPart.indexOf("@", at + 1) >= 0) return false;
+    return isHostLikeToken(hostPart.slice(at + 1));
+  }
+  return isHostLikeToken(hostPart);
+}
 
 /**
  * Distinguish real numeric-leading passwords from `host:port` followed by prose/mention or an
@@ -398,95 +428,52 @@ function isHostPortProseFalsePositive(userinfoRaw: string, hostToken: string | n
   return false;
 }
 
-/** Same restricted CR/LF continuation rule as cleanDetail for ordinary mentions; r4 additionally
- * permits `@<valid-host>` right after the break whenever the prefix is already an unclosed
- * userinfo password (including dotted/@ usernames). */
-function lineBreakContinuesUrlUserinfo(text: string, pos: number, special: boolean, authoritySoFar: string): boolean {
+/**
+ * Restricted CR/LF continuation rule for WHATWG URL userinfo. Returns the index of the reachable
+ * `@<valid-host>` (so callers can cache the verified cross-line span in O(1) without rescanning
+ * repeated newlines), or -1 if the break terminates the authority.
+ */
+function findLineBreakContinuationTarget(
+  text: string,
+  pos: number,
+  special: boolean,
+  inPasswordStage: boolean,
+  hasVisibleAuthChar: boolean,
+  seenBracketClose: boolean,
+  hasColon: boolean,
+  closedPrefix: boolean,
+): number {
   let i = pos;
-  while (i < text.length && (text[i] === "\t" || text[i] === "\r" || text[i] === "\n")) i += 1;
-  if (i >= text.length) return false;
-  if (text[i] === "@") {
-    return authorityPasswordStage(authoritySoFar) && isValidCredentialHostAt(text, i + 1);
+  while (i < text.length && isCtrlCode(text.charCodeAt(i))) i += 1;
+  if (i >= text.length) return -1;
+  if (text.charCodeAt(i) === 64) { // '@'
+    return inPasswordStage && isValidCredentialHostAt(text, i + 1) ? i : -1;
   }
   const firstNonControl = i;
   let colonIndex = -1;
   for (; i < text.length; i += 1) {
     const ch = text[i]!;
-    if (ch === "\t" || ch === "\r" || ch === "\n") continue;
-    if (ch === "@") {
+    const code = text.charCodeAt(i);
+    if (isCtrlCode(code)) continue;
+    if (code === 64) { // '@'
       if (isValidCredentialHostAt(text, i + 1)) {
-        if (authorityPasswordStage(authoritySoFar)) return true;
+        if (inPasswordStage) return i;
         if (colonIndex >= 0) {
           const afterColon = text.slice(colonIndex + 1, i).replace(URL_CONTROL_CHARS, "");
-          if (afterColon.length > 0 && /^\d+$/.test(afterColon)) return false;
+          if (afterColon.length > 0 && /^\d+$/.test(afterColon)) return -1;
           if (colonIndex === firstNonControl) {
-            const compact = compactAuthority(authoritySoFar);
-            return compact.length > 0 && !compact.includes("]") && !compact.includes(":");
+            return hasVisibleAuthChar && !seenBracketClose && !hasColon ? i : -1;
           }
-          return !closedAuthorityPrefix(authoritySoFar);
+          return !closedPrefix ? i : -1;
         }
-        return false;
+        return -1;
       }
       continue;
     }
-    if (ch === "/" || ch === "?" || ch === "#" || (special && ch === "\\") || URL_TEXT_TERMINATOR.test(ch)) return false;
-    if (ch === ":" && colonIndex < 0) colonIndex = i;
+    if (ch === "/" || ch === "?" || ch === "#" || (special && ch === "\\") || URL_TEXT_TERMINATOR.test(ch)) return -1;
+    if (code === 58 && colonIndex < 0) colonIndex = i;
   }
-  return false;
-}
-
-/** Controlled same-line probe for legal userinfo characters (raw space, quote, <, >, …) inside
- * an unclosed password: only continue across such a character when a later `@` on the same
- * physical line is followed by a valid host. Never crosses CR/LF or JSON structural boundaries. */
-function controlledUserinfoContinuation(text: string, pos: number, authorityStart: number): boolean {
-  const prefix = compactAuthority(text.slice(authorityStart, pos));
-  if (!authorityPasswordStage(prefix)) return false;
-  const ch = text[pos]!;
-  if (ch === '"') {
-    const next = text[pos + 1] ?? "";
-    if (next === "" || /[\s,}\]]/.test(next)) return false;
-  }
-  for (let i = pos; i < text.length; i += 1) {
-    const current = text[i]!;
-    if (current === "\r" || current === "\n" || current === "{" || current === "}" || current === "[" || current === "]") return false;
-    if (current === '"') {
-      const next = text[i + 1] ?? "";
-      if (next === "" || /[\s,}\]]/.test(next)) return false;
-    }
-    if (current === "@" && isValidCredentialHostAt(text, i + 1)) return true;
-  }
-  return false;
-}
-
-/**
- * Serialized JSON password containing an escaped double quote (`\"`). Only an odd run of
- * backslashes before the quote escapes it; an even run leaves an unescaped JSON closing quote and
- * therefore terminates the candidate. The probe stays on the same physical line and stops at
- * structural braces/brackets or an unescaped quote, so it can never cross a JSON field boundary.
- */
-function controlledJsonEscapedQuoteContinuation(text: string, pos: number, runLength: number, authorityStart: number): boolean {
-  const prefix = compactAuthority(text.slice(authorityStart, pos));
-  if (!authorityPasswordStage(prefix)) return false;
-  let i = pos + runLength + 1;
-  for (; i < text.length; i += 1) {
-    const current = text[i]!;
-    if (current === "\r" || current === "\n" || current === "{" || current === "}" || current === "[" || current === "]") return false;
-    if (current === '"') return false;
-    if (current === "\\") {
-      let runEnd = i;
-      while (runEnd < text.length && text[runEnd] === "\\") runEnd += 1;
-      const innerRun = runEnd - i;
-      if (text[runEnd] === '"') {
-        if (innerRun % 2 === 0) return false;
-        i = runEnd;
-        continue;
-      }
-      i = runEnd - 1;
-      continue;
-    }
-    if (current === "@" && isValidCredentialHostAt(text, i + 1)) return true;
-  }
-  return false;
+  return -1;
 }
 
 interface UrlCredentialSpan {
@@ -496,127 +483,292 @@ interface UrlCredentialSpan {
   end: number;
 }
 
-/**
- * 240-G-qwen r2 必修F: an unclosed password may legitimately contain the authority/path separators
- * `/ ? #` (and, for special schemes, `\`). From just after such a separator, probe right on the same
- * physical line for an `@<valid host>` without crossing whitespace, line ends or JSON structural
- * boundaries; backslash runs obey the JSON `\"` odd/even escape parity so an unescaped closing quote
- * still terminates the candidate. A hit means the separator is part of the password, not a terminator.
- */
-function controlledSeparatorContinuation(text: string, pos: number, authorityStart: number): boolean {
-  const prefix = compactAuthority(text.slice(authorityStart, pos));
-  if (!authorityPasswordStage(prefix)) return false;
-  let i = pos;
-  while (i < text.length) {
-    const c = text[i]!;
-    if (c === "\r" || c === "\n" || c === " " || c === "\t") return false;
-    if (c === "{" || c === "}" || c === "[" || c === "]") return false;
-    if (c === "\\") {
-      let runEnd = i;
-      while (runEnd < text.length && text[runEnd] === "\\") runEnd += 1;
-      const run = runEnd - i;
-      if (text[runEnd] === '"') {
-        if (run % 2 === 0) return false;   // unescaped JSON closing quote
-        i = runEnd + 1;                     // escaped quote stays inside the password
-        continue;
-      }
-      i = runEnd;                           // backslash run is password content
-      continue;
-    }
-    if (c === '"') return false;
-    if (c === "@" && isValidCredentialHostAt(text, i + 1)) return true;
-    i += 1;
+/** Fast O(1) check whether a fresh `[A-Za-z][A-Za-z0-9+.-]{0,31}://` URL begins at `pos`. */
+function isFreshUrlSchemeAt(text: string, pos: number): boolean {
+  const n = text.length;
+  if (pos >= n || !isAlphaCode(text.charCodeAt(pos))) return false;
+  const limit = Math.min(n, pos + 32);
+  let i = pos + 1;
+  while (i < limit && isSchemeTailCode(text.charCodeAt(i))) i += 1;
+  return i + 2 < n && text.charCodeAt(i) === 58 && text.charCodeAt(i + 1) === 47 && text.charCodeAt(i + 2) === 47;
+}
+
+/** True when `code` could be the first character of a valid credential host token (including `[` for IPv6). */
+function canStartCredentialHostCode(code: number): boolean {
+  if (code <= 0x20 || code === 0x7f) return false;
+  // Reject punctuation that terminates host tokens (`: / ? # @ \ " ' < > ( ) ] { } , ; …`).
+  if (
+    code === 58 || code === 47 || code === 63 || code === 35 || code === 64 || code === 92 ||
+    code === 34 || code === 39 || code === 60 || code === 62 || code === 40 || code === 41 ||
+    code === 93 || code === 123 || code === 125 || code === 44 || code === 59 || code === 0x2026
+  ) {
+    return false;
   }
-  return false;
+  return true;
 }
 
 /**
- * 240-G-qwen r2 建议J: strict O(n) scheme-start discovery. Scan once for `:` and, for each, walk left
- * a BOUNDED number of characters (schemes are short) validating scheme letters/digits/`+.-` with
- * optional tab/CR/LF gaps. Long control-gap runs WITHOUT a colon cost a single linear pass instead of
- * the former per-position backtracking regex (which was O(n²)).
+ * 240-G-neon r3 修复引入2 + 必修4: unified strict O(n) same-line segment pre-scanner shared across
+ * `/ ? # \`, raw space, interior quote, and JSON escaped-quote password continuations.
+ *
+ * Every physical line is partitioned by context-free hard boundaries (`\r`, `\n`, `{`, `}`, `[`,
+ * `]`, even-backslash `"` closing quotes, bare closing quotes followed by end/`[\s,}\]]`, or a
+ * whitespace-preceded fresh `scheme://`). Within any segment `[segStart, segEnd)`, a valid
+ * `@<validHost>` is reachable from `pos` iff `pos <= lastValidAt`. Caching `(segStart, segEnd,
+ * lastValidAt)` across the whole scan visits each character at most once (O(n) total) and validates
+ * `@` candidates right-to-left stopping on the first valid host.
  */
-function findSchemeStartsLinear(text: string): Array<{ index: number; schemeRaw: string; colonEnd: number }> {
-  const out: Array<{ index: number; schemeRaw: string; colonEnd: number }> = [];
+function createSameLineValidAtLookup(text: string): (pos: number) => boolean {
   const n = text.length;
-  const isCtrl = (c: string): boolean => c === "\t" || c === "\r" || c === "\n";
-  const isScheme = (c: string): boolean => /[A-Za-z0-9+.-]/.test(c);
-  for (let i = 0; i < n; i += 1) {
-    if (text[i] !== ":") continue;
-    let j = i - 1;
-    let budget = 64;
-    while (j >= 0 && budget > 0 && isCtrl(text[j]!)) { j -= 1; budget -= 1; }
-    if (j < 0 || !isScheme(text[j]!)) continue;
-    const last = j;
-    let k = j;
-    while (k >= 0 && budget > 0) {
-      const c = text[k]!;
-      if (isScheme(c) || isCtrl(c)) { k -= 1; budget -= 1; } else break;
+  let cachedStart = -1;
+  let cachedEnd = -1;
+  let cachedLastValidAt = -1;
+  return (pos: number): boolean => {
+    if (pos < cachedStart || pos >= cachedEnd) {
+      const atPositions: number[] = [];
+      let i = pos;
+      while (i < n) {
+        const c = text.charCodeAt(i);
+        // Hard boundaries: CR, LF, JSON braces/brackets (note `@` before `[IPv6]` is recorded first).
+        if (c === 13 || c === 10 || c === 123 || c === 125 || c === 91 || c === 93) break;
+        if (c === 92) { // '\'
+          let runEnd = i + 1;
+          while (runEnd < n && text.charCodeAt(runEnd) === 92) runEnd += 1;
+          if (runEnd < n && text.charCodeAt(runEnd) === 34) { // '"'
+            if (((runEnd - i) & 1) === 0) break; // even backslashes => unescaped JSON closing quote
+            i = runEnd + 1;                      // odd backslashes => escaped quote stays inside password
+            continue;
+          }
+          i = runEnd;
+          continue;
+        }
+        if (c === 34) { // bare '"'
+          const next = i + 1 < n ? text[i + 1]! : "";
+          if (next === "" || /[\s,}\]]/.test(next)) break;
+          i += 1;
+          continue;
+        }
+        if ((c === 32 || c === 9) && i + 1 < n && isFreshUrlSchemeAt(text, i + 1)) break;
+        if (c === 64 && i + 1 < n && canStartCredentialHostCode(text.charCodeAt(i + 1))) {
+          atPositions.push(i);
+        }
+        i += 1;
+      }
+      let lastValidAt = -1;
+      for (let k = atPositions.length - 1; k >= 0; k -= 1) {
+        const at = atPositions[k]!;
+        if (isValidCredentialHostAt(text, at + 1)) {
+          lastValidAt = at;
+          break;
+        }
+      }
+      cachedStart = pos;
+      cachedEnd = i;
+      cachedLastValidAt = lastValidAt;
     }
-    let start = k + 1;
-    while (start <= last && isCtrl(text[start]!)) start += 1;
-    if (start > last || !/[A-Za-z]/.test(text[start]!)) continue;
-    if (start > 0 && /[A-Za-z0-9+._-]/.test(text[start - 1]!)) continue;
-    out.push({ index: start, schemeRaw: text.slice(start, i + 1), colonEnd: i + 1 });
+    return pos <= cachedLastValidAt;
+  };
+}
+
+/**
+ * 240-G-neon r3 必修2: true O(n) forward linear state machine for URL scheme-start discovery with
+ * ZERO length/control-gap budget. Supports arbitrary-length schemes and arbitrary numbers of
+ * WHATWG-ignored tab/CR/LF gaps before `:` without backtracking or quadratic scans. When an
+ * ordinary word on an earlier line precedes a special scheme (`hello\nhttps:user:pass@host`), the
+ * latest non-control special-scheme segment is preferred so the preceding word is preserved.
+ */
+function findSchemeStartsLinear(text: string): Array<{ index: number; colonEnd: number }> {
+  const out: Array<{ index: number; colonEnd: number }> = [];
+  const n = text.length;
+  let runStart = -1;
+  let segmentStart = -1;
+  let segEnd = -1;
+  let sawCtrlInRun = false;
+  let afterCtrl = false;
+  for (let i = 0; i < n; i += 1) {
+    const c = text.charCodeAt(i);
+    if (c === 58) { // ':'
+      if (runStart >= 0) {
+        if (sawCtrlInRun && segmentStart > runStart && segEnd > segmentStart) {
+          const segLower = text.slice(segmentStart, segEnd).toLowerCase();
+          if (SPECIAL_URL_SCHEME_RE.test(segLower)) {
+            out.push({ index: segmentStart, colonEnd: i + 1 });
+          } else {
+            out.push({ index: runStart, colonEnd: i + 1 });
+          }
+        } else {
+          out.push({ index: runStart, colonEnd: i + 1 });
+        }
+      }
+      runStart = -1;
+      segmentStart = -1;
+      segEnd = -1;
+      sawCtrlInRun = false;
+      afterCtrl = false;
+      continue;
+    }
+    if (isCtrlCode(c)) {
+      if (runStart >= 0) {
+        sawCtrlInRun = true;
+        afterCtrl = true;
+      }
+      continue;
+    }
+    if (isSchemeTailCode(c)) {
+      if (runStart < 0) {
+        if (isAlphaCode(c) && (i === 0 || !isPrevDisallowedCode(text.charCodeAt(i - 1)))) {
+          runStart = i;
+          segmentStart = i;
+          segEnd = i + 1;
+          sawCtrlInRun = false;
+          afterCtrl = false;
+        }
+      } else if (afterCtrl) {
+        if (isAlphaCode(c)) {
+          segmentStart = i;
+          segEnd = i + 1;
+        } else {
+          segmentStart = -1;
+          segEnd = -1;
+        }
+        afterCtrl = false;
+      } else if (segmentStart >= 0) {
+        segEnd = i + 1;
+      }
+      continue;
+    }
+    runStart = -1;
+    segmentStart = -1;
+    segEnd = -1;
+    sawCtrlInRun = false;
+    afterCtrl = false;
   }
   return out;
 }
 
 function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
   const spans: UrlCredentialSpan[] = [];
+  const hasSameLineValidAt = createSameLineValidAtLookup(text);
   let cursor = 0;
-  for (const { index, schemeRaw: rawScheme, colonEnd } of findSchemeStartsLinear(text)) {
+  for (const { index, colonEnd } of findSchemeStartsLinear(text)) {
     if (index < cursor) continue;
+    const rawScheme = text.slice(index, colonEnd);
     const scheme = rawScheme.replace(URL_CONTROL_CHARS, "").slice(0, -1).toLowerCase();
-    const special = /^(?:ftp|file|https?|wss?)$/.test(scheme);
+    const special = SPECIAL_URL_SCHEME_RE.test(scheme);
     let pos = colonEnd;
     if (special) {
       while (pos < text.length && /[\/\\\t\r\n]/.test(text[pos]!)) pos += 1;
     } else {
-      while (pos < text.length && /[\t\r\n]/.test(text[pos]!)) pos += 1;
+      while (pos < text.length && isCtrlCode(text.charCodeAt(pos))) pos += 1;
       if (text[pos] !== "/") continue;
       pos += 1;
-      while (pos < text.length && /[\t\r\n]/.test(text[pos]!)) pos += 1;
+      while (pos < text.length && isCtrlCode(text.charCodeAt(pos))) pos += 1;
       if (text[pos] !== "/") continue;
       pos += 1;
-      while (pos < text.length && /[\t\r\n]/.test(text[pos]!)) pos += 1;
+      while (pos < text.length && isCtrlCode(text.charCodeAt(pos))) pos += 1;
     }
     const authorityStart = pos;
     let end = authorityStart;
+    // Incremental O(1) prefix state: eliminates repeated O(k) slice/compact inside the scan loop.
+    let seenBracketClose = false;
+    let colonPos = -1;
+    let atAfterColon = false;
+    let hasVisibleAuthChar = false;
+    let hasDotInAuth = false;
+    let hasAtInAuth = false;
+    let checkedHostPortAtDelim = false;
+    let nlValidThrough = -1;
+    const inPasswordStage = (): boolean => !seenBracketClose && colonPos >= 0 && !atAfterColon;
+    const isOrdinaryHostPortAtDelim = (): boolean => {
+      if (checkedHostPortAtDelim) return false;
+      checkedHostPortAtDelim = true;
+      if (end - authorityStart > 320) return false;
+      return isHostPortAuthorityPrefix(compactAuthority(text.slice(authorityStart, end)));
+    };
     while (end < text.length) {
       const ch = text[end]!;
-      if (ch === "\t") { end += 1; continue; }
-      if (ch === "\r" || ch === "\n") {
-        if (lineBreakContinuesUrlUserinfo(text, end, special, text.slice(authorityStart, end))) { end += 1; continue; }
-        break;
-      }
-      if (special && ch === "\\") {
-        let runEnd = end;
-        while (runEnd < text.length && text[runEnd] === "\\") runEnd += 1;
-        const runLength = runEnd - end;
-        if (text[runEnd] === '"' && runLength % 2 === 1 &&
-            controlledJsonEscapedQuoteContinuation(text, end, runLength, authorityStart)) {
-          end = runEnd + 1;
+      const code = text.charCodeAt(end);
+      if (code === 9) { end += 1; continue; } // '\t'
+      if (code === 13 || code === 10) { // '\r' | '\n'
+        if (end < nlValidThrough && inPasswordStage()) {
+          while (end < text.length && isCtrlCode(text.charCodeAt(end))) end += 1;
           continue;
         }
-        // 必修F: a backslash run inside an unclosed password may continue to an @<valid host>.
-        if (controlledSeparatorContinuation(text, runEnd, authorityStart)) {
+        const closedPrefix = hasAtInAuth || seenBracketClose || hasDotInAuth;
+        const targetAt = findLineBreakContinuationTarget(
+          text,
+          end,
+          special,
+          inPasswordStage(),
+          hasVisibleAuthChar,
+          seenBracketClose,
+          colonPos >= 0,
+          closedPrefix,
+        );
+        if (targetAt >= 0) {
+          nlValidThrough = targetAt;
+          while (end < text.length && isCtrlCode(text.charCodeAt(end))) end += 1;
+          continue;
+        }
+        break;
+      }
+      if (special && code === 92) { // '\'
+        let runEnd = end + 1;
+        while (runEnd < text.length && text.charCodeAt(runEnd) === 92) runEnd += 1;
+        const runLength = runEnd - end;
+        if (text[runEnd] === '"') {
+          if (runLength % 2 === 1 && inPasswordStage() && hasSameLineValidAt(runEnd + 1)) {
+            hasVisibleAuthChar = true;
+            end = runEnd + 1;
+            continue;
+          }
+          break;
+        }
+        // 必修4 + 修复引入1 + 修复引入2: exclude normal host:port before continuing across `\` in an unclosed password.
+        if (inPasswordStage() && !isOrdinaryHostPortAtDelim() && hasSameLineValidAt(runEnd)) {
+          hasVisibleAuthChar = true;
           end = runEnd;
           continue;
         }
         break;
       }
-      if (ch === "/" || ch === "?" || ch === "#") {
-        // 必修F: these separators can be part of an unclosed password that continues to @<valid host>.
-        if (controlledSeparatorContinuation(text, end + 1, authorityStart)) {
+      if (code === 47 || code === 63 || code === 35) { // '/' | '?' | '#'
+        // 必修4 + 修复引入1 + 修复引入2: exclude normal host:port (`example.com:443/@scope`) before continuing.
+        if (inPasswordStage() && !isOrdinaryHostPortAtDelim() && hasSameLineValidAt(end + 1)) {
+          hasVisibleAuthChar = true;
           end += 1;
           continue;
         }
         break;
       }
       if (URL_TEXT_TERMINATOR.test(ch)) {
-        if (controlledUserinfoContinuation(text, end, authorityStart)) { end += 1; continue; }
+        if (!inPasswordStage()) break;
+        if (code === 34) { // '"'
+          // Count immediately preceding backslashes (non-special schemes consume `\` char by char).
+          let bsBefore = 0;
+          let b = end - 1;
+          while (b >= authorityStart && text.charCodeAt(b) === 92) { bsBefore += 1; b -= 1; }
+          if (bsBefore > 0) {
+            if (bsBefore % 2 === 0) break; // even backslashes => unescaped JSON closing quote
+          } else {
+            const next = text[end + 1] ?? "";
+            if (next === "" || /[\s,}\]]/.test(next)) break;
+          }
+        }
+        if (hasSameLineValidAt(end + 1)) {
+          hasVisibleAuthChar = true;
+          end += 1;
+          continue;
+        }
         break;
+      }
+      hasVisibleAuthChar = true;
+      if (code === 93) seenBracketClose = true;
+      else if (code === 46) hasDotInAuth = true;
+      else if (code === 58 && colonPos < 0) colonPos = end;
+      else if (code === 64) {
+        hasAtInAuth = true;
+        if (colonPos >= 0) atAfterColon = true;
       }
       end += 1;
     }

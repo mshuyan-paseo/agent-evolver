@@ -494,8 +494,12 @@ const TRANSPORT_NETWORK_POLICY = {
   ipv4Placeholder: "<IP>",
   ipv6Placeholder: "<INTERNAL_HOST>",
 } as const;
-const TRANSPORT_TOKEN_RE = /(?<![A-Za-z0-9+._-])(?:git\+ssh|ssh\+git|ssh|git):\/\/[^\s"'<>\u2026]+/gi;
-const TRANSPORT_TERMINAL_RE = /(?<![A-Za-z0-9+._-])(?:git\+ssh|ssh\+git|ssh|git):\/\/(?:\[REDACTED\]@)?(?:<INTERNAL_HOST>|<IP>)(?:\[路径已隐藏\])?/gi;
+const TRANSPORT_TOKEN_RE = /(?<![A-Za-z0-9+._-])(?:git\+ssh|ssh\+git|ssh|git):\/\/(?:<INTERNAL_HOST>|<IP>|[^\s"'<>\u2026])+/gi;
+// 240-G-neon r3 可选1: anchor the terminal end boundary so a forged placeholder prefix followed
+// by path/query/word characters (e.g. `ssh://[REDACTED]@<INTERNAL_HOST>[路径已隐藏]/secret/path`)
+// is NOT exempted and falls through to re-redaction, while legitimate terminals followed by
+// whitespace/EOF/quotes/sentence punctuation remain idempotent.
+const TRANSPORT_TERMINAL_RE = /(?<![A-Za-z0-9+._-])(?:git\+ssh|ssh\+git|ssh|git):\/\/(?:\[REDACTED\]@)?(?:<INTERNAL_HOST>|<IP>)(?:\[路径已隐藏\])?(?=$|[\s"'<>\u2026，。；：！？、]|[,;:.)\]]+(?=$|[\s"'<>\u2026，。；：！？、]))/gi;
 
 type TransportUserinfoClass = "whitelist" | "emptyColon" | "alias" | "password" | "none";
 interface ParsedTransport {
@@ -504,33 +508,158 @@ interface ParsedTransport {
   isPrivate: boolean; placeholder: string;
 }
 
-function classifyTransportIpv4(ip: string): { isPrivate: boolean; placeholder: string } {
-  const p = ip.split(".").map(Number);
-  const priv = p[0] === 10 || (p[0] === 172 && p[1]! >= 16 && p[1]! <= 31) ||
-    (p[0] === 192 && p[1] === 168) || p[0] === 127 || (p[0] === 169 && p[1] === 254);
-  return { isPrivate: priv, placeholder: priv ? "<IP>" : "" };
+function isPrivateIpv4Octets(a: number, b: number, c: number, d: number): boolean {
+  void c;
+  void d;
+  return (
+    a === 0 ||                                // 0.0.0.0/8 unspecified / this network
+    a === 10 ||                               // 10.0.0.0/8 RFC 1918
+    (a === 100 && b >= 64 && b <= 127) ||     // 100.64.0.0/10 RFC 6598 shared/CGNAT
+    a === 127 ||                              // 127.0.0.0/8 loopback
+    (a === 169 && b === 254) ||               // 169.254.0.0/16 link-local / cloud metadata
+    (a === 172 && b >= 16 && b <= 31) ||      // 172.16.0.0/12 RFC 1918
+    (a === 192 && b === 168)                  // 192.168.0.0/16 RFC 1918
+  );
 }
-function isPrivateTransportIpv6(ip: string): boolean {
-  const lower = ip.toLowerCase();
-  if (lower === "::1" || lower === "::") return true;
-  if (/^fe[89ab]/.test(lower)) return true;   // link-local fe80::/10
-  if (/^f[cd]/.test(lower)) return true;      // ULA fc00::/7
+
+/** Parse standard 4-octet or WHATWG/inet_aton non-canonical IPv4 (shorthand/octal/hex/single-int). */
+function parseTransportIpv4(stripped: string): [number, number, number, number] | null {
+  const parts = stripped.split(".");
+  if (parts.length < 1 || parts.length > 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (part.length === 0) return null;
+    let val: number;
+    if (/^0[xX][0-9A-Fa-f]+$/.test(part)) {
+      val = Number.parseInt(part.slice(2), 16);
+    } else if (/^0[0-7]+$/.test(part)) {
+      val = Number.parseInt(part, 8);
+    } else if (/^(?:0|[1-9][0-9]*)$/.test(part)) {
+      val = Number.parseInt(part, 10);
+    } else {
+      return null;
+    }
+    if (!Number.isSafeInteger(val) || val < 0) return null;
+    nums.push(val);
+  }
+  const lastIdx = nums.length - 1;
+  for (let i = 0; i < lastIdx; i += 1) {
+    if (nums[i]! > 255) return null;
+  }
+  const maxLast = 256 ** (5 - nums.length);
+  if (nums[lastIdx]! >= maxLast) return null;
+  let ipv4 = nums[lastIdx]!;
+  for (let i = 0; i < lastIdx; i += 1) {
+    ipv4 += nums[i]! * (256 ** (3 - i));
+  }
+  return [(ipv4 >>> 24) & 0xff, (ipv4 >>> 16) & 0xff, (ipv4 >>> 8) & 0xff, ipv4 & 0xff];
+}
+
+function parseIpv6HextetSide(side: string, allowIpv4Tail: boolean): number[] | null {
+  if (side === "") return [];
+  const pieces = side.split(":");
+  const out: number[] = [];
+  for (let i = 0; i < pieces.length; i += 1) {
+    const piece = pieces[i]!;
+    if (piece.length === 0) return null;
+    if (allowIpv4Tail && i === pieces.length - 1 && piece.includes(".")) {
+      const octets = piece.split(".");
+      if (octets.length !== 4) return null;
+      const vals: number[] = [];
+      for (const octet of octets) {
+        if (!/^(?:0|[1-9][0-9]{0,2})$/.test(octet)) return null;
+        const n = Number(octet);
+        if (n > 255) return null;
+        vals.push(n);
+      }
+      out.push((vals[0]! << 8) | vals[1]!);
+      out.push((vals[2]! << 8) | vals[3]!);
+    } else {
+      if (!/^[0-9A-Fa-f]{1,4}$/.test(piece)) return null;
+      out.push(Number.parseInt(piece, 16));
+    }
+  }
+  return out;
+}
+
+/** Deterministic RFC 4291 8-hextet IPv6 expansion (supports `::`, leading zeros, dotted/hex IPv4-mapped). */
+function parseIpv6Hextets(raw: string): Uint16Array | null {
+  if (raw.length === 0) return null;
+  const split = raw.split("::");
+  if (split.length > 2) return null;
+  const out = new Uint16Array(8);
+  if (split.length === 2) {
+    const left = parseIpv6HextetSide(split[0]!, false);
+    const right = parseIpv6HextetSide(split[1]!, true);
+    if (left === null || right === null || left.length + right.length >= 8) return null;
+    for (let i = 0; i < left.length; i += 1) out[i] = left[i]!;
+    const rightOffset = 8 - right.length;
+    for (let i = 0; i < right.length; i += 1) out[rightOffset + i] = right[i]!;
+    return out;
+  }
+  const full = parseIpv6HextetSide(raw, true);
+  if (full === null || full.length !== 8) return null;
+  for (let i = 0; i < 8; i += 1) out[i] = full[i]!;
+  return out;
+}
+
+function isPrivateIpv6Hextets(h: Uint16Array): boolean {
+  const zero0to4 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
+  // Unspecified :: and loopback ::1 (any compressed/expanded/zero-padded representation).
+  if (zero0to4 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true;
+  // IPv4-mapped ::ffff:0:0/96 (both dotted ::ffff:10.0.0.1 and hex ::ffff:a00:1 / 0:0:0:0:0:ffff:a00:1).
+  if (zero0to4 && h[5] === 0xffff) {
+    return isPrivateIpv4Octets(h[6]! >>> 8, h[6]! & 0xff, h[7]! >>> 8, h[7]! & 0xff);
+  }
+  // IPv4-translated ::ffff:0:0:0/96 and deprecated IPv4-compatible ::a.b.c.d.
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && ((h[4] === 0xffff && h[5] === 0) || (h[4] === 0 && h[5] === 0))) {
+    return isPrivateIpv4Octets(h[6]! >>> 8, h[6]! & 0xff, h[7]! >>> 8, h[7]! & 0xff);
+  }
+  if ((h[0]! & 0xfe00) === 0xfc00) return true; // ULA fc00::/7
+  if ((h[0]! & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
+  if ((h[0]! & 0xffc0) === 0xfec0) return true; // deprecated site-local fec0::/10
   return false;
 }
+
+/**
+ * 240-G-neon r3 必修3: normalized transport host classifier. Strips trailing FQDN dots, expands
+ * bracketed IPv6 into 8 16-bit hextets (covering dotted & hex IPv4-mapped, expanded loopback,
+ * unspecified, ULA, link-local and deprecated site-local), parses standard and non-canonical
+ * (shorthand/octal/hex/single-int) IPv4, and fails closed on malformed/placeholder hosts.
+ */
 function classifyTransportHost(host: string): { isPrivate: boolean; placeholder: string } {
   if (host.startsWith("[")) {
     const close = host.lastIndexOf("]");
     const inner = close > 0 ? host.slice(1, close) : host.slice(1);
-    const ipv6 = inner.split("%")[0]!;        // strip RFC 6874 zone-id (%25eth0 / %eth0)
-    const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(ipv6);
-    const priv = mapped ? classifyTransportIpv4(mapped[1]!).isPrivate : isPrivateTransportIpv6(ipv6);
+    const ipv6 = inner.split("%")[0]!; // strip RFC 6874 zone-id (%25eth0 / %eth0)
+    const hextets = parseIpv6Hextets(ipv6);
+    if (hextets === null) return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
+    const priv = isPrivateIpv6Hextets(hextets);
     return { isPrivate: priv, placeholder: priv ? "<INTERNAL_HOST>" : "" };
   }
-  if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return classifyTransportIpv4(host);
-  const lower = host.toLowerCase();
+  if (host.includes("<") || host.includes(">")) {
+    return { isPrivate: true, placeholder: host.startsWith("<IP>") ? "<IP>" : "<INTERNAL_HOST>" };
+  }
+  const stripped = host.replace(/\.+$/, "");
+  if (!stripped) return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
+  const ipv4 = parseTransportIpv4(stripped);
+  if (ipv4 !== null) {
+    if (isPrivateIpv4Octets(ipv4[0], ipv4[1], ipv4[2], ipv4[3])) {
+      return { isPrivate: true, placeholder: "<IP>" };
+    }
+    if (!stripped.includes(".")) return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
+    return { isPrivate: false, placeholder: "" };
+  }
+  // All-numeric / hex-like dotted host that failed IPv4 parsing (e.g. invalid octal 0178.0.0.1)
+  // cannot be a public DNS TLD; fail closed as private IP.
+  const dotParts = stripped.split(".");
+  if (dotParts.length <= 4 && dotParts.every((p) => /^(?:0[xX][0-9A-Fa-f]*|[0-9]+)$/.test(p))) {
+    return { isPrivate: true, placeholder: "<IP>" };
+  }
+  const lower = stripped.toLowerCase();
   if (lower === "localhost") return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
-  if (/\.(?:internal|local|corp|lan)$/.test(lower)) return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
-  if (!host.includes(".")) return { isPrivate: true, placeholder: "<INTERNAL_HOST>" }; // dotless internal short host
+  if (/\.(?:internal|local|localhost|corp|lan)$/.test(lower)) return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
+  if (!stripped.includes(".")) return { isPrivate: true, placeholder: "<INTERNAL_HOST>" }; // dotless internal short host
   return { isPrivate: false, placeholder: "" };
 }
 
@@ -627,16 +756,34 @@ function transportTrailingSuffix(token: string): string {
 }
 
 /** True when the authority is a complete credential-less host (dotted name / IPv4 / bracketed IPv6 /
- * localhost), not a bare unclosed username such as `CANARYUSER` whose password may sit on the next line. */
+ * localhost / already-redacted network placeholder), not a bare unclosed username such as
+ * `CANARYUSER` whose password may sit on the next line. */
 function isCompleteHostAuthority(authority: string): boolean {
   if (authority.includes("@")) return false;
   let host = authority;
   const colon = authority.lastIndexOf(":");
-  if (colon >= 0 && /^\d+$/.test(authority.slice(colon + 1))) host = authority.slice(0, colon);
+  if (colon >= 0 && /^\d{1,5}$/.test(authority.slice(colon + 1))) {
+    const port = Number(authority.slice(colon + 1));
+    if (port >= 1 && port <= 65535) host = authority.slice(0, colon);
+  }
+  const stripped = host.endsWith(".") ? host.slice(0, -1) : host;
+  if (stripped === "<INTERNAL_HOST>" || stripped === "<IP>") return true;
   if (host.startsWith("[")) return true;
-  if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-  if (host.toLowerCase() === "localhost") return true;
-  return /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}\.?$/.test(host);
+  if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(stripped)) return true;
+  if (stripped.toLowerCase() === "localhost") return true;
+  return /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/.test(stripped);
+}
+
+/** Pick a 1-char non-WHATWG-ignored whitespace boundary not present in `text` to stop R98's
+ * WHATWG LF-stripper from merging a credential-less authority-only URL line with the next line's
+ * `@mention`/e-mail, WITHOUT ever bypassing R98 redaction for the URL itself (240-G-neon r3 必修1). */
+function chooseLineBoundaryGuard(text: string): string {
+  for (const ch of ["\f", "\v", "\u2028", "\u2029"]) {
+    if (!text.includes(ch)) return ch;
+  }
+  let idx = 0;
+  while (text.includes(` \uE102${idx}`)) idx += 1;
+  return ` \uE102${idx}`;
 }
 
 function isolateTransportUrls(value: string): { text: string; restores: Array<{ sentinel: string; terminal: string }> } {
@@ -674,21 +821,6 @@ function isolateTransportUrls(value: string): { text: string; restores: Array<{ 
     const terminal = transportTerminal(parsed) + suffix;
     const sentinel = nextSentinel();
     restores.push({ sentinel, terminal });
-    return sentinel;
-  });
-  // R98's WHATWG preprocessing strips LF inside the shared master, which would otherwise merge a
-  // credential-less URL line with the next line's @mention/e-mail (rewriting https://host into
-  // https://[REDACTED]@mention and breaking idempotence). Shield complete-host credential-less URL
-  // lines that end at a newline so the master only redacts the following line, preserving the URL
-  // byte-for-byte. Unclosed credentials (bare username, password on the next line) are NOT shielded.
-  text = text.replace(/(?<![A-Za-z0-9+._-])(?:https?|wss?|ftp|file):\/\/[^\s"'<>\u2026]+(?=\r?\n)/gi, (token) => {
-    const schemeEnd = token.indexOf("://");
-    const rest = token.slice(schemeEnd + 3);
-    let authEnd = 0;
-    while (authEnd < rest.length && !/[/?#]/.test(rest[authEnd]!)) authEnd += 1;
-    if (!isCompleteHostAuthority(rest.slice(0, authEnd))) return token;
-    const sentinel = nextSentinel();
-    restores.push({ sentinel, terminal: token });
     return sentinel;
   });
   return { text, restores };
@@ -737,7 +869,7 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
         // address into `https://[邮箱已隐藏]/…`; brackets in the host make a SECOND URL parse
         // throw. Keep an already-masked URL token verbatim so cleanDetail stays idempotent
         // (the shared funnel below still handles every other path/credential/email form).
-        if (/\[邮箱已隐藏\]|\[REDACTED\]|\[redacted\]|<email>|<redacted>|\[来源地址\]/.test(address)) return address;
+        if (/\[邮箱已隐藏\]|\[REDACTED\]|\[redacted\]|<email>|<redacted>|\[来源地址\]|<INTERNAL_HOST>|<IP>/.test(address)) return address;
         return "[来源地址]" + suffix;
       }
     });
@@ -796,9 +928,23 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   }
   if (known) out = out.replace(known, "[来源地址]");
   out = out.replace(/[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi, "[来源地址]");
-  // Dispatch 229-1: the single shared funnel owns the final redaction and cap. Transport URLs were
-  // already isolated as inert sentinels with precomputed deterministic terminals, so the funnel only
-  // redacts the surrounding prose and can never swallow a transport tail. The cap runs last.
+  // Dispatch 229-1 + 240-G-neon r3 必修1: the single shared funnel owns the final redaction and
+  // cap. Transport URLs were already isolated as inert sentinels with precomputed deterministic
+  // terminals; every http(s)/ws(s)/ftp/file URL flows through the full R98 master (never bypassed).
+  // Only the newline boundary directly after a credential-less authority-only special URL receives
+  // a 1-char non-WHATWG-ignored whitespace guard so R98's LF-stripper cannot merge the next line's
+  // `@mention`/e-mail into the authority, while preserving `\n` before line 2 for POSIX paths/PEM.
+  let nlGuard: string | null = null;
+  if (out.includes("\n")) {
+    const candidate = chooseLineBoundaryGuard(out);
+    let guarded = false;
+    out = out.replace(/(?<![A-Za-z0-9+._-])(?:https?|wss?|ftp|file):\/\/((?:<INTERNAL_HOST>|<IP>|[^\s"'<>\u2026/?#@])+)(?=\n)/gi, (match, authority: string) => {
+      if (!isCompleteHostAuthority(authority)) return match;
+      guarded = true;
+      return match + candidate;
+    });
+    if (guarded) nlGuard = candidate;
+  }
   out = redactPrivateText(out, {
     mode: "all",
     homeDirs: [],
@@ -808,6 +954,9 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     maxLength: 800,
     truncationMarker: "…",
   });
+  if (nlGuard !== null) {
+    out = out.replaceAll(nlGuard, "");
+  }
   for (const { sentinel, terminal } of isolated.restores) {
     out = out.replaceAll(sentinel, terminal);
   }
