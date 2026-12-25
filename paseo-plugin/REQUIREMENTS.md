@@ -198,10 +198,10 @@
   6. 全部 RPC 与智能体工具返回值在 server 边界经 `sanitizeForRpc` 按字段用途统一结构化脱敏（R2，派单 137-C 验收返工）：核心 redactText 不覆盖结构化成功 JSON（push-check detail 直拼 packDir、doctor checks、scheduler details/warnings、evolve raw、logs details 等，源码反证见 R2 报告），插件端按字段分类表把关——功能数据（项目路径/id/版本/分支/确认令牌/指纹/设置回传数据）绝不改动；长展示内容（coreMarkdown/changelogMarkdown/skills content/playbook/charter/report markdown）经 cleanBridgeContent 按单字段脱敏且不截断（800 字上限仅适用于错误/告警类文本字段）；其余展示字符串（含数组与纯展示嵌套对象如 evolve raw）经 cleanBridgeDetail 脱敏；对象键/数字/布尔不变；未知 RPC 名默认全文本脱敏，新增字段默认被契约泄漏测试捕获；分类表与测试白名单、报告 R2 表三方一致。
   7. R2 补充（派单 137-C）：全部 22 个 RPC 注册经 `guardRpcThrows` 包裹——RPC **抛错**（客户端 common.tsx message() 直接显示 reject message）与成功返回一样在 server 边界统一脱敏，固定中文指引原样通过；evolution-session 拒绝路径源头补 cleanBridgeDetail；错误文本中**数据目录之外的绝对路径**（如 E:\私有目录\文件）与**无引号含空格路径**（C:\Users\bob smith\My Docs\a.txt 不得残留 smith\My Docs\a.txt）完整遮罩，中文可操作指引（全角标点边界）保留，未加引号 ASCII 空格尾串按派单 144 共享强语义宁多遮不漏；长展示内容策略不变（示例路径保留）；功能数据（含空格的项目目录）保持原样；bridge-fs errorMessage / control-plane msg 为取文本内部函数，全部下游出口已脱敏（报告§8.9 逐条）；fallback-scheduler reason 经 status/scheduler RPC 边界 text 字段脱敏；宿主 SDK 输入校验错误发生在 handler 之前，携带字段名/上限而非私有值，属守卫边界外（报告披露）。
   8. R3（派单 137-C，仅限路径遮罩扫描器，结构锁定不改）：引号内以绝对路径开头的整段遮到同一引号结束（spaces/CJK 不再依赖无引号启发式）；新增 UNC（\\\\server\\share）与 \\\\?\\ / \\\\?\\UNC\\ 起始规则；全角标点（，。；：！？、）为硬边界（"…a.txt，请检查权限后重试" 指引保留）；贪心段内盘符冒号识别为第二路径而非边界；边界不明时宁可多遮；无凭据 URL 原样保留（不做 href 规范化）且 "…" 截断标记终止 URL 词，保证截断后二次脱敏幂等；引号整段规则先于具体前缀替换（避免引号内后缀残留）。cleanBridgeContent 覆盖私有目录（sources）与主目录中的引号含空格路径，非家目录示例路径保留策略不变。主控 20 条统一样例按字节复制为本仓夹具 tests/fixtures/path-redaction-vectors.json（运行时不引用仓外文件），逐条断言 mustNotContain/mustContain/幂等，并加长前缀使路径跨越 800 字截断边界（截断后无残留+幂等；mustContain 在脱敏未截断文本断言，整项落在前 800 字内者同时在截断结果断言）。
-  9. 共享脱敏接入（派单 144，144-E）：插件路径/凭据识别统一委托冻结母版 `shared/private-text-redaction.ts`（SHA-256 `fccfe22a982b1c99363a1f2540a79e81003289b902fc7a134db65ee555b3352b`，237 条同步向量全部通过）。`server/cli-process.ts` 的 `redactPrivatePaths` 仅保留旧调用形态（mode all/home、`<PATH>`/`<HOME>`）；`server/core-lifecycle.ts` 的 `cleanDetail` 先按原始文本做 URL 归一化与 command failed/spawn 行过滤，再走共享 `redactPrivateText`（mode all、homeDirs=resolveDataHome(evolverHome)+cliPath、占位 `<PATH>`/`<HOME>`、凭据 `[REDACTED]`、先脱敏后严格 800 字 `…` 截断），最后才对剩余 SCP/URL 字面来源做 `[来源地址]` 与邮箱形态掩码；`cleanBridgeContent` 走 mode home、不截断、不过滤行，保留非家目录示例路径。关闭 AE-Z2-01（撇号/双引号/括号/纯词尾/无引号含空格路径整段遮罩）、AE-Z2-02（引号内私有来源整段 `<HOME>`，不得残留下级目录/文件名）、AE-Z2-03（Authorization Bearer/Basic、token/key=value、PGPASSWORD/OPENAI_API_KEY 等通用凭据）。共享强语义取舍：未加引号的 ASCII 空格尾串（含尾随句词）宁多遮不漏，动作指引在全角标点后保留。根 CLI 由 `scripts/sync-shared-redaction.mjs` 从 `paseo-plugin/shared/private-text-redaction.ts` 生成 `src/generated/private-text-redaction.ts`（一行生成头 + 与母版逐字节一致正文，build/typecheck 自动重建并校验摘要）；launchd 错误与 review/project-sync 告警 stderr 走 `src/utils/safe-error-text.ts`（测试断言路径/邮箱/凭据哨兵不残留），顶层 CLI 报错继续经 `redactText`（路径走共享扫描器、保留短连字符参数校验提示）；push-check 展示层与公开回滚原因委托共享模块并保留 PEM 整块掩码与内网 IP/主机名标签；collector 路径遮罩改走共享扫描器，凭据编号/结构化 JSON 保留原标签器（共享模块暂无动态编号与 JSON 结构语义）。根 release 拒绝 `--skip-checks` 并改用本地日期；日志门禁 6 项按冻结白名单以真实行为测试声明/直接执行验证通过。
-  10. 采集器键名判定统一到共享母版（派单 146，146-E）：共享 `private-text-redaction.ts`（新 SHA-256 `58e29410020bb707c3520ad3de4133b705f53e6b9eb8b01a5d458bf0d485d653`）导出既有 `isSensitiveKeyName`（并把既有 `credential/credentials` 采集契约并入敏感词尾），键值规则新增中文凭据标签 `密码 / 口令 / 密钥 / 令牌` + `：:=＝` + 值，值须为至少 4 个连续可打印 ASCII 非空白字符（`密码：未修改`、`密钥：见文档`、`口令：短` 不遮）；`redactText` 的 JSON 键、纯文本赋值、`--flag 值`、中文标签的键名敏感判定全部只调用共享 `isSensitiveKeyName`，删除 `src/utils/secret-patterns.ts` 的本地词表 `SECRET_KEY_VOCAB`、`SECRET_KEY_RE`、`SECRET_KEY_VALUE_RE`；保留本地 `SECRET_n` 编号、JSON 结构/数组映射、PEM/Bearer 令牌处理与既有短值/数字兼容。契约变更（已授权）：`sub_secret=…`、`non-token=…` 按敏感键遮（与共享一致，宁多遮）；`tokenizer / tokenCount / secretName / maxTokens / passwordless` 仍不遮。`verify-143m/probe-ae.mjs` 112 条合成样例由 67 漏降为 2 条约定例外（`mysql -p值`、`offer#offer=`）；新增 `../test/d146-collector-credential-redaction.test.ts` 2 条回归。
+  9. 共享脱敏接入（派单 144，144-E）：插件路径/凭据识别统一委托冻结母版 `shared/private-text-redaction.ts`（该次历史接入为 237 条向量；现行权威母版 SHA-256 `8d87cd8229261e8ac6f418ca1302c677956d0cc1e108b0af4896ad2806face6a`、560 条向量，权威同步与 v0.14.3 发版事实见 REQ-26，本条其余段落保留当时契约背景）。`server/cli-process.ts` 的 `redactPrivatePaths` 仅保留旧调用形态（mode all/home、`<PATH>`/`<HOME>`）；`server/core-lifecycle.ts` 的 `cleanDetail` 先按原始文本做 URL 归一化与 command failed/spawn 行过滤，再走共享 `redactPrivateText`（mode all、homeDirs=resolveDataHome(evolverHome)+cliPath、占位 `<PATH>`/`<HOME>`、凭据 `[REDACTED]`、先脱敏后严格 800 字 `…` 截断），最后才对剩余 SCP/URL 字面来源做 `[来源地址]` 与邮箱形态掩码；`cleanBridgeContent` 走 mode home、不截断、不过滤行，保留非家目录示例路径。关闭 AE-Z2-01（撇号/双引号/括号/纯词尾/无引号含空格路径整段遮罩）、AE-Z2-02（引号内私有来源整段 `<HOME>`，不得残留下级目录/文件名）、AE-Z2-03（Authorization Bearer/Basic、token/key=value、PGPASSWORD/OPENAI_API_KEY 等通用凭据）。共享强语义取舍：未加引号的 ASCII 空格尾串（含尾随句词）宁多遮不漏，动作指引在全角标点后保留。根 CLI 由 `scripts/sync-shared-redaction.mjs` 从 `paseo-plugin/shared/private-text-redaction.ts` 生成 `src/generated/private-text-redaction.ts`（一行生成头 + 与母版逐字节一致正文，build/typecheck 自动重建并校验摘要）；launchd 错误与 review/project-sync 告警 stderr 走 `src/utils/safe-error-text.ts`（测试断言路径/邮箱/凭据哨兵不残留），顶层 CLI 报错继续经 `redactText`（路径走共享扫描器、保留短连字符参数校验提示）；push-check 展示层与公开回滚原因委托共享模块并保留 PEM 整块掩码与内网 IP/主机名标签；collector 路径遮罩改走共享扫描器，凭据编号/结构化 JSON 保留原标签器（共享模块暂无动态编号与 JSON 结构语义）。根 release 拒绝 `--skip-checks` 并改用本地日期；日志门禁 6 项按冻结白名单以真实行为测试声明/直接执行验证通过。
+  10. 采集器键名判定统一到共享母版（派单 146，146-E）：共享 `private-text-redaction.ts`（该次接入的历史摘要已由 REQ-26 的现行权威母版取代，此处不重复旧摘要）导出既有 `isSensitiveKeyName`（并把既有 `credential/credentials` 采集契约并入敏感词尾），键值规则新增中文凭据标签 `密码 / 口令 / 密钥 / 令牌` + `：:=＝` + 值，值须为至少 4 个连续可打印 ASCII 非空白字符（`密码：未修改`、`密钥：见文档`、`口令：短` 不遮）；`redactText` 的 JSON 键、纯文本赋值、`--flag 值`、中文标签的键名敏感判定全部只调用共享 `isSensitiveKeyName`，删除 `src/utils/secret-patterns.ts` 的本地词表 `SECRET_KEY_VOCAB`、`SECRET_KEY_RE`、`SECRET_KEY_VALUE_RE`；保留本地 `SECRET_n` 编号、JSON 结构/数组映射、PEM/Bearer 令牌处理与既有短值/数字兼容。契约变更（已授权）：`sub_secret=…`、`non-token=…` 按敏感键遮（与共享一致，宁多遮）；`tokenizer / tokenCount / secretName / maxTokens / passwordless` 仍不遮。`verify-143m/probe-ae.mjs` 112 条合成样例由 67 漏降为 2 条约定例外（`mysql -p值`、`offer#offer=`）；新增 `../test/d146-collector-credential-redaction.test.ts` 2 条回归。
   11. 终审三处收口（fix-154，先红后绿，证据 `artifacts/self-check-133/fix-154/evidence-ae/`）：AE-01 工具库脚本字段由 `result-sanitize.ts` 单一 `SCRIPT_FIELD_POLICY` 生成 `tool.scripts[]` 与顶层 `scripts[]` 两套路径，功能字段（id/file/runtime/platforms[]/sideEffect/requiresAuth/verified/status/parameters[].name）在嵌套与界面实际消费的顶层均不改写，≥32 字符合法 kebab-case id（基线 40 字 `playwright-cli-launch-persistent-context`）经真实 `sanitizeForRpc("evolver.tool-library", …)` 保持原值；真实无头浏览器以替身宿主、经真实 server sanitizer 返回详情，长 id 脚本的停用/启用/删除请求均携带原 `scriptId`（不碰真实工具库）。逐 RPC 横扫另将 `evolver.project` 的 `data.snapshots[]`（界面直接回传为回滚/恢复标签）与旧核心 `data.pendingReviews[]` 字符串路径归为功能字段；其余 RPC 的回传字段逐项核对见报告表。AE-02 待审批规则正文归入 `content`：`evolver.inspect.pendingReviews[]` 的 `summary`、`principleChanges[]` 的 `title/playbook/trigger/actionText/antiPattern/selfCheck/demotedGuidance`、`changelogBullets[]`、`reportHighlights[]`，以及 `evolver.project` 的 `data.pendingReviews[]`/`data.reviewSummaries[]` 下的 `summary`、`principles[].title`；仍经 `cleanBridgeContent` 遮蔽令牌、密码、私有路径，但不套用 800 字错误截断与 `spawn`/`command failed` 行替换，1068 字正文与含 `spawn(` 的审批动作/触发条件原样保留。AE-03 根 CLI `src/pack/push-check.ts` 调用处识别 SCP `user@host:path`，显示值只保留主机（用户名一律 `***`，不暴露可能为令牌的传输用户名），路径仍独立经共享脱敏；`extractHost` 与认证/超时/主机指纹指导文案从真实传输端点取得主机（`git@github.com:org/repo.git` → `***@github.com:org/repo.git`，指导显示 `github.com`），URL 令牌/密码、查询串、令牌用户名、路径内嵌凭据/邮箱、普通邮箱仍遮蔽；只改本仓调用处，未改共享母版。
-  12. 生产漏斗普通邮箱遮蔽与全出口横扫（fix-207d，派单 207-D，AE-01，先红后绿，红基线 `artifacts/self-check-204/fix-207d/agent-evolver/10-red-baseline-ae01-email.log` 8/8 红，绿日志 `11-green-ae01-email-focused.log` 8/8 绿）：`cleanDetail` 最终共享 `redactPrivateText` 启用 `redactEmails: true, emailPlaceholder: "[邮箱已隐藏]"`，普通邮箱 `alice@example.com`、`bob.smith+tag@corp.example.org`、`user@example.com: note`、URL 路径内嵌邮箱及句末句点邮箱（先以私有标记保护句末句点再交共享线性扫描器，还原句点）统一遮蔽；保持先脱敏后严格 800 字 `…` 截断（占位符自身跨帽也不残留邮箱片段）与幂等。RPC 成功返回 `warnings[]`/`error`/`reason`/嵌套展示文本与 `guardRpcThrows` 拒绝消息同源生效；真实 `createEvolverTools` 成功 `toResult` 与错误 `errorResult` 转录、真实 `syncMethodology` CLI stderr 失败、`autoUpgradeManagedCore` 结果与 failed 状态（`index.server.ts` 的 `console.error` 日志面）、`report-notifications` 真实监视错误日志与对外通知正文（`headline`/`autoHandling`/`needsAction` 经 `cleanBridgeDetail` 后再组装）均无普通邮箱泄露；凭据同时保持 `[REDACTED]`，失败原因与可读文案保留。功能白名单原样保留：`evolver.account-marks` 的 `marks[].email`（及 accountId/reason/markedAt/runId）不改写，仅非功能 `marks[].detail`/`error` 经漏斗脱敏。`cleanBridgeContent` 长展示内容按审计 AE-01 边界保持既有策略（home 路径、不截断、非家目录示例路径保留）；根 CLI 既有邮箱脱敏调用点已核验未改。AE-02 版本对齐：插件子包 `@getpaseo/plugin` 与传递 `@getpaseo/client`/`protocol`/`relay` 精确 `0.22.4`，`package-lock.json` 由 `npm install` 重新生成完整性并由安装树核验，`requirements.paseo` 抬升 `>=0.22.4`，`sync-gates --apply --repos agent-evolver` 同步本仓门禁脚本；根 `package.json`/`package-lock.json` 无 `@getpaseo/*` 依赖保持不动，根与插件版本号均保持 `0.14.2`。
+  12. 生产漏斗普通邮箱遮蔽与全出口横扫（fix-207d，派单 207-D，AE-01，先红后绿，红基线 `artifacts/self-check-204/fix-207d/agent-evolver/10-red-baseline-ae01-email.log` 8/8 红，绿日志 `11-green-ae01-email-focused.log` 8/8 绿）：`cleanDetail` 最终共享 `redactPrivateText` 启用 `redactEmails: true, emailPlaceholder: "[邮箱已隐藏]"`，普通邮箱 `alice@example.com`、`bob.smith+tag@corp.example.org`、`user@example.com: note`、URL 路径内嵌邮箱及句末句点邮箱（先以私有标记保护句末句点再交共享线性扫描器，还原句点）统一遮蔽；保持先脱敏后严格 800 字 `…` 截断（占位符自身跨帽也不残留邮箱片段）与幂等。RPC 成功返回 `warnings[]`/`error`/`reason`/嵌套展示文本与 `guardRpcThrows` 拒绝消息同源生效；真实 `createEvolverTools` 成功 `toResult` 与错误 `errorResult` 转录、真实 `syncMethodology` CLI stderr 失败、`autoUpgradeManagedCore` 结果与 failed 状态（`index.server.ts` 的 `console.error` 日志面）、`report-notifications` 真实监视错误日志与对外通知正文（`headline`/`autoHandling`/`needsAction` 经 `cleanBridgeDetail` 后再组装）均无普通邮箱泄露；凭据同时保持 `[REDACTED]`，失败原因与可读文案保留。功能白名单原样保留：`evolver.account-marks` 的 `marks[].email`（及 accountId/reason/markedAt/runId）不改写，仅非功能 `marks[].detail`/`error` 经漏斗脱敏。`cleanBridgeContent` 长展示内容按审计 AE-01 边界保持既有策略（home 路径、不截断、非家目录示例路径保留）；根 CLI 既有邮箱脱敏调用点已核验未改。AE-02 版本对齐：插件子包 `@getpaseo/plugin` 与传递 `@getpaseo/client`/`protocol`/`relay` 精确 `0.22.4`，`package-lock.json` 由 `npm install` 重新生成完整性并由安装树核验，`requirements.paseo` 抬升 `>=0.22.4`，`sync-gates --apply --repos agent-evolver` 同步本仓门禁脚本；根 `package.json`/`package-lock.json` 无 `@getpaseo/*` 依赖保持不动，该次接入当时未改版本号，现行根/插件/清单/锁文件已统一为 `0.14.3`，发布事实见 REQ-26。
   13. **EMAIL-01 全邮箱形态收敛（派单 215-A，先红后绿，证据 `artifacts/self-check-204/fix-215a/`）**：`paseo-plugin/shared/private-text-redaction.ts` 与 `tests/fixtures/path-redaction-vectors.json` 经 `sync-gates --apply --repos agent-evolver` 同步 213-M 母版（292 条向量），`scripts/sync-shared-redaction.mjs` 重新生成根 `src/generated/private-text-redaction.ts`（一行生成头 + 逐字节同源正文）。`server/core-lifecycle.ts#cleanDetail` 删除本地 `EMAIL_SENTENCE_END`/`EMAIL_DOT_MARK` 窄句点补偿与 `redactCredentialText` 先行预脱敏，改由唯一 `redactPrivateText` 一次完成“结构化凭据 → 整封邮箱（含长本地部/长域名标签）→ 长秘密串 → 800 字严格截断”：`alice@example.com.`/`...`/`-`/`**...**`/反引号/中文紧邻/弯引号/`o'brien@`/`alice!@`/36 与 64 字本地部/40 字域名标签/数字域邮箱首部整封遮为 `[邮箱已隐藏]` 并保留外部标点，绝不再出现 `[REDACTED]@example.com` 半遮；`icon@2x.webp`、`sprite@3x.png`、`assets/icon@2x.png`、`left-pad@1.3.0-rc`、`mypkg@1.2.3-rc.1` 保持可读。根 CLI `src/utils/safe-error-text.ts` 经再生成的 `src/generated` 同源获得同一覆盖与 `<EMAIL>` 占位，800 字边界全段无本地部/域名残片；`marks[].email`（连同 accountId/reason/markedAt/runId/provider.available/provider.reason 白名单）保持原样，仅 `detail`/`error` 等非功能文本脱敏。插件新增 `tests/fix215a-ae-email-redaction.test.ts` 4 条，根新增 `../test/fix215a-root-cli-email-redaction.test.ts` 3 条；旧共享件/旧生成副本上插件 5/6 红（`20-ae-red-old-shared-and-watch.log`）、根 3/3 红（`22-ae-root-red-old-generated.log`），同步重建后插件定向 16/16 绿（`25-ae-green-targeted-plugin.log`）、根定向 9/9 绿（`27-ae-root-green-targeted.log`）。向量计数测试 `tests/d144-redaction.test.ts`/`tests/fix137c-r3-path-vectors.test.ts` 同步为 292。`README.md` 最低 Paseo 版本由历史 `0.20.3+` 对齐为 `0.22.4+`（Z2-211-08）。
 - 验证级别：`auto`
 - 自动化验证：
@@ -423,7 +423,8 @@
   - `tests/ui-browser/verify-ui.mjs` :: `G3-AE-03 deleting a referenced tool keeps its host profile record visible without empty placeholder`
 
 ### REQ-15：派单 218-A 217-M 母版同步、根 POSIX 进程树 SIGKILL 升级、报告监视按来源去重与根 CLI 全出口脱敏
-- 状态：`active`
+- 状态：`retired`
+- 退役原因：历史派单 218-A 的交付已完成并随 v0.14.3（REQ-26）发布；文中 `0.14.2`/217-M/353 向量等为当时记录，不再是现行约束。现行权威母版、向量数与发布基线见 REQ-26，现行脱敏契约见 REQ-11/REQ-26。
 - 来源：用户原始指令（2026-12-24 派单 218-A，依据 `artifacts/self-check-204/final-zero-216-z2.md` Z2-SHARED-01/02/03、AE-Z2-01/02/03）。**未发版**：仅推 `origin dev`，不改 `main`、不打 tag、不改版本号（根与插件保持 `0.14.2`）。
 - 原始需求：插件与根 CLI 同源携带 217-M 共享脱敏母版（353 条向量）并重建根生成件；根 POSIX 同步执行器在根先退出时仍须对首次捕获的 detached 子孙执行 SIGKILL 升级且 finish 不得取消升级；报告监视 `logged` 去重只能在 watch 真正恢复（成功建立 watcher）或 poll 真正恢复时按来源重置，连续 watch 重建失败期间干净扫描仍只记一条日志；根 CLI 顶层 catch、`context.warn`、`emitWarnings` 不得绕过共享脱敏。
 - 验收场景与真实宿主契约：
@@ -447,7 +448,8 @@
   - `../test/fix218a-root-cli-redaction.test.ts` :: `218-A (AE-Z2-03): real dist/cli.js warn-injection path masks private path and email inside run-log failure warnings`
 
 ### REQ-16：派单 220-A 阶段一 进程树 SIGKILL 升级并集、根 CLI init 告警漏斗与同类出口审计
-- 状态：`active`
+- 状态：`retired`
+- 退役原因：历史派单 220-A 阶段一的交付已完成并随 v0.14.3（REQ-26）发布；原“仅改工作树/0.14.2”为历史陈述。现行发布与脱敏基线见 REQ-26，相关回归测试继续保留运行。
 - 来源：用户原始指令（2026-12-24 派单 220-A 阶段一，依据 `artifacts/self-check-204/final-zero-219-z2.md` AE-Z2-01-R1、AE-CLI-01）。**未发版**：仅改 dev 工作树（不提交/不推送/不跑全套门禁），不改版本号（根与插件保持 `0.14.2`）。
 - 原始需求：根 POSIX 同步执行器、插件侧树杀与主线程兜底的 SIGKILL 目标必须是“首次捕获快照 ∪ 根存活时的重扫结果”，PID 与 PGID 分别去重合并，任何情况下不得少于首次捕获；根已退出时使用首次捕获。根 CLI `init` 的调度器告警及所有可能携带外部错误原文的直写 stderr 告警统一经 `context.warn`/共享脱敏漏斗，保留可诊断原因且零私有路径/邮箱原文。
 - 验收场景与真实宿主契约：
@@ -468,7 +470,8 @@
   - `../test/fix220a-ae-cli-init-warning.test.ts` :: `220-A (AE-CLI-01) sweep: the root CLI unknown-signalType stderr warning funnels external evidence keys through redaction`
 
 ### REQ-17：派单 220-A 阶段二 220-M 共享脱敏母版同步、444 向量与真实出口回归
-- 状态：`active`
+- 状态：`retired`
+- 退役原因：220-M/444 向量的历史同步记录已被后续母版取代；现行权威母版 `8d87cd82…`、560 条向量与 v0.14.3 发布事实见 REQ-26。
 - 来源：用户原始指令（2026-12-24 派单 220-A 阶段二；母版 `scripts/templates/private-text-redaction.ts` SHA-256 `f165b1e58d48d12d615c1c962edf95b7eced7a9c81a1ac86a1777e596f0538c1`、`path-redaction-vectors.json` SHA-256 `a711ddcb77c17fcc26e9d98e3f03a8eb8e0c25cb9e3adfa9ba451062ae4a0761` 共 444 条）。**未发版**：仅推 `origin dev`，不改 main/tag/版本号（根与插件保持 `0.14.2`）。
 - 原始需求：五仓同步 220-M 共享脱敏母版与 444 条向量并重建生成副本；插件 `cleanBridgeDetail` 与根 CLI `redactCliErrorText` 等真实生产出口对引号内含 @、域字面量、中文后缀保留“优化”、`.mov` 真 TLD 遮蔽、`clip@2x.mov` 资源名保留给出精确且幂等输出；旧 217-M 副本先红后同步转绿。
 - 验收场景与真实宿主契约：
@@ -483,7 +486,8 @@
   - `tests/d144-redaction.test.ts` :: `D144: all 560 synced shared vectors satisfy mustNotContain/mustContain/idempotence`
 
 ### REQ-18：派单 224-A 阶段一 POSIX 核心操作树按首次快照全量确认退出（AE-01）
-- 状态：`active`
+- 状态：`retired`
+- 退役原因：历史派单 224-A 阶段一的交付已完成并随 v0.14.3（REQ-26）发布；原“未发版/0.14.2”不再适用。进程树相关回归继续保留，现行发布基线见 REQ-26。
 - 来源：用户原始指令（2026-12-24 派单 224-A 阶段一，依据 `artifacts/self-check-204/final-zero-224-z2.md` AE-01）。**未发版**：仅改 dev 工作树（不提交/不推送/不跑全套门禁），不改版本号（根与插件保持 `0.14.2`）。
 - 原始需求：`paseo-plugin/server/core-lifecycle.ts` `stopTree` 在 POSIX 上不得以“根进程组已退出”作为跳过 SIGKILL 升级的条件。SIGTERM 后在宽限期内等待首次快照中的全部 PID/PGID 退出；仍有存活则对“首次快照 ∪ 根存活时的重扫”发 SIGKILL，再确认全部退出，否则抛 `LifecycleStopError`；全部及时退出时不额外等待。横扫本仓其他终止进程入口确认无同类门控。
 - 验收场景与真实宿主契约：
@@ -502,7 +506,8 @@
   - `tests/fix220a-posix-escalation-union.test.ts` :: `AE-Z2-01-R1 plugin wiring: both adapters use only terminateAsync from the single shared implementation`
 
 ### REQ-19：派单 224-A 阶段二 224-M 共享脱敏母版精准同步（475 向量）与根生成副本重建
-- 状态：`active`
+- 状态：`retired`
+- 退役原因：224-M/475 向量为历史同步记录，已被后续权威母版取代；现行母版/向量/发版基线见 REQ-26。
 - 来源：用户原始指令（2026-12-24 派单 224-A 阶段二，承接阶段一验收与主控对 224-M 母版安全契约的最终裁决）。**未发版**：仅提交并推送 `origin dev`，不改 main/tag/版本号（根与插件保持 `0.14.2`），不安装/重载插件。
 - 原始需求：只操作 agent-evolver 与 antigravity-accounts，经 `node scripts/sync-gates.mjs --apply --repos agent-evolver,antigravity-accounts` 精准同步 2026-12-24 回写的 224-M 共享母版（475 条向量）到两仓，不得全局 apply、不得改顶层 `scripts/` 或母版本体；本仓同步插件副本与向量夹具，并通过 `npm run build` 的 `scripts/sync-shared-redaction.mjs` 重建根生成副本与构建产物。同步后两仓既有真实诊断/通知/CLI 脱敏出口与新增向量继续精确且幂等，测试计数/标题随 475 条向量更新；两仓各自跑全套门禁全绿后普通提交并推送 `origin dev`。
 - 验收场景与真实宿主契约：
@@ -518,7 +523,8 @@
   - `../test/fix218a-root-cli-redaction.test.ts` :: `220-M regressions under the 560-vector 229-1 master: root CLI redactCliErrorText masks quoted-@, domain-literal, glued Chinese-suffix and .mov exactly while allowed P2 coordinates stay readable`
 
 ### REQ-20：派单 228-A 阶段一 私有网络标识后置脱敏、报告轮询去重恢复与移动紧凑宿主验收
-- 状态：`active`
+- 状态：`retired`
+- 退役原因：历史派单 228-A 阶段一的交付已完成并随 v0.14.3（REQ-26）发布；文中当时未发版、0.14.2 与临时替代实现均为历史背景。现行脱敏与发布基线见 REQ-11/REQ-26，本轮插件后台会话/通知恢复由 REQ-27 续接。
 - 来源：用户原始指令（2026-12-24 派单 228-A 阶段一，依据 `artifacts/self-check-204/final-zero-227-z2.md` AE-R1/R2/R3/R4）。**阶段一当时未发版、未提交、未推送**：仅改 `agent-evolver` 工作树（已随阶段二合并普通提交并推送 `origin dev`、仍保持 0.14.2，见 REQ-21），阶段一不改 `scripts/`/共享脱敏母版副本/向量夹具/local-daemon 连接器副本、不改版本号/main/tag、不安装或重载插件；PEM 整块脱敏核心由并行 228-M 在顶层母版根治，已由阶段二精准同步 228-M 后生效并在真实出口补齐端到端回归（见 REQ-21）。
 - 原始需求：根 CLI 顶层 catch、`context.warn`、同步/进化告警与插件统一错误详情 `cleanDetail` 在共享漏斗（路径/凭据/整封邮箱）之后必须继续遮蔽私有内网域名与私网/链路本地/ULA 地址，绝不能先改内网域名导致邮箱本地部泄露；公开回滚原因进入 pack manifest/项目公开文件前同样必须先整封遮邮箱再遮内网标识；报告监听 `poll` 失败后在无新报告/游标已追平的干净扫描恢复时重新武装同错日志，watch 与 `rate_limited` 口径不变；真实浏览器门禁忠实覆盖 Paseo 0.22.4 紧凑底抽屉/安全区/软键盘内边距与窄屏可用性。
 - 验收场景与真实宿主契约：
@@ -544,7 +550,8 @@
   - `tests/ui-browser/verify-ui.mjs` :: `228-A AE-R4 mobile: simulated soft-keyboard inset shrinks the bottom sheet and keeps the focused Confirm input visible and operable`
 
 ### REQ-21：派单 228-A 阶段二 228-M 母版精准同步（487 向量）、IPv6 域字面量邮箱边界与 PEM 整块端到端回归（历史记录；母版/向量与边界代码已由 229-1/REQ-23 取代）
-- 状态：`active`
+- 状态：`retired`
+- 退役原因：标题已注明历史记录；228-M/487 向量已由后续 229-1 与现行权威母版 `8d87cd82…`/560 向量（REQ-26）取代，不再作为现行验收约束。
 - 来源：用户原始指令（2026-12-24 派单 228-A 阶段二，承接主控阶段一审 diff 验收与边界补丁；228-M 已落盘并通过 8/8 套母版自测）。**未发版**：仅提交并推送 `origin dev`，不改版本号（根与插件保持 `0.14.2`）、不改 main/tag、不安装或重载插件、不改顶层 `scripts/` 或其他 8 仓。
 - 原始需求：补齐 `isEmailAdjacent` 对 RFC 风格带标签 IPv6 域字面量（`alice@[IPv6:fe80::1]`、`alice@[IPv6:fc00::1]` 等）的识别，杜绝 `publish.ts` 共享漏斗前的网络边界守卫改写邮箱域字面量导致整封遮蔽失效；仅精准同步 `agent-evolver`、`antigravity-accounts` 两仓的 228-M 共享母版（PEM 私钥整块脱敏 + 487 向量 + `local-daemon-connection` SDK 诊断日志默认 `pathMode:"all"`），重建各自生成件，并按 487 条更新硬编码计数与标题；补齐真实出口的合成 PEM 闭合（含 `<32` 字末行）/未闭合截断块端到端回归；两仓全量门禁与测试全绿后提交推送 `origin dev`。
 - 验收场景与真实宿主契约：
@@ -567,7 +574,8 @@
   - `tests/evolver-bridge.test.ts` :: `production CLI lookup ignores plugin-adjacent dist but allows an explicit development source`
 
 ### REQ-22：派单 229-2 子进程树终止整体重设计（唯一规范实现、只追加集合、未确认显式上报）
-- 状态：`active`
+- 状态：`retired`
+- 退役原因：历史派单 229-2 的交付经 246-R85 加固并随 v0.14.3（REQ-26）发布；原“未发版/0.14.2”为历史陈述，相关回归继续保留，现行发布基线见 REQ-26。
 - 来源：用户原始指令（2026-12-24 派单 229-2；审核 `redesign-229/review-229-2-and-5.md`、`review-229-2-r2.md`、`review-229-2-r3.md`）。**未发版**：仅改 dev 工作树，不提交、不推送、不重载插件，根/插件保持 `0.14.2`；新脱敏母版同步待主控另行通知。
 - 原始需求：取消、超时、溢出、父进程死亡或插件卸载必须终止本插件/核心 CLI 启动的整棵进程树；只有一份实现，目标集合只追加不替换，是否升级与是否成功只看集合内已核验目标是否全部消失（zombie 按已消失），根状态不参与裁决；未确认必须显式上报，不得吞成普通超时/取消或假成功。
 - 验收场景与真实宿主契约：
@@ -599,7 +607,8 @@
 - 手动/真机验证范围与最近实测：2026-12-25 Windows 本机真实三层 `.bat`/cmd.exe 超时、直接子进程超时/取消、`runCli` detached 孙超时与 abort、`childOutput` 安装/卸载/取消/overflow 与 `dispose` 中止均已定向实测（证据 `redesign-229/impl-229-2/evidence/`，不入 Git）；真实 Linux A–D 四场景由主控在 cage 连跑 12/12，r3 后 8/8 且夹具启动失败零残留；最新仓库接入后的 Linux cage 命令待主控复跑。已知边界：POSIX 两次观察间 fork+setsid+父退+被收养不可恢复血缘；PID 快照到发信号微窗口及 ±2s 容差内复用；非 zombie 不可杀者报 `targets_alive`；Windows `/T` 仅枚举调用时活父子链，脱离者可能残留；正常退出不新增清理；进程硬杀/重启不恢复旧事务。
 
 ### REQ-23：派单 229-1 最终脱敏母版（560 向量）与 AE 声明式网络脱敏接入
-- 状态：`active`
+- 状态：`retired`
+- 退役原因：229-1 当时记录的 `70c3f6ab…` 母版与 0.14.2 基线已被后续权威母版 `8d87cd82…`（同为 560 向量）与 v0.14.3（REQ-26）取代；声明式网络契约仍由保留回归与 REQ-26 验证。
 - 来源：用户原始指令（2026-12-25 派单 229-2 阶段二放行；实施依据 `artifacts/self-check-204/redesign-229/impl-229-1/IMPLEMENTATION-229-1.md` §5、§7.2 及审核通过的 R85 229-2 接入）。**未发版**：仅普通提交并推送 `origin/dev`，根/插件保持 `0.14.2`，不改 `main`/tag、不安装或重载插件；新母版只经 `sync-gates --apply --repos agent-evolver` 精准写入本仓，顶层 `scripts/` 与其他仓库未触碰。
 - 原始需求：把最终 229-1 母版（`70c3f6ab…`、1,689 行/76,101 B）与 560 条共享向量（`dcb110af…`）同步进 AE，并删除 228-A 自建的内网 pre/post 实现，根 CLI 错误出口、根公开回滚原因与插件核心错误出口统一改用共享母版的声明式 `network` 策略；SCP 诊断改用结构化“只显示主机”格式化，旧的独立 collector 本轮保留为明确待办；重建根生成件与 `dist/`，更新受影响测试/计数/文档但不得删减或弱化隐私 `mustNotContain` 断言。
 - 验收场景与真实宿主契约：
@@ -632,7 +641,8 @@
   - `../test/push-check.test.ts` :: `229-1 U7 redactRemoteText formats SCP remotes as structured host-only and never surfaces username or path`
 
 ### REQ-24：派单 246-R85 独立审查 AE 自身必修修复与低风险加固
-- 状态：`active`
+- 状态：`retired`
+- 退役原因：246-R85 的历史交付已随 v0.14.3（REQ-26）发布并并入现行回归；原“未发版/0.14.2”仅为历史记录，现行基线见 REQ-26。
 - 来源：用户原始指令（2026-12-25 派单 246-R85，依据 `artifacts/self-check-204/redesign-229/review-r85-diff.md`）。**未发版**：仅改 `agent-evolver` 工作树并普通提交推送 `origin/dev`，根/插件保持 `0.14.2`，不改 `main`/tag、不安装或重载插件。**不改共享脱敏母版/向量、不运行 `sync-gates --apply`**（顶层母版已被 239-R76 更新，待复审归零后由主控统一同步）。
 - 原始需求：修净 AE 可自行修复的两项必修并落实低风险测试/安全加固；`[修复引入-1] alice@fd12:3456:789a::1` 由主控在共享母版统一根治，AE 严禁加本地 regex 补丁或私改母版，本轮不处理且不宣称已修。
 - 验收场景与真实宿主契约：
@@ -661,7 +671,8 @@
   - `tests/fix229b-tree-termination.test.ts` :: `229-2 core-lifecycle childOutput：Unconfirmed 映射 LifecycleStopError 显式拒绝，不进入成功回执分支`
 
 ### REQ-25：派单 246-R85 归零复审 r2 唯一残留必修（SCP/URL 主机 token 的共享母版凭据语义闸）
-- 状态：`active`
+- 状态：`retired`
+- 退役原因：246-R85 r2 的历史交付已随 v0.14.3（REQ-26）发布并并入现行回归；原“版本保持 0.14.2/未发版”仅为历史记录，现行基线见 REQ-26。
 - 来源：用户原始指令（2026-12-25 派单 246-R85 r2，依据 `artifacts/self-check-204/redesign-229/review-r85-diff-r2.md`：`[必修-2]` 与三条建议已关闭，AE 自身仅剩首轮 `[必修-1]` 的纯 LDH 凭据形主机 token 残留）。仅改 `agent-evolver`，版本保持 `0.14.2`；**未修改共享脱敏母版/560 向量、未运行 `sync-gates --apply`、未发版/安装重载**。
 - 原始需求：在不自写平行凭据正则、不开启 network 误杀合法内网域名/IP 的前提下，彻底封堵由合法 LDH 字符拼成的已知凭据形状主机在 SCP 主机位置与 URL host 场景穿透根/插件输出。
 - 验收场景与真实宿主契约：
@@ -702,6 +713,48 @@
   - `../test/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R2): private hosts and IPv4/IPv6 identifiers away from e-mails are still masked whole`
   - `tests/fix228a-ae-redaction.test.ts` :: `229-1 (原228-A AE-R1 plugin): cleanBridgeDetail masks internal domains and private addresses via declared shared policy after whole e-mails`
 
+### REQ-27：R118（240-F5 独立终审）工具库路径边界、零泄露硬门禁、Windows 8.3 Git 路径与并发/恢复状态机一轮根治
+- 状态：`active`
+- 来源：用户原始指令（2026-12-25 派单 R118，依据 `artifacts/final-audit-240-f5/report-240-F5.md` 的 3 项必修、8 项建议与可选 W1/W2/W4）。在隔离分支 `fix/r118-ae-audit` 基于 `6ed352a45d9df0eba2214788ab8d91a9a6c914d5` 先红后绿；不改版本号/根与插件 `package.json`/锁文件/插件清单、不触碰共享脱敏母版生成件或模板、不改 R100 的畸形 URL 校验/清洗区域，仅推该独立分支。
+- 原始需求：消除工具经验库标识符路径穿越、Windows 个人路径紧邻 `=` 或中文时绕过零泄露门禁、Windows 8.3 短工作树导致 `gitIndexTreeOid` 失败三项高危缺陷，并根治锁超时私有路径泄露、JSONL 残行拼接、项目/全局待回滚残留、活跃恢复快照误删、插件后台会话跨 home 串扰、自动升级写门禁 check-then-act 竞态、报告 watcher 启动瞬态失败永久停摆以及需求档案过期状态。
+- 验收场景与真实宿主契约：
+  1. **M1 工具库标识符与目录约束**：`src/tool-library/types.ts` 的 `isValidToolLibraryId`（小写 kebab 正则）是 store 唯一权威校验；toggle/delete/record 与 list/lookup 对 tool/script/host id 统一拒绝 `..`、`/`、`\`、盘符、点号、下划线、首尾/连续连字符、控制字符与空串。所有落盘/删除路径先经 `resolveContainedPath` 断言仍在 `tool-library/{tools,hosts}` 或工具 `scripts/` 内；删除脚本前复验 `isSafeScriptFileName(removed.file)`。CLI handler、插件 RPC zod schema、MCP/agent 工具桥接与 store 同样拒绝非法 id，且不创建提交、不改写/删除 staging 外文件。
+  2. **M2 零泄露路径门禁**：共享 `PERSONAL_PATH_PATTERNS` 的 Windows 盘符规则不依赖空白/引号前缀（仅排除紧邻 ASCII 字母，避免误伤 `https://` 等协议）；`set ROOT=C:\Users\alice\...`、`放在D:\...`、`路径：E:/...`、`file:///C:/...`、JSON/命令赋值与中文/标点紧邻形态均由 `LEAK_PERSONAL_PATH` 拦截。全局 lint、项目 lint 与工具库 lint 共用同一规则；工具手册、`tool.json` 与脚本正文全部受检，非法记录零落盘、零 `chore(tool-library)` 自动提交，正常协议 URL 与干净合成记录仍通过。
+  3. **M3 Windows 8.3 长短路径统一**：`gitIndexTreeOid` 在计算相对 `--git-dir` 前用 `fs.realpathSync.native` 规范化工作树与 Git 返回的 `gitDir`（失败回退绝对 resolve），并对深层 `TEMP` 的短名 `ADMINI~1` 与规范长路径别名均得到与 `gitTreeOid(HEAD)` 相同的树 OID；默认 8.3 `TEMP` 下 `test/safe-rule-connection.test.ts` 实测通过。
+  4. **S1 锁超时安全出口**：`lockTimeoutError` 不再包含绝对锁路径（仅固定英文摘要、持有 PID/时间与白名单错误码）；`stagedWrite` 将 `withPackWriteLock` 外层等待/获取异常映射为安全中文摘要+白名单 errno；真实 `tool-library record` 在锁被持有 30 秒超时后返回非零 JSON，stdout/stderr 均无 home、锁路径或盘符绝对路径。
+  5. **S2 JSONL 尾部修复**：`appendJsonl` 写入前检测现有文件最后字节，缺换行时先补 `\n` 再写新记录；残尾+下一条合法记录可被 `readJsonl` 完整读回，后续追加不产生额外空行。
+  6. **S3 回滚状态机**：项目路径任意成功落地的回滚无条件清除 `pending-rule-rollback.json`；全局路径在 `result.result` 成功时清除 `pending.rollback`（不要求 target 相同）。回归覆盖 pending A 存在时显式成功回滚 B，B 生效而 A 不被重滚，下一次自动同步不以 A 触发 AI 恢复或改变 HEAD。
+  7. **S4 恢复快照保留**：`prunePackRecoveries(cwd, now, pendingPathsOrKeepIds)` 支持直接读取 pending 存储，保留 pull/connection/rollback 三处 recoveryId 引用的 Git 恢复 ref 与 DATA ref；缺失 DATA ref 的单条跳过且不中断其余过期清理，真正无引用过期快照仍被清理。reconcile 调用传入实际 `paths`。
+  8. **S5/S6/S7 插件并发与恢复**：`createBackgroundSession` 以规范化数据 home+已解析 CLI 为作用域保存 active/latest，status(opts) 对不匹配 home 返回 idle，跨 home 可并行且完成互不覆盖，异常用发起时捕获 opts 脱敏；`createCoreWriteGate` 提供原子共享租约 `acquire` 与排他屏障 `withUpgrade`，写 RPC/agent 工具在整个兼容探测和 CLI 生命周期持租约，后台长操作由运行回调持续持租约，自动升级/手动安装/卸载等待既有租约排空并阻断新写；报告 watcher 对无 errno 的普通读取失败同样按 5s/15s/45s/60s 有界退避，两次瞬态失败后第三次成功可绑定并发送新报告通知，SyntaxError/ZodError 保持确定性停止。
+  9. **S8/W2 文档与门禁一致性**：被后续派单/发版取代的 REQ-15..25 标记 `retired` 并写明退役原因/取代关系；REQ-11 第 9/10/12 条旧母版摘要、向量数或历史版本陈述更新为引用 REQ-26 当前事实；新增本 REQ-27 及测试绑定。`check-requirements` 对 active 条目仍写旧版本、旧共享母版 SHA-256 或“历史未发布/只在工作树保留”陈述给出显著 WARN（不阻断 PASS），真实档案无漂移告警；`check-docs` 在双包仓校验根/插件版本、`shared/version.ts`、清单 description 前缀、两份 lock 顶层与 package 根 version，以及 README/OVERVIEW 的 Paseo 下限与 `requirements.paseo` 一致。
+  10. **W1/W4 可选安全加固**：POSIX 上 `writeFileAtomic` 未显式传 mode 时继承并精确恢复已存在普通文件的权限位（0600 覆盖后仍为 0600）；插件 CLI 子进程被停止时优先输出权威原因（overflow→“输出超出限制”、timeout→“执行超时”、abort→“执行已取消”），非敏感 stderr 仅作有界可选后缀，不再把输出超限误报为超时。
+  11. **根测试夹具可复现性配套（240-F5 §1 非产品必修建议）**：`test/safe-rule-connection.test.ts`、`test/wave12a.test.ts`、`test/v060-transactions-contracts.test.ts` 的进程内 git 与机器全局配置隔离（空 `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_NOSYSTEM=1`），raw fixture git 显式启用 Windows `core.longpaths=true`；`test/wave12a.test.ts`、`test/v060-core-integrity.test.ts`、`test/v070-unattended-safety.test.ts` 与事务夹具的临时根先经 `fs.realpathSync.native` 展开 8.3 别名，使注入 fs 失败的目标路径与产品规范化路径一致。此为测试环境封闭，不弱化断言、不绕过产品 `gitIndexTreeOid` 修复。
+- 验证级别：`auto`
+- 自动化验证：
+  - `../test/r118-audit-hardening.test.ts` :: `R118 M1: strict kebab identifiers are enforced by store read, toggle and delete paths`
+  - `../test/r118-audit-hardening.test.ts` :: `R118 M1: traversal host/tool/script payloads never read, rewrite or delete outside the pack`
+  - `../test/r118-audit-hardening.test.ts` :: `R118 M2: personal Windows drive paths are caught after =, CJK, punctuation and file URLs`
+  - `../test/r118-audit-hardening.test.ts` :: `R118 M2: tool-library record blocks both bypasses with zero live writes and zero auto-commit`
+  - `../test/r118-audit-hardening.test.ts` :: `R118 M3: gitIndexTreeOid canonicalizes an 8.3 short working tree and deep path`
+  - `../test/r118-audit-hardening.test.ts` :: `R118 S1: file-lock timeout error carries no absolute lock path`
+  - `../test/r118-audit-hardening.test.ts` :: `R118 S1: tool-library CLI record timeout emits safe JSON and never leaks the lock path`
+  - `../test/r118-audit-hardening.test.ts` :: `R118 S2: appendJsonl isolates a new record from a non-newline-terminated partial tail`
+  - `../test/rollback-sync-model.test.ts` :: `R118 S3: a successful global rollback clears stale pending for another target and the next sync does not replay it`
+  - `../test/rollback-sync-model.test.ts` :: `R118 S3: a successful project rollback clears a pending record aimed at a different target`
+  - `../test/r118-audit-hardening.test.ts` :: `R118 S4: prunePackRecoveries keeps all pending-referenced refs and skips an entry with missing DATA`
+  - `../test/r118-audit-hardening.test.ts` :: `R118 W1: writeFileAtomic preserves existing POSIX 0600 mode on overwrite`
+  - `tests/r118-audit-hardening.test.ts` :: `R118 M1: tool-library RPC and tool record schemas reject traversal and non-kebab IDs`
+  - `tests/r118-audit-hardening.test.ts` :: `R118 M1: thin bridge rejects bad IDs before spawning any CLI`
+  - `tests/r118-audit-hardening.test.ts` :: `R118 S5: background sessions isolate home/cli state, allow cross-home concurrency, and sanitize with captured opts`
+  - `tests/r118-audit-hardening.test.ts` :: `R118 S6: an upgrade drains in-flight shared leases and blocks new writers until it finishes`
+  - `tests/fix4-plugin-write-gate.test.ts` :: `PL-F4: index.server wires the upgrade state machine into the write gate`
+  - `tests/r118-audit-hardening.test.ts` :: `R118 S7: two transient startup read failures back off and recover to deliver the report notification`
+  - `tests/r118-audit-hardening.test.ts` :: `R118 S7: deterministic schema errors remain fatal instead of spinning forever`
+  - `tests/r118-audit-hardening.test.ts` :: `R118 W4: CLI output overflow reports 输出超出限制 rather than 执行超时`
+  - `tests/r118-audit-gates.test.ts` :: `R118 W2: check-docs rejects single-source drift in plugin version, version.ts, manifest description, lockfiles and README floor`
+  - `tests/r118-audit-gates.test.ts` :: `R118 S8: check-requirements warns when active entries drift from current version or shared-master hash`
+  - `tests/r118-audit-gates.test.ts` :: `R118 S8: the real REQUIREMENTS ledger retires superseded dispatch entries and has no active drift warnings`
+
 ## 非目标与显式取舍
 
 - 本插件只操作本机守护进程；其他设备通过规则仓库获取更新，不向其他主机派发同步（OVERVIEW 明示）。
@@ -710,6 +763,8 @@
 - 本次 51-D 仅推 dev，不发版、不改版本号/清单版本前缀、不动 main、不打 tag、不安装/重载插件或重启 Paseo。
 
 ## 需求变更记录
+
+- `2026-12-25`（派单 R118，基线 `6ed352a4` / 根与插件 v0.14.3，仅独立分支 `fix/r118-ae-audit`）：新增 REQ-27，根治 240-F5 终审 3 必修（M1 工具库 ID 路径穿越、M2 Windows 盘符路径邻接绕过、M3 Windows 8.3 短路径 Git 索引树）与 8 建议（S1 锁超时脱敏、S2 JSONL 残尾修复、S3 项目/全局回滚 pending 清理、S4 pending 恢复快照保留、S5 插件后台会话按 home/CLI 隔离、S6 自动升级读写租约屏障、S7 报告 watcher 启动退避恢复、S8 需求档案清理）及 W1/W2/W4 可选加固；REQ-15..25 历史派单统一标记 `retired` 并注明取代关系，REQ-11 旧母版摘要/历史版本陈述改为引用 REQ-26 现行事实；新增根/插件先红后绿回归与门禁自测，详见 `artifacts/work-240-ae-r118/report-240-AE-r118.md`（不入 Git）。
 
 - `2026-12-24`（派单 228-A 阶段二，基线 dev `8a4dff1` / 根与插件 v0.14.2，两仓普通提交并推送 `origin dev`，不改版本号/不发版/不安装重载插件/不改顶层 `scripts/` 或其他 8 仓）：新增 REQ-21，清除 REQ-20 与阶段一记录中的 PEM 暂留说明。`isEmailAdjacent` 正则改为 `/@(?:\[(?:IPv6:)?|(?:[A-Za-z0-9_-]+\.)*)$/i`，旧谓词对 `alice@[IPv6:fe80::1]` 红（1 fail）→新谓词绿，`publish` 与插件回归均整封邮箱。`sync-gates --apply --repos agent-evolver,antigravity-accounts` 精准同步 228-M（模板 `13a1fb26…`、487 向量 `a494b1f3…`）；根 `npm run build` 重建生成件 `a50b0400…` 与 `dist/` 且 `sync-shared-redaction --check` PASS。新增根/插件 PEM 端到端测试各 2 条，真实 `dist/cli.js` 顶层 catch、`context.warn` 与 `cleanDetail` 闭合（12 字 `<32` 末行）/未闭合截断块全部整块遮蔽、零泄漏且幂等。向量计数测试 475→487 同步更新（`d144`、`fix137c-r3`、`fix218a-ae-email`、根 `fix218a-root-cli-redaction`），`REQUIREMENTS.md` active 绑定同步；全套门禁与全量测试结果见 `artifacts/self-check-204/fix-228a/report-228a-stage2.md`。
 

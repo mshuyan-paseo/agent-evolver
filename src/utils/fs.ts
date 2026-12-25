@@ -71,7 +71,28 @@ export function writeFileAtomic(filePath: string, content: string | Buffer, mode
     `.tmp-${path.basename(filePath)}-${process.pid}-${crypto.randomBytes(4).toString("hex")}`
   );
   try {
-    fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode });
+    // R118 W1: on POSIX an existing file's mode survives an atomic overwrite
+    // unless the caller supplied an explicit mode. Passing undefined to
+    // writeFileSync would otherwise create the temp inode with 0666 & ~umask
+    // (for example widening a private 0600 state file to 0644).
+    let effectiveMode = mode;
+    let preserveMode: number | undefined;
+    if (mode === undefined && !isWindows()) {
+      try {
+        const existing = fs.lstatSync(filePath);
+        if (existing.isFile()) {
+          preserveMode = existing.mode & 0o777;
+          effectiveMode = preserveMode;
+        }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+      }
+    }
+    fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode: effectiveMode });
+    // writeFileSync's mode is filtered by umask; chmod restores the exact
+    // pre-existing permission bits (including group/other bits the caller set).
+    if (preserveMode !== undefined) fs.chmodSync(tmpPath, preserveMode);
     if (opts?.fsync) {
       const fd = fs.openSync(tmpPath, "r+");
       try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
@@ -135,7 +156,27 @@ export function writeJsonAtomic(filePath: string, obj: unknown, opts?: AtomicWri
 
 export function appendJsonl(filePath: string, record: unknown): void {
   ensureDir(path.dirname(filePath));
-  fs.appendFileSync(filePath, `${JSON.stringify(record)}\n`, "utf8");
+  // R118 S2: a crash/disk-full can leave the last physical line without a
+  // trailing newline. Appending directly would glue the next JSON record to
+  // that torn tail, making readJsonl drop the NEW valid record with the old
+  // malformed line. Inspect the final byte and insert a separating newline.
+  let separator = "";
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size > 0) {
+      const fd = fs.openSync(filePath, "r");
+      try {
+        const last = Buffer.alloc(1);
+        const read = fs.readSync(fd, last, 0, 1, stat.size - 1);
+        if (read > 0 && last[0] !== 0x0a) separator = "\n";
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  fs.appendFileSync(filePath, `${separator}${JSON.stringify(record)}\n`, "utf8");
 }
 
 export function readJsonl<T>(filePath: string): T[] {

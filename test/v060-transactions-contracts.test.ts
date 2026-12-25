@@ -45,8 +45,25 @@ function data(file: string) {
 }
 
 function fixture(t: TestContext) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "evolver-v060-transactions-"));
+  // R118: canonical root + process-local git isolation so in-process product
+  // helpers do not inherit machine-global safe.bareRepository=explicit or an
+  // 8.3 TEMP alias.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "evolver-v060-transactions-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const savedGit = new Map<string, string | undefined>();
+  for (const key of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TEMPLATE_DIR", "GIT_ALLOW_PROTOCOL"]) {
+    savedGit.set(key, process.env[key]);
+  }
+  process.env.GIT_CONFIG_GLOBAL = path.join(root, "isolated-git-config");
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  process.env.GIT_TEMPLATE_DIR = "";
+  process.env.GIT_ALLOW_PROTOCOL = "file";
+  t.after(() => {
+    for (const [key, value] of savedGit) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
   const home = path.join(root, "home");
   const paths = resolvePaths({ homeDir: home, evolverHome: path.join(home, "custom evolver") });
   const config = createDefaultConfig(paths, { detectRunner: false });

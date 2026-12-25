@@ -179,6 +179,74 @@ else {
   }
 }
 
+// ---- Check 3 (R118 W2): all release metadata sources must agree ----
+// A single-file drift (plugin package.json, shared/version.ts, manifest
+// description, either lockfile, or the documented Paseo floor) used to pass
+// silently because only the root package version was inspected for dual repos.
+if (dual) {
+  const rootPkgPath = join(repoRoot, 'package.json');
+  if (!existsSync(rootPkgPath)) errors.push('version drift: root package.json missing');
+  else {
+    try {
+      const rootPkg = readJson(rootPkgPath);
+      if (rootPkg.version !== pkg.version) {
+        errors.push(`version drift: paseo-plugin/package.json version ${pkg.version} != root package.json version ${rootPkg.version}`);
+      }
+    } catch (error) { errors.push(`version drift: root package.json unreadable: ${error.message}`); }
+  }
+  const versionTsPath = join(opts.pluginDir, 'shared', 'version.ts');
+  if (!existsSync(versionTsPath)) errors.push('version drift: shared/version.ts missing');
+  else {
+    const match = /export\s+const\s+pluginVersion\s*=\s*["']([^"']+)["']/.exec(readFileSync(versionTsPath, 'utf8'));
+    if (!match) errors.push('version drift: shared/version.ts pluginVersion export missing');
+    else if (match[1] !== pkg.version) {
+      errors.push(`version drift: shared/version.ts pluginVersion ${match[1]} != paseo-plugin/package.json version ${pkg.version}`);
+    }
+  }
+  const description = typeof manifest.description === 'string' ? manifest.description : '';
+  const manifestVersion = /^v(\d+\.\d+\.\d+)\s*·/.exec(description);
+  if (!manifestVersion) errors.push('version drift: paseo-plugin.json description prefix missing (expected vX.Y.Z ·)');
+  else if (manifestVersion[1] !== pkg.version) {
+    errors.push(`version drift: paseo-plugin.json description prefix v${manifestVersion[1]} != paseo-plugin/package.json version ${pkg.version}`);
+  }
+  const checkLock = (label, lockPath) => {
+    if (!existsSync(lockPath)) { errors.push(`version drift: ${label} missing`); return; }
+    try {
+      const lock = readJson(lockPath);
+      if (lock.version !== pkg.version) {
+        errors.push(`version drift: ${label} version ${String(lock.version)} != paseo-plugin/package.json version ${pkg.version}`);
+      }
+      const rootLockVersion = lock.packages?.['']?.version;
+      if (rootLockVersion !== pkg.version) {
+        errors.push(`version drift: ${label} packages[""].version ${String(rootLockVersion)} != paseo-plugin/package.json version ${pkg.version}`);
+      }
+    } catch (error) { errors.push(`version drift: ${label} unreadable: ${error.message}`); }
+  };
+  checkLock('root package-lock.json', join(repoRoot, 'package-lock.json'));
+  checkLock('paseo-plugin/package-lock.json', join(opts.pluginDir, 'package-lock.json'));
+  const paseoFloor = manifest.requirements?.paseo;
+  if (typeof paseoFloor !== 'string' || !/^>=\d+\.\d+\.\d+$/.test(paseoFloor)) {
+    errors.push(`Paseo floor drift: paseo-plugin.json requirements.paseo missing or invalid (${String(paseoFloor)})`);
+  } else {
+    const floorVersion = paseoFloor.slice(2);
+    const readmePath = join(repoRoot, 'README.md');
+    if (!existsSync(readmePath)) errors.push('Paseo floor drift: README.md missing');
+    else {
+      const match = /要求\s*Paseo\s*`?v?(\d+\.\d+\.\d+)`?/.exec(readFileSync(readmePath, 'utf8'));
+      if (!match) errors.push('Paseo floor drift: README.md does not declare the required Paseo version');
+      else if (match[1] !== floorVersion) {
+        errors.push(`README.md Paseo floor ${match[1]} != paseo-plugin.json requirements.paseo ${paseoFloor}`);
+      }
+    }
+    if (existsSync(overviewPath)) {
+      const match = /运行底线\s*`?(>=\d+\.\d+\.\d+)`?/.exec(readFileSync(overviewPath, 'utf8'));
+      if (match && match[1] !== paseoFloor) {
+        errors.push(`OVERVIEW.md Paseo floor ${match[1]} != paseo-plugin.json requirements.paseo ${paseoFloor}`);
+      }
+    }
+  }
+}
+
 const id = manifest.id ?? pkg.name ?? opts.pluginDir;
 if (errors.length) {
   if (opts.json) console.log(JSON.stringify({ status: 'FAIL', pluginDir: opts.pluginDir, errors }, null, 2));

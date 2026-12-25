@@ -19,8 +19,26 @@ import { copyDirAtomic, extractManagedBlockBody, removeManagedBlock, upsertManag
 import { withFileLockSync } from "../dist/utils/lock.js";
 
 function fixture(t: { after(fn: () => void): void }): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "evolver-wave12a-"));
+  // R118: canonicalize the fixture root (native realpath expands an 8.3 TEMP
+  // alias such as ADMINI~1) and isolate in-process git from machine-global
+  // settings (for example safe.bareRepository=explicit), matching other root
+  // suites so these tests exercise product behavior rather than host config.
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "evolver-wave12a-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const savedGit = new Map<string, string | undefined>();
+  for (const key of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TEMPLATE_DIR", "GIT_ALLOW_PROTOCOL"]) {
+    savedGit.set(key, process.env[key]);
+  }
+  process.env.GIT_CONFIG_GLOBAL = path.join(dir, "empty-git-config");
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  process.env.GIT_TEMPLATE_DIR = "";
+  process.env.GIT_ALLOW_PROTOCOL = "file";
+  t.after(() => {
+    for (const [key, value] of savedGit) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
   return dir;
 }
 

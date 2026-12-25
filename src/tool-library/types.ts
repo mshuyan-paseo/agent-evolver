@@ -27,6 +27,18 @@ export const TOOL_STATUSES: readonly ToolStatus[] = ["active", "disabled"];
 export const SCRIPT_SIDE_EFFECTS: readonly ScriptSideEffect[] = ["read-only", "write", "destructive"];
 export const HOST_TOOL_STATUSES: readonly HostToolStatus[] = ["available", "unavailable", "degraded", "preferred"];
 
+/**
+ * R118 M1: the single authoritative identifier contract for every tool-library
+ * tool/script/host id (CLI, RPC, MCP and direct store calls). IDs are lowercase
+ * kebab-case only; separators, drive letters, control characters and dotted
+ * traversal forms are structurally impossible.
+ */
+export const TOOL_LIBRARY_KEBAB_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export function isValidToolLibraryId(value: unknown): value is string {
+  return typeof value === "string" && TOOL_LIBRARY_KEBAB_RE.test(value);
+}
+
 export const READ_ONLY_AUTH_NOTE = "只读脚本，可直接复用";
 export const SIDE_EFFECT_AUTH_NOTE = "有副作用脚本，使用前必须确认在当前会话授权范围内";
 

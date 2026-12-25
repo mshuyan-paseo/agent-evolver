@@ -322,51 +322,186 @@ export async function requireCompatibleCore(opts: EvolverBridgeOptions) {
   return stored.config;
 }
 
-/** PL-F4: write gate for the auto-upgrade core-swap window. lifecycleQueue only
- *  serializes install/uninstall/autoUpgrade against each other; write RPCs and
- *  agent tools need their own gate, keyed by the data home being upgraded. The
- *  upgrade state machine (core-lifecycle autoUpgradeManagedCore onState) feeds
- *  note(); "running" closes the gate, any terminal state opens it again. */
+/** PL-F4 / R118 S6: write gate for the auto-upgrade core-swap window. */
+export type CoreWriteLease = {
+  /** Idempotently release this shared write lease. */
+  release(): void;
+};
+
+/** PL-F4 / R118 S6: write gate for the auto-upgrade core-swap window. lifecycleQueue
+ *  only serializes install/uninstall/autoUpgrade against each other. Write RPCs
+ *  and agent tools acquire a shared lease that is held across compatibility
+ *  probes and the caller's actual CLI operation; an exclusive upgrade/install/
+ *  uninstall waits for all in-flight leases to drain and blocks new writers
+ *  until its directory swap finishes. The state is per normalized data home.
+ *  note()/waitIdle() remain for compatibility and state introspection. */
 export type CoreWriteGate = {
   note(state: CoreAutoUpgrade, home: string): void;
-  /** Resolves true when no upgrade is swapping `home` (or it finished in time). */
+  /** Resolves true when no upgrade/exclusive swap is active for `home` (or it finished in time). */
   waitIdle(home: string, timeoutMs: number): Promise<boolean>;
+  /** Atomically acquire a shared writer lease, waiting up to timeoutMs while busy. */
+  acquire(home: string, timeoutMs: number): Promise<CoreWriteLease | null>;
+  /** Run an exclusive core-directory replacement after draining all shared leases for `home`. */
+  withUpgrade<T>(home: string, action: () => Promise<T>): Promise<T>;
   dispose(): void;
 };
 
+type CoreWriteGateHome = {
+  upgrading: boolean;
+  exclusive: boolean;
+  leases: number;
+  exclusiveQueue: Array<() => void>;
+  drainWaiters: Array<() => void>;
+  idleWaiters: Set<(idle: boolean) => void>;
+  leaseWaiters: Set<() => void>;
+};
+
+function coreWriteGateKey(home: string): string {
+  const resolved = path.resolve(home);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 export function createCoreWriteGate(): CoreWriteGate {
-  let upgradeHome: string | undefined;
-  let waiters: Array<(idle: boolean) => void> = [];
-  const flush = (idle: boolean) => {
-    const pending = waiters;
-    waiters = [];
-    for (const resolve of pending) resolve(idle);
+  const homes = new Map<string, CoreWriteGateHome>();
+  let disposed = false;
+  const homeState = (home: string): CoreWriteGateHome => {
+    const key = coreWriteGateKey(home);
+    let state = homes.get(key);
+    if (!state) {
+      state = {
+        upgrading: false, exclusive: false, leases: 0,
+        exclusiveQueue: [], drainWaiters: [], idleWaiters: new Set(), leaseWaiters: new Set(),
+      };
+      homes.set(key, state);
+    }
+    return state;
+  };
+  const idle = (state: CoreWriteGateHome) => !state.upgrading && !state.exclusive;
+  const wakeIdle = (state: CoreWriteGateHome) => {
+    const value = idle(state);
+    for (const wake of [...state.idleWaiters]) wake(value);
+  };
+  const wakeLeaseWaiters = (state: CoreWriteGateHome) => {
+    for (const wake of [...state.leaseWaiters]) wake();
+  };
+  const wakeDrainWaiters = (state: CoreWriteGateHome) => {
+    if (state.leases !== 0) return;
+    const pending = state.drainWaiters;
+    state.drainWaiters = [];
+    for (const wake of pending) wake();
   };
   return {
     note(state, home) {
-      if (state.state === "running") { upgradeHome = home; return; }
-      if (upgradeHome === undefined) return;
-      upgradeHome = undefined;
-      flush(true);
+      if (disposed) return;
+      const target = homeState(home);
+      if (state.state === "running") { target.upgrading = true; return; }
+      if (!target.upgrading) return;
+      target.upgrading = false;
+      wakeIdle(target);
+      wakeLeaseWaiters(target);
     },
     waitIdle(home, timeoutMs) {
-      if (upgradeHome === undefined || upgradeHome !== home) return Promise.resolve(true);
+      if (disposed) return Promise.resolve(true);
+      const state = homeState(home);
+      if (idle(state)) return Promise.resolve(true);
       return new Promise<boolean>((resolve) => {
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const waiter = (idle: boolean) => {
+        const finish = (value: boolean) => {
           if (timer) clearTimeout(timer);
-          resolve(idle);
+          state.idleWaiters.delete(waiter);
+          resolve(value);
         };
-        timer = setTimeout(() => {
-          waiters = waiters.filter((entry) => entry !== waiter);
-          resolve(false);
-        }, timeoutMs);
-        waiters.push(waiter);
+        const waiter = (free: boolean) => {
+          if (disposed) finish(false);
+          else if (free && idle(state)) finish(true);
+        };
+        timer = setTimeout(() => finish(false), timeoutMs);
+        timer.unref?.();
+        state.idleWaiters.add(waiter);
       });
     },
+    async acquire(home, timeoutMs) {
+      if (disposed) return null;
+      const state = homeState(home);
+      const deadline = Date.now() + Math.max(0, timeoutMs);
+      for (;;) {
+        if (disposed) return null;
+        if (idle(state)) {
+          state.leases += 1;
+          let released = false;
+          return {
+            release() {
+              if (released) return;
+              released = true;
+              state.leases = Math.max(0, state.leases - 1);
+              wakeDrainWaiters(state);
+              wakeIdle(state);
+              wakeLeaseWaiters(state);
+            },
+          };
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return null;
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const wake = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            state.leaseWaiters.delete(wake);
+            resolve();
+          };
+          const timer = setTimeout(wake, remaining);
+          timer.unref?.();
+          state.leaseWaiters.add(wake);
+        });
+      }
+    },
+    async withUpgrade<T>(home: string, action: () => Promise<T>): Promise<T> {
+      if (disposed) throw new Error("插件已停止");
+      const state = homeState(home);
+      if (state.exclusive) {
+        await new Promise<void>((resolve) => state.exclusiveQueue.push(resolve));
+      } else {
+        state.exclusive = true;
+      }
+      try {
+        if (disposed) throw new Error("插件已停止");
+        // New writers are already blocked by exclusive=true. Wait until every
+        // lease acquired before this barrier has been released in finally.
+        while (state.leases > 0) {
+          await new Promise<void>((resolve) => state.drainWaiters.push(resolve));
+          if (disposed) throw new Error("插件已停止");
+        }
+        return await action();
+      } finally {
+        // A terminal onState normally cleared upgrading; if autoUpgrade exited
+        // without one (for example aborted), the barrier itself must reopen.
+        state.upgrading = false;
+        if (state.exclusiveQueue.length > 0) {
+          // Transfer exclusive ownership atomically to the next queued upgrade.
+          const next = state.exclusiveQueue.shift()!;
+          next();
+        } else {
+          state.exclusive = false;
+        }
+        wakeIdle(state);
+        wakeLeaseWaiters(state);
+      }
+    },
     dispose() {
-      upgradeHome = undefined;
-      flush(false);
+      disposed = true;
+      for (const state of homes.values()) {
+        state.upgrading = false;
+        state.exclusive = false;
+        state.leases = 0;
+        for (const wake of [...state.idleWaiters]) wake(false);
+        for (const wake of [...state.leaseWaiters]) wake();
+        for (const wake of state.drainWaiters) wake();
+        state.drainWaiters = [];
+        while (state.exclusiveQueue.length > 0) state.exclusiveQueue.shift()!();
+      }
+      homes.clear();
     },
   };
 }

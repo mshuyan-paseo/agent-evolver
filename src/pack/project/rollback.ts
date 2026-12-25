@@ -82,7 +82,10 @@ export async function rollbackProjectReleaseLocked(
       attemptedAt: new Date().toISOString(),
     }) };
   }
-  if (sameTarget) fs.unlinkSync(pendingFile(privatePaths));
+  // R118 S3: any rollback that actually landed supersedes an older pending
+  // request, even when it targeted another version. Leaving stale pending
+  // behind would make the next automatic evolution replay that older target.
+  fs.rmSync(pendingFile(privatePaths), { force: true });
   return result.result;
 }
 

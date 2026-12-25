@@ -67,10 +67,16 @@ test("PL-F4: index.server wires the upgrade state machine into the write gate", 
   const source = await readFile(path.resolve(import.meta.dirname, "..", "index.server.ts"), "utf8");
   // The gate is fed by autoUpgradeManagedCore's onState callback with the resolved home.
   assert.match(source, /writeGate\.note\(state, home\)/);
-  // Write RPCs/tools wait through requireCoreWrites before the compatibility check.
-  const requireCoreWrites = source.slice(source.indexOf("async function requireCoreWrites"), source.indexOf("const reports"));
-  assert.match(requireCoreWrites, /writeGate\.waitIdle\(resolveDataHome\(values\.evolverHome\), 10_000\)/);
-  assert.match(requireCoreWrites, /核心正在自动升级，写操作已暂停，请稍后重试/);
+  // R118 S6: writes acquire an atomic shared lease (not a check-then-act waitIdle),
+  // keep it across the compatibility probe and caller operation, and release in finally.
+  const acquire = source.slice(source.indexOf("async function acquireCoreWrites"), source.indexOf("const reports"));
+  assert.match(acquire, /writeGate\.acquire\(resolveDataHome\(values\.evolverHome\), 10_000\)/);
+  assert.match(acquire, /核心正在自动升级，写操作已暂停，请稍后重试/);
+  assert.match(acquire, /lease\.release\(\)/);
+  assert.match(source, /async function withCoreWrites[\s\S]*?finally \{\s*lease\.release\(\);\s*\}/);
+  // Auto-upgrade, manual install and uninstall hold the exclusive side of the same gate.
+  assert.match(source, /writeGate\.withUpgrade\(home/);
+  assert.match(source, /withSettings:/);
   // Plugin cleanup releases pending writers.
   assert.match(source, /writeGate\.dispose\(\)/);
 });

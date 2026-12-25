@@ -28,7 +28,12 @@ export const PERSONAL_PATH_PATTERNS: ReadonlyArray<{ regex: RegExp; label: strin
   { regex: /\/mnt\/host-[a-z]\//i, label: "host mount path (/mnt/host-*)" },
   { regex: /\/home\/[A-Za-z0-9._-]+\//, label: "personal Linux home path (/home/*)" },
   { regex: /\/Users\/[A-Za-z0-9._-]+\//, label: "personal macOS home path (/Users/*)" },
-  { regex: /(?:^|[\s"'`(])[A-Za-z]:[/\\]/, label: "Windows drive path (X:/)" },
+  // R118 M2: a drive-letter path is still a private path when it follows '=',
+  // CJK text, ':' / '：', JSON punctuation or file:/// . Requiring a narrow
+  // whitespace/quote prefix let equals/CJK forms bypass every shared consumer.
+  // Only an immediately preceding ASCII letter is excluded so URL schemes such
+  // as https:// and ordinary words never become drive paths.
+  { regex: /(?<![A-Za-z])[A-Za-z]:[\\/]/, label: "Windows drive path (X:/)" },
 ];
 
 export function countChineseChars(text: string): number {

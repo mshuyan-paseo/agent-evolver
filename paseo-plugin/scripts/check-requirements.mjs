@@ -60,6 +60,7 @@
  * Exit: 0 pass (WARNs allowed); 1 any violation.
  */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -525,10 +526,19 @@ function validate(pluginDir) {
   };
   const pluginPkg = readPkg(pluginDir);
   if (pluginPkg) cov.push(...collectCoverage(pluginPkg, pluginDir));
+  let driftRootPkg = null;
   if (manifest.id === 'agent-evolver') {
-    const rootPkg = readPkg(repoRoot);
-    if (rootPkg) cov.push(...collectCoverage(rootPkg, repoRoot));
+    driftRootPkg = readPkg(repoRoot);
+    if (driftRootPkg) cov.push(...collectCoverage(driftRootPkg, repoRoot));
   }
+  // R118 S8: drift warnings for active entries that still state a superseded
+  // version or shared-master SHA-256. Warnings (not errors) keep historical
+  // context reviewable while making stale current-tense claims loud.
+  const currentVersion = String((manifest.id === 'agent-evolver' ? driftRootPkg?.version : pluginPkg?.version) ?? pluginPkg?.version ?? '');
+  let currentMasterSha = '';
+  const masterPath = join(pluginDir, 'shared', 'private-text-redaction.ts');
+  if (existsSync(masterPath)) currentMasterSha = createHash('sha256').update(readFileSync(masterPath)).digest('hex');
+  const driftWarnings = [];
 
   const classCache = new Map();
   const classify = (abs) => {
@@ -563,6 +573,24 @@ function validate(pluginDir) {
     if (status !== 'active') return;
     active++;
     for (const p of PLACEHOLDERS) if (body.includes(p)) errors.push(`${head} 含占位符 ${p}`);
+    const driftBody = body.split('\n- 自动化验证：')[0];
+    if (/未发版|仅改\s*(?:dev\s*)?工作树/.test(driftBody)) {
+      driftWarnings.push(`未发版陈述漂移告警：${head} 仍为 active，却含未发版/仅改工作树的历史陈述；已完成的历史派单请标记 retired`);
+    }
+    const seenVersions = new Set();
+    for (const match of driftBody.matchAll(/(?:保持|当前(?:版本|基线)|版本(?:号)?保持)[^0-9\n]{0,24}(\d+\.\d+\.\d+)/g)) {
+      const staleVersion = match[1];
+      if (!currentVersion || staleVersion === currentVersion || seenVersions.has(staleVersion)) continue;
+      seenVersions.add(staleVersion);
+      driftWarnings.push(`版本漂移告警：${head} active 条目仍写版本 ${staleVersion}，当前发布元数据版本为 ${currentVersion}`);
+    }
+    const seenHashes = new Set();
+    for (const match of driftBody.matchAll(/SHA-256\s*`?([a-f0-9]{64})`?/g)) {
+      const digest = match[1];
+      if (!currentMasterSha || digest === currentMasterSha || seenHashes.has(digest)) continue;
+      seenHashes.add(digest);
+      driftWarnings.push(`母版漂移告警：${head} active 条目引用摘要 ${digest.slice(0, 8)}…，当前 shared/private-text-redaction.ts 为 ${currentMasterSha.slice(0, 8)}…`);
+    }
     const acceptSection = body.split('- 验收场景与真实宿主契约：')[1];
     const acceptItems = acceptSection ? [...acceptSection.split(/\n(?=- )/)[0].matchAll(/^\s*\d+\.\s+\S/gm)] : [];
     if (!acceptSection || acceptItems.length === 0) errors.push(`${head} active 缺少验收场景与真实宿主契约（至少 1 项）`);
@@ -677,6 +705,7 @@ function validate(pluginDir) {
     }
   });
   if (active === 0) errors.push('无 active 条目');
+  warnings.push(...driftWarnings);
   // U3: binding reachability (WARN only).
   const warned = new Set();
   for (const { head, file, abs } of allBindings) {
@@ -693,7 +722,7 @@ function validate(pluginDir) {
   if (uiPlugin) u5Warnings(pluginDir, warnings);
   return {
     errors, reminders, warnings, id: manifest.id, active, retired, bindings, hybrid, manual,
-    uiPlugin, uiReal: realFiles.size,
+    uiPlugin, uiReal: realFiles.size, driftWarnings,
   };
 }
 

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { EvolverPaths } from "../paths.js";
 import { copyTreePreservingLinks, ensureDir, readJson, writeJsonAtomic } from "../utils/fs.js";
-import { readPendingRuleConflicts } from "./conflict-state.js";
+import { pendingRecoveryIds } from "./conflict-state.js";
 
 const reason = "rule-source-connection";
 const shortId = /^s-([0-9a-z]{8})-[a-z0-9]{6}$/i;
@@ -50,8 +50,7 @@ export function snapshotRuleDirectory(localRepo: string, paths: EvolverPaths, in
 export function pruneRuleDirectoryRecoveries(paths: EvolverPaths, now = Date.now()): string[] {
   const root = ruleDirectoryRecoveryRoot(paths);
   if (!fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return [];
-  const pending = readPendingRuleConflicts(paths);
-  const keep = new Set([pending.connection?.recoveryId, pending.pull?.recoveryId, pending.rollback?.recoveryId]);
+  const keep = new Set(pendingRecoveryIds(paths));
   const removed: string[] = [];
   for (const name of fs.readdirSync(root)) {
     if (keep.has(name)) continue;
