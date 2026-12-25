@@ -426,11 +426,24 @@ export function gitIndexTreeOid(repoDir: string, workingTree = repoDir, ownedPat
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-evolver-index-"));
   try {
     const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, "index") };
+    // R118 M3: Git for Windows returns the canonical long/case-correct gitDir,
+    // while os.tmpdir()/mkdtemp may keep an 8.3 alias (ADMINI~1). Taking
+    // path.relative across those two spellings produces a bogus, over-long
+    // --git-dir. Canonicalize BOTH existing paths with the native realpath
+    // (which expands 8.3 names and settles letter case) before deriving the
+    // relative pointer; fall back to an absolute resolved path if unavailable.
+    const canonicalPath = (target: string): string => {
+      const resolved = path.resolve(target);
+      try { return fs.realpathSync.native(resolved); }
+      catch { return resolved; }
+    };
+    const canonicalWorkTree = canonicalPath(workingTree);
+    const canonicalGitDir = canonicalPath(gitDir);
     // Git for Windows also limits the explicit git-dir argument, independently
     // of core.longpaths. Use a relative pointer when both paths share a drive.
-    const relativeGitDir = isWindows() ? path.relative(workingTree, gitDir) || "." : gitDir;
-    const args = ["--git-dir", relativeGitDir, "--work-tree", isWindows() ? "." : path.resolve(workingTree)];
-    const opts = { cwd: workingTree, env };
+    const gitDirArg = isWindows() ? path.relative(canonicalWorkTree, canonicalGitDir) || "." : canonicalGitDir;
+    const args = ["--git-dir", gitDirArg, "--work-tree", isWindows() ? "." : canonicalWorkTree];
+    const opts = { cwd: canonicalWorkTree, env };
     runGit([...args, "read-tree", ownedPaths !== undefined && gitHasCommits(repoDir) ? "HEAD" : "--empty"], opts);
     const tracked = ownedPaths === undefined ? gitIndexEntries(repoDir) : Buffer.alloc(0);
     if (tracked.length) invokeGit([...args, "update-index", "-z", "--index-info"], "buffer", { ...opts, input: tracked });

@@ -35,6 +35,7 @@ import {
   TOOL_PLAYBOOK_MAX_BYTES,
   TOOL_PLATFORMS,
   ToolLibraryInputError,
+  isValidToolLibraryId,
   type HostOverview,
   type HostProfile,
   type HostRecordInput,
@@ -53,8 +54,6 @@ import {
   type ToolSummary,
   type ToolToggleInput,
 } from "./types.js";
-
-const KEBAB_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 interface LoadedTool {
   entry: ToolEntry;
@@ -162,6 +161,9 @@ function detailResult(loaded: LoadedTool, hosts: Map<string, HostProfile>, inclu
 
 export function listToolLibrary(packDir: string, input: ToolListInput = {}): ToolListResult {
   const { tools, hosts } = readLibrary(packDir);
+  if (input.host !== undefined && !isValidToolLibraryId(input.host)) {
+    return { ok: false, tools: [], hosts: [], error: "主机 id 必须为小写 kebab-case（如 office-pc）" };
+  }
   const host = input.host ? hosts.get(input.host) : undefined;
   if (input.host && !host) return { ok: false, tools: [], hosts: [], error: `未找到主机「${input.host}」` };
   const entries = [...tools.values()]
@@ -179,6 +181,12 @@ export function listToolLibrary(packDir: string, input: ToolListInput = {}): Too
 export function lookupToolLibrary(packDir: string, input: ToolLookupInput): ToolLookupResult {
   const { tools, hosts } = readLibrary(packDir);
   const includeDisabled = input.includeDisabled === true;
+  if (input.id !== undefined && !isValidToolLibraryId(input.id)) {
+    return { ok: false, error: "工具 id 必须为小写 kebab-case（如 headless-browser）" };
+  }
+  if (input.host !== undefined && !isValidToolLibraryId(input.host)) {
+    return { ok: false, error: "主机 id 必须为小写 kebab-case（如 office-pc）" };
+  }
   if (input.id) {
     const loaded = tools.get(input.id);
     if (!loaded || (!includeDisabled && loaded.entry.status !== "active")) {
@@ -231,10 +239,103 @@ function unionStrings(existing: string[] | undefined, incoming: string[] | undef
 }
 
 function requireKebab(value: unknown, label: string, code: string): string {
-  if (typeof value !== "string" || !KEBAB_RE.test(value)) {
+  if (!isValidToolLibraryId(value)) {
     throw new ToolLibraryInputError(`${label}必须为小写 kebab-case（如 headless-browser）`, code);
   }
   return value;
+}
+
+/**
+ * R118 r2 RM1 defense in depth: resolve the deepest existing ancestor with
+ * native realpath while keeping not-yet-created trailing segments. Existing
+ * segments under the cleared base are lstat-checked by the caller first.
+ */
+function canonicalProspectivePath(target: string): string {
+  const missing: string[] = [];
+  let current = path.resolve(target);
+  for (;;) {
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (stat) {
+      const real = fs.realpathSync.native(current);
+      return missing.length ? path.join(real, ...missing) : real;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return path.join(current, ...missing);
+    missing.unshift(path.basename(current));
+    current = parent;
+  }
+}
+
+function unsafeLinkError(relative: string): ToolLibraryInputError {
+  return new ToolLibraryInputError(
+    `工具经验库包含符号链接或目录联接（${relative || TOOL_LIBRARY_DIR}），已拒绝写入或删除`,
+    "TOOL_UNSAFE_LINK",
+  );
+}
+
+/**
+ * Reject any symbolic link or Windows junction anywhere in tool-library/
+ * without following it. Used before staging copies and again on the staged
+ * tree before mutate() can touch any path.
+ */
+function assertNoLinksInTree(rootDir: string): void {
+  const root = path.resolve(rootDir);
+  const rootStat = fs.lstatSync(root, { throwIfNoEntry: false });
+  if (!rootStat) return;
+  if (rootStat.isSymbolicLink()) throw unsafeLinkError(TOOL_LIBRARY_DIR);
+  if (!rootStat.isDirectory()) {
+    throw new ToolLibraryInputError("工具经验库根必须是真实目录，已拒绝写入或删除", "TOOL_UNSAFE_LINK");
+  }
+  const walk = (dir: string, relative: string): void => {
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name);
+      const rel = relative + "/" + name;
+      const stat = fs.lstatSync(full);
+      if (stat.isSymbolicLink()) throw unsafeLinkError(rel);
+      if (stat.isDirectory()) walk(full, rel);
+      else if (!stat.isFile()) {
+        throw new ToolLibraryInputError(`工具经验库包含不支持的条目类型（${rel}），已拒绝写入或删除`, "TOOL_UNSAFE_LINK");
+      }
+    }
+  };
+  walk(root, TOOL_LIBRARY_DIR);
+}
+
+/**
+ * R118 M1 + r2 RM1: strict kebab IDs are not enough; every existing segment
+ * from the authoritative base down to the target is lstat-checked for links,
+ * and the real parent directory must remain inside the real base directory.
+ */
+function resolveContainedPath(rootDir: string, ...segments: string[]): string {
+  const root = path.resolve(rootDir);
+  const target = path.resolve(root, ...segments);
+  const relative = path.relative(root, target);
+  if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
+    throw new ToolLibraryInputError("工具经验库标识解析到允许目录之外，已拒绝写入或删除", "TOOL_UNSAFE_ID");
+  }
+  const rootStat = fs.lstatSync(root, { throwIfNoEntry: false });
+  if (rootStat?.isSymbolicLink()) throw unsafeLinkError(TOOL_LIBRARY_DIR);
+  if (rootStat && !rootStat.isDirectory()) {
+    throw new ToolLibraryInputError("工具经验库目录不是真实目录，已拒绝写入或删除", "TOOL_UNSAFE_LINK");
+  }
+  let cursor = root;
+  for (const part of relative.split(path.sep).filter(Boolean)) {
+    cursor = path.join(cursor, part);
+    const stat = fs.lstatSync(cursor, { throwIfNoEntry: false });
+    if (!stat) break;
+    if (stat.isSymbolicLink()) throw unsafeLinkError(relative.split(path.sep).join("/"));
+  }
+  // canonicalProspectivePath resolves the deepest existing ancestor with
+  // realpathSync.native and keeps missing trailing segments. The final real
+  // parent directory (or the existing target itself when present) must stay
+  // inside the real base; direct children of the base are allowed.
+  const canonicalRoot = canonicalProspectivePath(root);
+  const canonicalParent = canonicalProspectivePath(path.dirname(target));
+  const realRelative = path.relative(canonicalRoot, canonicalParent);
+  if (realRelative === ".." || realRelative.startsWith(".." + path.sep) || path.isAbsolute(realRelative)) {
+    throw new ToolLibraryInputError("工具经验库真实路径解析到允许目录之外，已拒绝写入或删除", "TOOL_UNSAFE_ID");
+  }
+  return target;
 }
 
 function validateScriptInput(script: ToolScriptMeta): void {
@@ -260,8 +361,11 @@ function validateScriptInput(script: ToolScriptMeta): void {
 /** Merge one tool record into a pack directory (staging or live). Throws before partial writes. */
 export function mergeToolRecord(packDir: string, input: ToolRecordToolInput): void {
   const id = requireKebab(input?.id, "工具 id ", "TOOL_SCHEMA");
-  const toolDir = path.join(packDir, TOOL_LIBRARY_DIR, "tools", id);
+  assertNoLinksInTree(path.join(packDir, TOOL_LIBRARY_DIR));
+  const toolsRoot = path.join(packDir, TOOL_LIBRARY_DIR, "tools");
+  const toolDir = resolveContainedPath(toolsRoot, id);
   const toolFile = path.join(toolDir, "tool.json");
+  const scriptsDir = path.join(toolDir, "scripts");
   const existing = fs.existsSync(toolFile) ? readJsonFile<ToolEntry>(toolFile) : null;
   if (fs.existsSync(toolFile) && !existing) {
     throw new ToolLibraryInputError(`工具「${id}」的 tool.json 已损坏，无法合并`, "TOOL_INVALID_JSON");
@@ -306,7 +410,10 @@ export function mergeToolRecord(packDir: string, input: ToolRecordToolInput): vo
     const previous = index >= 0 ? mergedScripts[index]! : undefined;
     if (previous && previous.file !== script.file) {
       // The overwritten script's old file must not become an orphan.
-      const oldPath = path.join(toolDir, "scripts", previous.file);
+      if (!isSafeScriptFileName(previous.file)) {
+        throw new ToolLibraryInputError(`工具「${id}」的既有脚本「${previous.id}」file 不安全，拒绝合并`, "TOOL_UNSAFE_SCRIPT_FILE");
+      }
+      const oldPath = resolveContainedPath(scriptsDir, previous.file);
       if (!incomingScripts.some((item) => item.file === previous.file) && fs.existsSync(oldPath)) {
         oldFilesToRemove.push(oldPath);
       }
@@ -317,7 +424,7 @@ export function mergeToolRecord(packDir: string, input: ToolRecordToolInput): vo
     const content = contents[script.file];
     if (content !== undefined) {
       scriptsToWrite.push({ file: script.file, content });
-    } else if (!fs.existsSync(path.join(toolDir, "scripts", script.file))) {
+    } else if (!fs.existsSync(resolveContainedPath(scriptsDir, script.file))) {
       throw new ToolLibraryInputError(`脚本「${script.id}」缺少文件内容：请在 scriptContents 中提供「${script.file}」的正文`, "TOOL_MISSING_SCRIPT_FILE");
     }
   }
@@ -330,7 +437,7 @@ export function mergeToolRecord(packDir: string, input: ToolRecordToolInput): vo
   // All validations passed: now perform disk mutations.
   for (const oldPath of oldFilesToRemove) fs.rmSync(oldPath, { force: true });
   for (const { file, content } of scriptsToWrite) {
-    writeFileAtomic(path.join(toolDir, "scripts", file), content);
+    writeFileAtomic(resolveContainedPath(scriptsDir, file), content);
   }
 
   const fingerprints = existing?.fingerprints ?? {};
@@ -374,8 +481,9 @@ function validateHostRecordInput(record: HostToolRecord): void {
 /** Merge one host profile into a pack directory; tools merge by toolId. */
 export function mergeHostRecord(packDir: string, input: HostRecordInput): void {
   const hostId = requireKebab(input?.hostId, "主机 id ", "TOOL_INVALID_HOST");
+  assertNoLinksInTree(path.join(packDir, TOOL_LIBRARY_DIR));
   const hostsDir = path.join(packDir, TOOL_LIBRARY_DIR, "hosts");
-  const hostFile = path.join(hostsDir, hostId + ".json");
+  const hostFile = resolveContainedPath(hostsDir, hostId + ".json");
   const existing = fs.existsSync(hostFile) ? readJsonFile<HostProfile>(hostFile) : null;
   if (fs.existsSync(hostFile) && !existing) {
     throw new ToolLibraryInputError(`主机「${hostId}」的画像文件已损坏，无法合并`, "TOOL_INVALID_HOST");
@@ -417,7 +525,12 @@ function stagePackWrite(packDir: string, config: EvolverConfig, mutate: (staging
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-evolver-tool-library-"));
   const staging = path.join(root, "pack");
   try {
+    // R118 r2 RM1: fail closed before copying or letting mutate() touch any
+    // link target. Check both the live subtree and the staged copy (the latter
+    // also closes a race between the live check and the copy).
+    assertNoLinksInTree(path.join(packDir, TOOL_LIBRARY_DIR));
     copyTreePreservingLinks(packDir, staging, (source) => path.basename(source).toLowerCase() !== ".git");
+    assertNoLinksInTree(path.join(staging, TOOL_LIBRARY_DIR));
     mutate(staging);
     const lint = lintPack(staging, { extraDenylist: getGlobalDenylistPatterns(config) });
     if (!lint.ok) {
@@ -512,24 +625,30 @@ function stagedWrite(
   mutate: (staging: string) => void,
   successMessage: string,
 ): ToolLibraryWriteResult {
-  return withPackWriteLock(config, paths, () => {
-    const packDir = resolvePackDir(config, paths);
-    if (!fs.existsSync(packDir)) {
-      return writeFailure(failLabel, "方法论包目录不存在，请先初始化或订阅规则仓库");
-    }
-    const staged = stagePackWrite(packDir, config, mutate);
-    if (!staged.ok) return writeFailure(failLabel, staged.error);
-    try {
-      applyStagedLibrary(packDir, staged.staging);
-      commitLibraryChange(packDir, commitMessage);
-      if (config.schemaVersion === 2) recordAppliedRuleChange(config, paths, "generation");
-      return { ok: true, message: successMessage, error: null };
-    } catch (error) {
-      return writeFailure(failLabel, safeWriteFailure("工具经验库落盘失败", "请检查目录占用后重试", error));
-    } finally {
-      fs.rmSync(staged.root, { recursive: true, force: true });
-    }
-  });
+  try {
+    return withPackWriteLock(config, paths, () => {
+      const packDir = resolvePackDir(config, paths);
+      if (!fs.existsSync(packDir)) {
+        return writeFailure(failLabel, "方法论包目录不存在，请先初始化或订阅规则仓库");
+      }
+      const staged = stagePackWrite(packDir, config, mutate);
+      if (!staged.ok) return writeFailure(failLabel, staged.error);
+      try {
+        applyStagedLibrary(packDir, staged.staging);
+        commitLibraryChange(packDir, commitMessage);
+        if (config.schemaVersion === 2) recordAppliedRuleChange(config, paths, "generation");
+        return { ok: true, message: successMessage, error: null };
+      } catch (error) {
+        return writeFailure(failLabel, safeWriteFailure("工具经验库落盘失败", "请检查目录占用后重试", error));
+      } finally {
+        fs.rmSync(staged.root, { recursive: true, force: true });
+      }
+    });
+  } catch (error) {
+    // R118 S1: lock acquisition and wait failures happen before the staging
+    // callback; map them through the same no-private-path write failure funnel.
+    return writeFailure(failLabel, safeWriteFailure("工具经验库写入失败", "请稍后重试", error));
+  }
 }
 
 export function recordToolLibrary(config: EvolverConfig, paths: EvolverPaths, payload: ToolRecordPayload): ToolLibraryWriteResult {
@@ -551,19 +670,28 @@ export function recordToolLibrary(config: EvolverConfig, paths: EvolverPaths, pa
 }
 
 export function toggleToolLibrary(config: EvolverConfig, paths: EvolverPaths, input: ToolToggleInput): ToolLibraryWriteResult {
-  if (!input?.tool || (input.status !== "active" && input.status !== "disabled")) {
+  if (!input || input.tool === undefined || (input.status !== "active" && input.status !== "disabled")) {
     return writeFailure("切换失败", "切换必须指定工具 id 与目标状态 active|disabled");
+  }
+  let toolId: string;
+  try {
+    toolId = requireKebab(input.tool, "工具 id ", "TOOL_SCHEMA");
+    if (input.script !== undefined) requireKebab(input.script, "脚本 id ", "TOOL_SCRIPT_INVALID");
+  } catch (error) {
+    return writeFailure("切换失败", safeWriteFailure("切换失败", "请检查工具或脚本标识", error));
   }
   return stagedWrite(
     config, paths, "切换失败",
-    `chore(tool-library): toggle ${input.tool}${input.script ? "/" + input.script : ""} -> ${input.status}`,
+    `chore(tool-library): toggle ${toolId}${input.script ? "/" + input.script : ""} -> ${input.status}`,
     (staging) => {
-      const toolFile = path.join(staging, TOOL_LIBRARY_DIR, "tools", input.tool, "tool.json");
+      const toolsRoot = path.join(staging, TOOL_LIBRARY_DIR, "tools");
+      const toolDir = resolveContainedPath(toolsRoot, toolId);
+      const toolFile = path.join(toolDir, "tool.json");
       const entry = fs.existsSync(toolFile) ? readJsonFile<ToolEntry>(toolFile) : null;
-      if (!entry) throw new ToolLibraryInputError(`未找到工具「${input.tool}」`);
+      if (!entry || entry.id !== toolId) throw new ToolLibraryInputError(`未找到工具「${toolId}」`);
       if (input.script) {
         const script = entry.scripts.find((item) => item.id === input.script);
-        if (!script) throw new ToolLibraryInputError(`未找到脚本「${input.script}」（工具「${input.tool}」）`);
+        if (!script) throw new ToolLibraryInputError(`未找到脚本「${input.script}」（工具「${toolId}」）`);
         script.status = input.status;
       } else {
         entry.status = input.status;
@@ -573,47 +701,65 @@ export function toggleToolLibrary(config: EvolverConfig, paths: EvolverPaths, in
     },
     input.script
       ? `已把脚本「${input.script}」切换为${input.status === "active" ? "启用" : "停用"}`
-      : `已把工具「${input.tool}」切换为${input.status === "active" ? "启用" : "停用"}`,
+      : `已把工具「${toolId}」切换为${input.status === "active" ? "启用" : "停用"}`,
   );
 }
 
 export function deleteToolLibrary(config: EvolverConfig, paths: EvolverPaths, input: ToolDeleteInput): ToolLibraryWriteResult {
-  if (!input?.tool && !input?.host) {
+  const hasTool = input?.tool !== undefined;
+  const hasHost = input?.host !== undefined;
+  if (!hasTool && !hasHost) {
     return writeFailure("删除失败", "删除必须指定工具 id（可附脚本 id）或主机 id");
   }
-  if (input.tool && input.host) {
+  if (hasTool && hasHost) {
     return writeFailure("删除失败", "工具删除与主机删除不能同时指定");
   }
-  const target = input.host ?? `${input.tool}${input.script ? "/" + input.script : ""}`;
+  let hostId: string | undefined;
+  let toolId: string | undefined;
+  let scriptId: string | undefined;
+  try {
+    if (hasHost) hostId = requireKebab(input.host, "主机 id ", "TOOL_INVALID_HOST");
+    if (hasTool) toolId = requireKebab(input.tool, "工具 id ", "TOOL_SCHEMA");
+    if (input.script !== undefined) scriptId = requireKebab(input.script, "脚本 id ", "TOOL_SCRIPT_INVALID");
+  } catch (error) {
+    return writeFailure("删除失败", safeWriteFailure("删除失败", "请检查主机、工具或脚本标识", error));
+  }
+  const target = hostId ?? `${toolId}${scriptId ? "/" + scriptId : ""}`;
   return stagedWrite(
     config, paths, "删除失败",
     `chore(tool-library): delete ${target}`,
     (staging) => {
-      if (input.host) {
-        const hostFile = path.join(staging, TOOL_LIBRARY_DIR, "hosts", input.host + ".json");
-        if (!fs.existsSync(hostFile)) throw new ToolLibraryInputError(`未找到主机「${input.host}」`);
+      if (hostId) {
+        const hostsRoot = path.join(staging, TOOL_LIBRARY_DIR, "hosts");
+        const hostFile = resolveContainedPath(hostsRoot, hostId + ".json");
+        if (!fs.existsSync(hostFile)) throw new ToolLibraryInputError(`未找到主机「${hostId}」`);
         fs.rmSync(hostFile, { force: true });
         return;
       }
-      const toolDir = path.join(staging, TOOL_LIBRARY_DIR, "tools", input.tool!);
+      const toolsRoot = path.join(staging, TOOL_LIBRARY_DIR, "tools");
+      const toolDir = resolveContainedPath(toolsRoot, toolId!);
       const toolFile = path.join(toolDir, "tool.json");
       const entry = fs.existsSync(toolFile) ? readJsonFile<ToolEntry>(toolFile) : null;
-      if (!entry) throw new ToolLibraryInputError(`未找到工具「${input.tool}」`);
-      if (input.script) {
-        const index = entry.scripts.findIndex((item) => item.id === input.script);
-        if (index < 0) throw new ToolLibraryInputError(`未找到脚本「${input.script}」（工具「${input.tool}」）`);
+      if (!entry || entry.id !== toolId) throw new ToolLibraryInputError(`未找到工具「${toolId}」`);
+      if (scriptId) {
+        const index = entry.scripts.findIndex((item) => item.id === scriptId);
+        if (index < 0) throw new ToolLibraryInputError(`未找到脚本「${scriptId}」（工具「${toolId}」）`);
         const [removed] = entry.scripts.splice(index, 1);
-        fs.rmSync(path.join(toolDir, "scripts", removed!.file), { force: true });
+        if (!removed || !isSafeScriptFileName(removed.file)) {
+          throw new ToolLibraryInputError(`脚本「${scriptId}」的 file 不是安全单层文件名，拒绝删除`, "TOOL_UNSAFE_SCRIPT_FILE");
+        }
+        const scriptPath = resolveContainedPath(path.join(toolDir, "scripts"), removed.file);
+        fs.rmSync(scriptPath, { force: true });
         entry.updatedAt = new Date().toISOString();
         writeFileAtomic(toolFile, JSON.stringify(entry, null, 2) + "\n");
         return;
       }
       fs.rmSync(toolDir, { recursive: true, force: true });
     },
-    input.host
-      ? `已删除主机「${input.host}」的工具画像`
-      : input.script
-        ? `已删除脚本「${input.script}」（工具「${input.tool}」）`
-        : `已删除工具「${input.tool}」及其全部脚本`,
+    hostId
+      ? `已删除主机「${hostId}」的工具画像`
+      : scriptId
+        ? `已删除脚本「${scriptId}」（工具「${toolId}」）`
+        : `已删除工具「${toolId}」及其全部脚本`,
   );
 }

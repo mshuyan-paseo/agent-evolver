@@ -99,6 +99,11 @@ const retryDelays = [5_000, 15_000, 45_000];
 // instead of giving up permanently (chained io.after one-shot timers only).
 const recoveryIntervalMs = 60_000;
 
+/** Deterministic schema/parse failures cannot heal by retrying; transient read/bridge/fs failures can. */
+function isDeterministicSchemaError(error: unknown): boolean {
+  return error instanceof SyntaxError || (error instanceof Error && error.name === "ZodError");
+}
+
 function watchableParent(target: string): string {
   for (let dir = target; ; dir = path.dirname(dir)) {
     try {
@@ -229,12 +234,15 @@ export function startReportWatching(read: (signal: AbortSignal) => Promise<Watch
             if (!active()) return;
             log("poll", error);
             // Invalid metadata or an invalid schema is not a transient delivery failure.
-            if (!(error instanceof SyntaxError) && !(error instanceof Error && error.name === "ZodError")) reschedule();
+            if (!isDeterministicSchemaError(error)) reschedule();
           }
         } catch (error) {
           if (active()) {
             log("scan", error);
-            if (["EBUSY", "EMFILE", "ENFILE", "EAGAIN", "EINTR"].includes((error as NodeJS.ErrnoException).code ?? "")) reschedule();
+            // R118 S7: settings/bridge/read failures (including plain Errors
+            // without an fs errno) are transient. Retry with the bounded
+            // 5s/15s/45s/60s budget; only deterministic schema/parse errors stop.
+            if (!isDeterministicSchemaError(error)) reschedule();
           }
         }
       }

@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { EvolverPaths } from "../paths.js";
 import { renameSyncWithRetry, writeJsonAtomic } from "../utils/fs.js";
 import { gitCurrentBranch, gitHeadHash, gitIdentityArgs, gitLsTrackedFiles, runGit } from "../utils/git.js";
+import { pendingRecoveryIds } from "./conflict-state.js";
 
 const REF = "refs/agent-evolver/recovery/";
 const DATA = "refs/agent-evolver/recovery-data/";
@@ -211,11 +213,31 @@ export function resolvePackRecovery(cwd: string, id: string): { ref: string; com
   return { ref, commit: runGit(["rev-parse", "--verify", ref + "^{commit}"], { cwd }) };
 }
 
-export function prunePackRecoveries(cwd: string, now = Date.now()): void {
+/**
+ * R118 S4: prune expired Git recovery refs, but never a snapshot still named by
+ * a pending pull/connection/rollback. Callers may pass the pending paths (read
+ * here) or an explicit iterable of keep ids. A snapshot whose DATA ref is
+ * missing is skipped in isolation so it cannot abort cleanup of the rest.
+ */
+export function prunePackRecoveries(
+  cwd: string,
+  now = Date.now(),
+  pending?: Pick<EvolverPaths, "privateDir"> | Iterable<string | undefined>,
+): void {
+  const keep = new Set<string>();
+  if (pending) {
+    if (typeof (pending as { [Symbol.iterator]?: unknown })[Symbol.iterator] === "function") {
+      for (const id of pending as Iterable<string | undefined>) if (id) keep.add(id);
+    } else {
+      for (const id of pendingRecoveryIds(pending as Pick<EvolverPaths, "privateDir">)) keep.add(id);
+    }
+  }
   for (const { id, ref, hash } of refs(cwd)) {
     const match = ID.exec(id);
-    if (!match || now - Number(match[1]) < RETENTION_MS) continue;
-    const data = runGit(["rev-parse", "--verify", DATA + id], { cwd });
+    if (!match || now - Number(match[1]) < RETENTION_MS || keep.has(id)) continue;
+    let data: string;
+    try { data = runGit(["rev-parse", "--verify", DATA + id], { cwd }); }
+    catch { continue; }
     transaction(cwd, ["delete " + ref + " " + hash, "delete " + DATA + id + " " + data]);
   }
 }

@@ -815,7 +815,9 @@ export async function reconcilePackLocked(config: EvolverConfig, paths: EvolverP
         paths, attempt === 0 ? opts : { ...opts, restoreId: undefined }, warnings);
       if (attempt === 0) {
         // Prune after an interrupted activation has consumed its checkpoint.
-        try { prunePackRecoveries(cwd); } catch { warnings.push("旧恢复快照暂未清理，下次检查将自动重试"); }
+        // R118 S4: pass pending storage so refs still referenced by an active
+        // pull/connection/rollback conflict are never deleted at 30 days.
+        try { prunePackRecoveries(cwd, Date.now(), paths); } catch { warnings.push("旧恢复快照暂未清理，下次检查将自动重试"); }
       }
       const base = local === remote ? local : baseOf(repo, local, remote);
       let next = local;

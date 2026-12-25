@@ -287,3 +287,76 @@ test("a project single revert preserves later project content without writing Gi
   assert.equal(f.git(projectRoot, "tag", "--list"), "");
   assert.equal(f.remoteHead(), f.releaseB);
 });
+
+test("R118 S3: a successful global rollback clears stale pending for another target and the next sync does not replay it", async (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(f.paths.privateDir, { recursive: true });
+  fs.writeFileSync(path.join(f.paths.privateDir, "pending-rule-conflicts.json"), JSON.stringify({
+    rollback: {
+      tag: "v1.0.1", target: f.releaseA, repo: f.local, branch: "main",
+      recoveryId: "1700000000000-ai-rollback-pending-aaaaaaaaaaaa",
+      head: f.releaseB, attemptedAt: new Date().toISOString(), reason: "no-accepted-decision",
+    },
+  }, null, 2) + "\n");
+  assert.equal(readPendingRuleConflicts(f.paths).rollback?.target, f.releaseA);
+
+  // Explicitly roll back another release B. The success branch must invalidate
+  // pending A even though pending.target differs from B's selected commit.
+  const output = f.ok("rollback", "--revert", "v1.0.2");
+  assert.ok(output.rollback.revertedReleases.includes("v1.0.2"), JSON.stringify(output));
+  assert.equal(readPendingRuleConflicts(f.paths).rollback, undefined, "successful rollback B must clear stale pending A");
+  assert.ok(!isRevertedVersion("v1.0.1", f.manifest().revertedVersionRanges), "explicit rollback B must not also revert A");
+
+  const headAfterRollback = f.git(f.local, "rev-parse", "HEAD");
+  const config = loadConfig(f.paths);
+  config.runner.primary = { adapter: "mock", model: "fixture", timeoutSeconds: 5 };
+  saveConfig(f.paths, config);
+  await syncWithReconciliation(config, f.paths, { force: true, quiet: true }, {
+    push: false,
+    reason: "R118 state-machine check: stale A must not be replayed",
+    mockHandler: () => assert.fail("stale pending rollback A must not trigger automatic recovery"),
+  });
+  assert.equal(f.git(f.local, "rev-parse", "HEAD"), headAfterRollback, "next automatic sync must not revert A");
+  assert.ok(!isRevertedVersion("v1.0.1", f.manifest().revertedVersionRanges), "A must remain un-reverted after next sync");
+  assert.equal(readPendingRuleConflicts(f.paths).rollback, undefined);
+});
+
+test("R118 S3: a successful project rollback clears a pending record aimed at a different target", async (t) => {
+  const f = fixture(t);
+  const projectRoot = path.join(f.root, "project");
+  fs.mkdirSync(projectRoot);
+  f.git(projectRoot, "init", "--quiet", "-b", "main");
+  f.git(projectRoot, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "Project");
+  f.ok("project", "enable", projectRoot, "--publish-mode", "auto");
+  const config = loadConfig(f.paths);
+  const project = config.projects!.registered[0]!;
+  const privatePaths = resolveProjectPrivatePaths(f.paths, project.id);
+  const repoPaths = resolveProjectRepoPaths(projectRoot);
+  for (const [version, changed, independent] of [["1.0.0", "original"], ["1.0.1", "first"], ["1.0.2", "later", "second"]]) {
+    const stage = fs.mkdtempSync(path.join(f.root, "project-r118-stage-"));
+    const manifest = stageCurrentProjectPack(project, stage);
+    write(path.join(stage, "manifest.json"), { ...manifest, packVersion: version, future: { changed, independent } });
+    fs.writeFileSync(path.join(stage, "CORE.md"), renderProjectCharterMarkdown(project.name, version!, []));
+    syncProjectArtifacts(project, privatePaths, stage);
+  }
+  const pendingFile = path.join(privatePaths.rootDir, "pending-rule-rollback.json");
+  fs.mkdirSync(privatePaths.rootDir, { recursive: true });
+  fs.writeFileSync(pendingFile, JSON.stringify({
+    revertVersion: "v1.0.1", binding: "stale-pending-target-a", current: "stale-current-pack",
+    recoveryId: "stale-recovery-id", attemptedAt: new Date().toISOString(), retryReason: "no-accepted-decision",
+  }, null, 2) + "\n");
+  assert.ok(readPendingProjectRollback(privatePaths), "stale pending fixture must be visible");
+
+  const done = await withFileLock(privatePaths.lockFile, () => rollbackProjectReleaseLocked(
+    config, f.paths, project, privatePaths,
+    { revertVersion: "v1.0.2", reason: "R118 explicit project rollback B" },
+    { execCli() { throw new Error("unexpected runner for non-overlapping rollback B"); } },
+  ));
+  assert.ok(!("pending" in done), "explicit rollback B must complete: " + JSON.stringify(done));
+  assert.deepEqual((done as { revertedReleases: string[] }).revertedReleases, ["v1.0.2"]);
+  assert.equal(readPendingProjectRollback(privatePaths), null, "successful project rollback must clear stale pending A");
+  assert.equal(fs.existsSync(pendingFile), false);
+  // Reverting v1.0.2 removes that release's second.md and independent field,
+  // leaving v1.0.1's content; pending A was not replayed on top.
+  assert.deepEqual(read(repoPaths.manifestFile).future, { changed: "first" });
+});

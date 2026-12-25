@@ -34,10 +34,17 @@ export interface PendingRuleConflicts {
     head?: string; reason?: PendingRollbackReason };
 }
 
-const file = (paths: EvolverPaths) => path.join(paths.privateDir, "pending-rule-conflicts.json");
+const file = (paths: Pick<EvolverPaths, "privateDir">) => path.join(paths.privateDir, "pending-rule-conflicts.json");
 
-export function readPendingRuleConflicts(paths: EvolverPaths): PendingRuleConflicts {
+export function readPendingRuleConflicts(paths: Pick<EvolverPaths, "privateDir">): PendingRuleConflicts {
   return readJson<PendingRuleConflicts>(file(paths), {}) ?? {};
+}
+
+/** Every recovery snapshot still referenced by a pending pull, connection or rollback. */
+export function pendingRecoveryIds(paths: Pick<EvolverPaths, "privateDir">): string[] {
+  const pending = readPendingRuleConflicts(paths);
+  return [pending.connection?.recoveryId, pending.pull?.recoveryId, pending.rollback?.recoveryId]
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
 }
 
 /** The caller holds the rule pack lock. This file is never shared or deployed. */

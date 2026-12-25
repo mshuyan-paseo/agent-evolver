@@ -23,13 +23,33 @@ const remoteNote = "remote-rules.md";
 function fixture(t: TestContext, dataLength?: number) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "evolver-safe-connection-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  // R118: isolate in-process product git calls from machine-global settings
+  // (safe.bareRepository=explicit) exactly like the child env below.
+  const savedGit = new Map<string, string | undefined>();
+  for (const key of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TEMPLATE_DIR", "GIT_ALLOW_PROTOCOL"]) {
+    savedGit.set(key, process.env[key]);
+  }
+  process.env.GIT_CONFIG_GLOBAL = path.join(root, "empty-git-config");
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  process.env.GIT_TEMPLATE_DIR = "";
+  process.env.GIT_ALLOW_PROTOCOL = "file";
+  t.after(() => {
+    for (const [key, value] of savedGit) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
   const home = path.join(root, "home");
   const data = path.join(root, dataLength ? "d".repeat(dataLength - root.length - 1) : "data");
   const local = path.join(data, "pack"), file = path.join(data, "config.json");
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
   Object.assign(env, { AGENT_EVOLVER_TEST_HOME: home, AGENT_EVOLVER_HOME: data, GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: path.join(root, "empty-git-config"), GIT_TEMPLATE_DIR: "", GIT_ALLOW_PROTOCOL: "file" });
-  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, windowsHide: true, encoding: "utf8" }).trim();
+  // Raw fixture git must enable Windows long paths just like production runGit;
+  // the deep near-limit path intentionally exceeds MAX_PATH with 8.3 TEMP.
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", [
+    ...(process.platform === "win32" ? ["-c", "core.longpaths=true"] : []), ...args,
+  ], { cwd, env, windowsHide: true, encoding: "utf8" }).trim();
   const setup = (name: string, marker?: string, branch = "main") => {
     const remote = path.join(root, name + ".git");
     git(root, "init", "--quiet", "--bare", "-b", branch, remote);

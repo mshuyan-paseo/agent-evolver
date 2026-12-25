@@ -21,11 +21,144 @@ export const REQUIRED_CARD_FIELDS = ["**触发**", "**动作**", "**反模式**"
  */
 export const SECRET_PATTERNS: ReadonlyArray<{ code: string; regex: RegExp; label: string }> = SECRET_TOKEN_PATTERNS;
 
-export const PERSONAL_PATH_PATTERNS: ReadonlyArray<{ regex: RegExp; label: string }> = [
+/**
+ * R118 r3: a drive letter followed by either a slash/backslash or any legal
+ * drive-relative path character, including non-ASCII (C:项目\secret.txt).
+ * Invalid Windows path characters and separators are excluded from the
+ * relative branch. Preceding ASCII letters are still excluded so ordinary
+ * multi-letter words/schemes (https:, mailto:, foo:) never become drives.
+ */
+const WINDOWS_DRIVE_PATH_RE = /(?<![A-Za-z])[A-Za-z]:(?:[\\/]|[^\s:/*?"<>|])/;
+
+/**
+ * A single-letter URL scheme is legal only when its authoritative segment is
+ * host-shaped (public DNS name, localhost, IP literal), e.g. a://example.com.
+ * C://PrivateProjects/acme is indistinguishable from a double-slash Windows
+ * drive path and must be blocked; treating every X:// as a scheme was the r2
+ * regression. This helper only classifies the candidate at `index`; it never
+ * mutates or blanks out any text.
+ */
+function isBenignSingleLetterUrlScheme(text: string, index: number): boolean {
+  if (!text.startsWith("://", index + 1)) return false;
+  const rest = text.slice(index + 4);
+  const authority = /^[^/?#\s"'`<>()[\]{}]+/.exec(rest)?.[0] ?? "";
+  if (!authority || authority.includes("@")) return false;
+  const hostPort = /^(\[[0-9A-Fa-f:.]+\]|[^:]+)(?::\d{1,5})?$/.exec(authority);
+  if (!hostPort) return false;
+  const host = hostPort[1] ?? "";
+  if (/^\[[0-9A-Fa-f:.]+\]$/.test(host)) return true;
+  if (host.toLowerCase() === "localhost") return true;
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(host)) return true;
+  return /^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+(?:[A-Za-z]{2,63})$/.test(host);
+}
+
+/**
+ * r2 W1 kept exactly one tiny over-block exemption: lowercase single-letter
+ * drive-shaped *path/query text* inside an http(s) URL, such as
+ * https://example.com/a:/b or ?q=a:/b. It is intentionally narrower than the
+ * removed whole-URL mask: file:// URLs are never exempt, X:// double-slash
+ * forms are never exempt, uppercase drive letters are never exempt, and a
+ * URL-embedded X:/ followed by a real multi-character path segment
+ * (D:/PrivateProjects/..., ?to=D:/PrivateProjects/...) is blocked.
+ */
+function isBenignHttpPathLookalike(text: string, index: number): boolean {
+  const letter = text.charAt(index);
+  if (letter < "a" || letter > "z") return false;
+  if (text[index + 1] !== ":" || text[index + 2] !== "/" || text[index + 3] === "/") return false;
+  let tokenStart = index;
+  while (tokenStart > 0 && !/[\s"'`<>()[\]{}]/.test(text.charAt(tokenStart - 1))) tokenStart--;
+  const prefix = text.slice(tokenStart, index);
+  if (!/^https?:\/\/[^/?#\s]+(?:[/?#][^\s]*)?$/i.test(prefix)) return false;
+  // Only a chain of exact placeholder-like x:/y segments (a:/b, c:/d) ending
+  // at a delimiter/end is tolerated. A real lower-case drive path such as
+  // d:/x/secret or a:/b/secret fails on the multi-character segment and is
+  // blocked, while http://host/a:/b/c:/d remains legal.
+  let cursor = index;
+  for (;;) {
+    if (!/^[a-z]:\/[a-z0-9]$/.test(text.slice(cursor, cursor + 4))) return false;
+    cursor += 4;
+    const next = text.charAt(cursor);
+    if (next === "/") {
+      cursor++;
+      continue;
+    }
+    return next === "" || /[\s?#&;,.)\]}"'`<>]/.test(next);
+  }
+}
+
+/** Decide every drive-path candidate individually without masking raw text. */
+function containsWindowsDrivePath(text: string): boolean {
+  const matcher = new RegExp(WINDOWS_DRIVE_PATH_RE.source, "g");
+  for (const match of text.matchAll(matcher)) {
+    const index = match.index;
+    if (isBenignSingleLetterUrlScheme(text, index)) continue;
+    if (isBenignHttpPathLookalike(text, index)) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * R118 r3 RM2: recursively extract every string key and value from a JSON
+ * document after JSON.parse has decoded all escapes (\\, \u005c, \u003a, ...).
+ * The raw text is still scanned separately; these decoded views close
+ * serialized-JSON bypasses in tool.json / hosts/*.json / any *.json carrier.
+ * Malformed JSON yields no views here and is reported by each caller's schema
+ * validation; raw-text scanning still applies.
+ */
+export function jsonStringValues(text: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (value: string): void => {
+    if (!value || seen.has(value)) return;
+    seen.add(value);
+    out.push(value);
+  };
+  const stack: unknown[] = [parsed];
+  while (stack.length > 0) {
+    const value = stack.pop();
+    if (typeof value === "string") {
+      push(value);
+    } else if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i--) stack.push(value[i]);
+    } else if (value && typeof value === "object") {
+      for (const [key, child] of Object.entries(value)) {
+        push(key);
+        stack.push(child);
+      }
+    }
+  }
+  return out;
+}
+
+export const PERSONAL_PATH_PATTERNS: ReadonlyArray<{
+  regex: RegExp;
+  label: string;
+  /** Optional context-aware classifier used instead of regex.test. */
+  test?: (text: string) => boolean;
+}> = [
   { regex: /\/mnt\/host-[a-z]\//i, label: "host mount path (/mnt/host-*)" },
   { regex: /\/home\/[A-Za-z0-9._-]+\//, label: "personal Linux home path (/home/*)" },
   { regex: /\/Users\/[A-Za-z0-9._-]+\//, label: "personal macOS home path (/Users/*)" },
-  { regex: /(?:^|[\s"'`(])[A-Za-z]:[/\\]/, label: "Windows drive path (X:/)" },
+  // R118 M2: a drive-letter path is still a private path when it follows '=',
+  // CJK text, ':' / '：', JSON punctuation or file:/// . Requiring a narrow
+  // whitespace/quote prefix let equals/CJK forms bypass every shared consumer.
+  // R118 r2 RM2 + r3: absolute X:\ / X:/, double-slash drive paths such as
+  // C://PrivateProjects, file:// and URL-embedded real drives, ASCII and
+  // non-ASCII drive-relative paths (C:Users\..., C:项目\secret.txt). Only
+  // host-shaped single-letter schemes and the narrow http(s) a:/b lookalike
+  // are exempt; see containsWindowsDrivePath.
+  {
+    regex: WINDOWS_DRIVE_PATH_RE,
+    label: "Windows drive path (X:/, X:\\ or X:relative)",
+    test: containsWindowsDrivePath,
+  },
 ];
 
 export function countChineseChars(text: string): number {
@@ -254,16 +387,21 @@ export function validateSkillFrontmatter(
 const BUILTIN_FORBIDDEN_WORD_RE =
   /\b(maven|javabean|dao|dto|chrome|pod|docker|paseo)\b/i;
 
-/** RFC1918 private IPv4 ranges (10/8, 192.168/16, 172.16/12). */
+/** RFC1918 private IPv4 ranges plus link-local (169.254/16) metadata addresses. */
 const PRIVATE_IPV4_RE =
-  /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/;
+  /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3})\b/;
 
 /** IPv6 ULA (fc00::/7), link-local (fe80::/10) and loopback (::1). */
 const PRIVATE_IPV6_RE =
   /\b(?:[fF][cCdD][0-9a-fA-F]{2}|[fF][eE][89aAbB][0-9a-fA-F]):(?:[0-9a-fA-F]{0,4}:){1,6}[0-9a-fA-F]{1,4}\b|(?:^|[\s"'`(=])::1(?:$|[\s"'`),;])/;
 
 const SYSTEM_PATH_RE = /\/(?:root|opt|tmp)\//;
-const UNC_PATH_RE = /\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9.$_-]+/;
+/**
+ * R118 r2 RM2: plain \\server\share, extended/device \\?\UNC\server\share,
+ * \\.\UNC\server\share and forward-slash //server/share. The forward form
+ * excludes // preceded by ':' so URL schemes (https://, a://) are untouched.
+ */
+const UNC_PATH_RE = /(?:\\\\[?.]\\UNC\\[A-Za-z0-9._-]+\\|\\\\[A-Za-z0-9._-]+\\|(?<!:)\/\/[A-Za-z0-9._-]+\/)[A-Za-z0-9.$_-]+/i;
 const INTERNAL_DOMAIN_RE = /\b[A-Za-z0-9][A-Za-z0-9-]*\.(?:internal|local|corp|lan)\b/i;
 
 const NETWORK_LEAK_PATTERNS: Array<{ code: string; regex: RegExp; label: string }> = [
@@ -297,78 +435,97 @@ export function scanPackLeakage(
     .map((term) => ({ term, re: compileDenylistPattern(term) }));
 
   for (const { file, text } of sources) {
-    for (const { code, regex, label } of SECRET_PATTERNS) {
-      if (regex.test(text)) {
-        issues.push({
+    // R118 r3: scan raw text plus every decoded string key/value from JSON
+    // carriers through the exact same unified rules. Deduplicate identical
+    // code+message findings so unescaped values present in both views report
+    // once, while decoded-only bypasses are still caught.
+    const views = [text];
+    if (file.toLowerCase().endsWith(".json")) {
+      for (const decoded of jsonStringValues(text)) views.push(decoded);
+    }
+    const seenFindings = new Set<string>();
+    const emit = (issue: LintIssue): void => {
+      const key = `${issue.code}\u0000${issue.message}`;
+      if (seenFindings.has(key)) return;
+      seenFindings.add(key);
+      issues.push(issue);
+    };
+
+    for (const view of views) {
+      for (const { code, regex, label } of SECRET_PATTERNS) {
+        if (regex.test(view)) {
+          emit({
+            severity: "error",
+            code,
+            file,
+            message: scope === "global"
+              ? `Detected potential ${label} in ${file}`
+              : `Secret leakage detected (${label}) in ${file}`,
+          });
+        }
+      }
+
+      // PK-F1 + R100/R118: URL-embedded passwords use the single authoritative
+      // runtime scanner across both raw text and JSON-decoded string views.
+      if (containsUrlCredential(view)) {
+        const label = "URL-embedded password";
+        emit({
           severity: "error",
-          code,
+          code: "LEAK_URL_PASSWORD",
           file,
           message: scope === "global"
             ? `Detected potential ${label} in ${file}`
             : `Secret leakage detected (${label}) in ${file}`,
         });
       }
-    }
 
-    // PK-F1: URL-embedded passwords are part of the same shared contract.
-    if (containsUrlCredential(text)) {
-      const label = "URL-embedded password";
-      issues.push({
-        severity: "error",
-        code: "LEAK_URL_PASSWORD",
-        file,
-        message: scope === "global"
-          ? `Detected potential ${label} in ${file}`
-          : `Secret leakage detected (${label}) in ${file}`,
-      });
-    }
-
-    const forbiddenWord = checkForbiddenTerms ? BUILTIN_FORBIDDEN_WORD_RE.exec(text) : null;
-    if (forbiddenWord) {
-      issues.push({
-        severity: "error",
-        code: "LEAK_FORBIDDEN_TERM",
-        file,
-        message: `Detected forbidden tool/stack-specific term "${forbiddenWord[0]}" in ${file}`,
-      });
-    }
-
-    for (const { regex, label } of PERSONAL_PATH_PATTERNS) {
-      if (regex.test(text)) {
-        issues.push({
+      const forbiddenWord = checkForbiddenTerms ? BUILTIN_FORBIDDEN_WORD_RE.exec(view) : null;
+      if (forbiddenWord) {
+        emit({
           severity: "error",
-          code: "LEAK_PERSONAL_PATH",
+          code: "LEAK_FORBIDDEN_TERM",
           file,
-          message: scope === "global"
-            ? `Detected ${label} in ${file}`
-            : `Personal path leakage detected (${label}) in ${file}`,
+          message: `Detected forbidden tool/stack-specific term "${forbiddenWord[0]}" in ${file}`,
         });
       }
-    }
 
-    if (checkNetworkLeaks) {
-      for (const np of NETWORK_LEAK_PATTERNS) {
-        if (np.regex.test(text)) {
-          issues.push({
+      for (const { regex, label, test: customTest } of PERSONAL_PATH_PATTERNS) {
+        if (customTest ? customTest(view) : regex.test(view)) {
+          emit({
             severity: "error",
-            code: np.code,
+            code: "LEAK_PERSONAL_PATH",
             file,
-            message: `Detected ${np.label} in ${file}`,
+            message: scope === "global"
+              ? `Detected ${label} in ${file}`
+              : `Personal path leakage detected (${label}) in ${file}`,
           });
         }
       }
-    }
 
-    for (const { term, re } of extraMatchers) {
-      if (matchesDenylistPattern(text, re)) {
-        issues.push({
-          severity: "error",
-          code: "LEAK_CUSTOM_DENYLIST",
-          file,
-          message: scope === "global"
-            ? `Detected custom denylist term "${term}" in ${file}`
-            : `Matched custom denylist pattern "${term}" in ${file}`,
-        });
+      if (checkNetworkLeaks) {
+        for (const np of NETWORK_LEAK_PATTERNS) {
+          if (np.regex.test(view)) {
+            emit({
+              severity: "error",
+              code: np.code,
+              file,
+              message: `Detected ${np.label} in ${file}`,
+            });
+          }
+        }
+      }
+
+      for (const { term, re } of extraMatchers) {
+        if (matchesDenylistPattern(view, re)) {
+          emit({
+            severity: "error",
+            code: "LEAK_CUSTOM_DENYLIST",
+            file,
+            message: scope === "global"
+              ? `Detected custom denylist term "${term}" in ${file}`
+              : `Matched custom denylist pattern "${term}" in ${file}`,
+          });
+        }
       }
     }
   }

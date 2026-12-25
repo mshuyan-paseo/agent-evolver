@@ -370,8 +370,19 @@ async function runCli<T>(args: string[], opts: EvolverBridgeOptions, decode: (st
         }
       }
       // Node's default message includes the complete argv (configuration can be private).
-      const rawDetail = opts.signal?.aborted ? "执行已取消" : (opts.sensitiveStdin === undefined ? stderr.trim() : "") ||
-        (failure?.killed ? "执行超时" : "退出码 " + String(failure?.code ?? "未知"));
+      // R118 W4: a process we stopped has an authoritative reason; never replace
+      // it with raw stderr or mislabel an output overflow as a timeout.
+      const stderrText = stderr.trim();
+      const stoppedLabel = stopped === "overflow" ? "输出超出限制"
+        : stopped === "timeout" ? "执行超时"
+        : stopped === "abort" ? "执行已取消" : undefined;
+      const stoppedSuffix = stoppedLabel && opts.sensitiveStdin === undefined && stderrText
+        ? "（" + (stderrText.length > 400 ? stderrText.slice(0, 400) + "…" : stderrText) + "）"
+        : "";
+      const rawDetail = stoppedLabel
+        ? stoppedLabel + stoppedSuffix
+        : opts.signal?.aborted ? "执行已取消" : (opts.sensitiveStdin === undefined ? stderrText : "") ||
+          (failure?.killed ? "执行超时" : "退出码 " + String(failure?.code ?? "未知"));
       // G3-133-AE-02: raw CLI stderr can embed private home paths / OS usernames; route
       // every non-sensitive failure detail through the unified private-path sanitizer.
       // R1-2 (dispatch 137-C rework): resolve unconditionally so an AGENT_EVOLVER_HOME-only

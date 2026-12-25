@@ -7,6 +7,7 @@
  */
 import {
   evolverToolLibraryRpc,
+  isToolLibraryId,
   toolRecordPayloadSchema,
   type EvolverToolLibraryResult,
 } from "../shared/contracts.ts";
@@ -54,7 +55,13 @@ function failure(error: unknown, opts: EvolverBridgeOptions): EvolverToolLibrary
   return { ok: false, error: cleanBridgeDetail(errorMessage(error), opts) };
 }
 
+function invalidId(label: string): EvolverToolLibraryResult {
+  return { ok: false, error: `${label}必须为小写 kebab-case（如 headless-browser）` };
+}
+
 export async function lookupToolLibrary(input: ToolLookupBridgeInput, opts: EvolverBridgeOptions = {}): Promise<EvolverToolLibraryResult> {
+  if (input.id !== undefined && !isToolLibraryId(input.id)) return invalidId("工具 id ");
+  if (input.targetHost !== undefined && !isToolLibraryId(input.targetHost)) return invalidId("主机 id ");
   try {
     const args = ["tool-library", "lookup"];
     if (input.id) args.push(cliFlag("--id", input.id));
@@ -70,6 +77,7 @@ export async function lookupToolLibrary(input: ToolLookupBridgeInput, opts: Evol
 }
 
 export async function listToolLibrary(input: ToolListBridgeInput, opts: EvolverBridgeOptions = {}): Promise<EvolverToolLibraryResult> {
+  if (input.host !== undefined && !isToolLibraryId(input.host)) return invalidId("主机 id ");
   try {
     const args = ["tool-library", "list"];
     if (input.host) args.push(cliFlag("--host", input.host));
@@ -100,6 +108,8 @@ export async function recordToolLibrary(input: ToolRecordBridgeInput, opts: Evol
 }
 
 export async function toggleToolLibrary(input: ToolToggleBridgeInput, opts: EvolverBridgeOptions = {}): Promise<EvolverToolLibraryResult> {
+  if (!isToolLibraryId(input.toolId)) return invalidId("工具 id ");
+  if (input.scriptId !== undefined && !isToolLibraryId(input.scriptId)) return invalidId("脚本 id ");
   try {
     const args = ["tool-library", "toggle", cliFlag("--tool", input.toolId)];
     if (input.scriptId) args.push(cliFlag("--script", input.scriptId));
@@ -111,6 +121,9 @@ export async function toggleToolLibrary(input: ToolToggleBridgeInput, opts: Evol
 }
 
 export async function deleteToolLibrary(input: ToolDeleteBridgeInput, opts: EvolverBridgeOptions = {}): Promise<EvolverToolLibraryResult> {
+  if (input.toolId !== undefined && !isToolLibraryId(input.toolId)) return invalidId("工具 id ");
+  if (input.scriptId !== undefined && !isToolLibraryId(input.scriptId)) return invalidId("脚本 id ");
+  if (input.hostId !== undefined && !isToolLibraryId(input.hostId)) return invalidId("主机 id ");
   try {
     const args = ["tool-library", "delete"];
     if (input.toolId) args.push(cliFlag("--tool", input.toolId));

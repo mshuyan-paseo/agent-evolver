@@ -47,7 +47,9 @@ function json(file: string, value: unknown): string { return write(file, JSON.st
 function read(file: string): string { return fs.readFileSync(file, "utf8"); }
 
 function fixture(t: TestContext) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "evolver-v070-"));
+  // R118: canonical native root (expands an 8.3 TEMP alias) so injected fs
+  // destination comparisons match the product's canonical project paths.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "evolver-v070-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const paths = resolvePaths({ homeDir: path.join(root, "home"), evolverHome: path.join(root, "state") });
   const config = createDefaultConfig(paths, { detectRunner: false });

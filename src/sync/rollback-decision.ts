@@ -79,8 +79,11 @@ export async function rollbackRulePackLocked(config: EvolverConfig, paths: Evolv
     updatePendingRuleConflict(paths, "rollback", { tag, target, repo, branch: config.pack.branch, recoveryId, head, reason: result.reason,
       attemptedAt: new Date().toISOString() });
     return { ...result, recoveryId, automaticRetry: true as const };
-  } else if (readPendingRuleConflicts(paths).rollback?.target === target) {
-    updatePendingRuleConflict(paths, "rollback", undefined);
+  } else if ("result" in result) {
+    // R118 S3: a successful rollback (of any target) invalidates the old
+    // pending rollback. Otherwise the next sync would replay that stale target
+    // even though the operator already moved forward with a different revert.
+    if (readPendingRuleConflicts(paths).rollback) updatePendingRuleConflict(paths, "rollback", undefined);
   }
   return result;
 }

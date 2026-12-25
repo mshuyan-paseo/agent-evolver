@@ -15,7 +15,8 @@ import {
   recordToolLibrary,
   toggleToolLibrary,
 } from "../../tool-library/store.js";
-import type { ToolRecordPayload } from "../../tool-library/types.js";
+import { isValidToolLibraryId, type ToolRecordPayload } from "../../tool-library/types.js";
+import { redactCliErrorText } from "../../utils/safe-error-text.js";
 import { oneOfFlag, textFlag } from "../args.js";
 import type { CliContext } from "../context.js";
 
@@ -33,6 +34,14 @@ function readStdin(): Promise<string> {
   });
 }
 
+/** R118 M1: CLI-boundary identifier check using the store's single regex contract. */
+function toolLibraryId(value: string | undefined, label: string): string | undefined {
+  if (value !== undefined && !isValidToolLibraryId(value)) {
+    throw new Error(`${label}必须为小写 kebab-case（如 headless-browser）`);
+  }
+  return value;
+}
+
 export async function toolLibrary(context: CliContext): Promise<void> {
   const { positional, flags, config, paths } = context;
   const sub = positional[1];
@@ -41,7 +50,7 @@ export async function toolLibrary(context: CliContext): Promise<void> {
     switch (sub) {
       case "list": {
         emit(listToolLibrary(packDir, {
-          host: textFlag(flags, "host"),
+          host: toolLibraryId(textFlag(flags, "host"), "主机 id "),
           query: textFlag(flags, "query"),
           includeDisabled: flags["include-disabled"] === true,
         }));
@@ -49,10 +58,10 @@ export async function toolLibrary(context: CliContext): Promise<void> {
       }
       case "lookup": {
         emit(lookupToolLibrary(packDir, {
-          id: textFlag(flags, "id"),
+          id: toolLibraryId(textFlag(flags, "id"), "工具 id "),
           query: textFlag(flags, "query"),
           fingerprint: textFlag(flags, "fingerprint"),
-          host: textFlag(flags, "host"),
+          host: toolLibraryId(textFlag(flags, "host"), "主机 id "),
           platform: oneOfFlag(flags, "platform", ["windows", "linux", "macos"]),
           includeDisabled: flags["include-disabled"] === true,
         }));
@@ -67,12 +76,16 @@ export async function toolLibrary(context: CliContext): Promise<void> {
         } catch {
           throw new Error("登记内容不是合法 JSON，请检查 tool/host 载荷");
         }
+        toolLibraryId(payload?.tool?.id, "工具 id ");
+        toolLibraryId(payload?.host?.hostId, "主机 id ");
         emit(recordToolLibrary(config, paths, payload));
         return;
       }
       case "toggle": {
         const tool = textFlag(flags, "tool");
         if (!tool) throw new Error("toggle 需要 --tool <toolId>");
+        toolLibraryId(tool, "工具 id ");
+        toolLibraryId(textFlag(flags, "script"), "脚本 id ");
         const status = oneOfFlag(flags, "status", ["active", "disabled"]);
         if (!status) throw new Error("toggle 需要 --status <active|disabled>");
         emit(toggleToolLibrary(config, paths, { tool, script: textFlag(flags, "script"), status }));
@@ -80,9 +93,9 @@ export async function toolLibrary(context: CliContext): Promise<void> {
       }
       case "delete": {
         emit(deleteToolLibrary(config, paths, {
-          tool: textFlag(flags, "tool"),
-          script: textFlag(flags, "script"),
-          host: textFlag(flags, "host"),
+          tool: toolLibraryId(textFlag(flags, "tool"), "工具 id "),
+          script: toolLibraryId(textFlag(flags, "script"), "脚本 id "),
+          host: toolLibraryId(textFlag(flags, "host"), "主机 id "),
         }));
         return;
       }
@@ -90,6 +103,8 @@ export async function toolLibrary(context: CliContext): Promise<void> {
         throw new Error("Usage: agent-evolver tool-library <list|lookup|record|toggle|delete> [options]");
     }
   } catch (error) {
-    emit({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    emit({ ok: false, error: redactCliErrorText(error instanceof Error ? error.message : String(error), {
+      homeDirs: [paths.homeDir, paths.evolverHome],
+    }) });
   }
 }

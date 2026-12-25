@@ -618,12 +618,26 @@ export const toolStatusSchema = z.enum(["active", "disabled"]);
 export const toolSideEffectSchema = z.enum(["read-only", "write", "destructive"]);
 export const hostToolStatusSchema = z.enum(["available", "unavailable", "degraded", "preferred"]);
 
+/**
+ * R118 M1: one strict lowercase-kebab contract for every tool-library
+ * tool/script/host identifier entering RPC or agent-tool schemas. It mirrors
+ * the root store's authoritative isValidToolLibraryId regex; separators,
+ * drive letters, dots and control characters can never reach the CLI bridge.
+ */
+export const TOOL_LIBRARY_KEBAB_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export function isToolLibraryId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= FREE_TEXT_LIMITS.identifier &&
+    TOOL_LIBRARY_KEBAB_RE.test(value);
+}
+export const toolLibraryIdSchema = z.string().max(FREE_TEXT_LIMITS.identifier)
+  .regex(TOOL_LIBRARY_KEBAB_RE, "必须为小写 kebab-case 标识（如 headless-browser）");
+
 export const toolScriptParameterSchema = z.object({
   name: z.string(), description: z.string(),
   required: z.boolean().optional(), default: z.string().optional(),
 });
 export const toolScriptSchema = z.object({
-  id: z.string(), title: z.string(), file: z.string(), runtime: z.string(),
+  id: toolLibraryIdSchema, title: z.string(), file: z.string(), runtime: z.string(),
   platforms: z.array(toolPlatformSchema).nonempty(),
   sideEffect: toolSideEffectSchema, requiresAuth: z.boolean(), verified: z.literal(true),
   status: toolStatusSchema, summary: z.string(),
@@ -646,7 +660,7 @@ export const toolEntrySchema = z.object({
   scripts: z.array(toolScriptSchema), updatedAt: z.string(),
 });
 export const hostToolRecordSchema = z.object({
-  toolId: z.string(), status: hostToolStatusSchema,
+  toolId: toolLibraryIdSchema, status: hostToolStatusSchema,
   version: z.string().optional(), entrypoint: z.string().optional(), notes: z.string().optional(),
   verifiedAt: z.string(), recordedByHost: z.string().optional(),
 });
@@ -681,7 +695,7 @@ export const toolComparisonCandidateSchema = z.object({
 /** Record payloads reuse FREE_TEXT_LIMITS; the whole payload is additionally size-capped. */
 export const TOOL_RECORD_MAX_CHARS = 64_000;
 export const toolRecordToolInputSchema = z.object({
-  id: text.max(FREE_TEXT_LIMITS.identifier),
+  id: toolLibraryIdSchema,
   name: z.string().max(FREE_TEXT_LIMITS.label).optional(),
   category: toolCategorySchema.optional(),
   summary: z.string().max(FREE_TEXT_LIMITS.summary).optional(),
@@ -696,7 +710,7 @@ export const toolRecordToolInputSchema = z.object({
   scriptContents: z.record(z.string(), z.string().max(FREE_TEXT_LIMITS.context)).optional(),
 });
 export const hostRecordInputSchema = z.object({
-  hostId: text.max(FREE_TEXT_LIMITS.identifier),
+  hostId: toolLibraryIdSchema,
   displayName: z.string().max(FREE_TEXT_LIMITS.label).optional(),
   serverId: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
   os: toolPlatformSchema.optional(),
@@ -715,26 +729,26 @@ export const evolverToolLibraryRpc = defineRpc({
   input: z.union([
     z.strictObject({
       action: z.literal("list"),
-      host: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
+      host: toolLibraryIdSchema.optional(),
       query: z.string().max(FREE_TEXT_LIMITS.query).optional(),
       includeDisabled: z.boolean().optional(),
     }),
     z.strictObject({
       action: z.literal("read"),
-      id: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
-      host: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
+      id: toolLibraryIdSchema.optional(),
+      host: toolLibraryIdSchema.optional(),
     }),
     z.strictObject({
       action: z.literal("toggle"),
-      toolId: text.max(FREE_TEXT_LIMITS.identifier),
-      scriptId: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
+      toolId: toolLibraryIdSchema,
+      scriptId: toolLibraryIdSchema.optional(),
       status: toolStatusSchema,
     }),
     z.strictObject({
       action: z.literal("delete"),
-      toolId: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
-      scriptId: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
-      hostId: z.string().max(FREE_TEXT_LIMITS.identifier).optional(),
+      toolId: toolLibraryIdSchema.optional(),
+      scriptId: toolLibraryIdSchema.optional(),
+      hostId: toolLibraryIdSchema.optional(),
     }),
   ]),
   output: z.object({

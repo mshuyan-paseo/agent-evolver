@@ -140,7 +140,13 @@ function lockTimeoutError(lockPath: string, timeoutMs: number): Error {
   const holder = info
     ? ` (held by pid ${info.pid} since ${new Date(info.createdAt).toISOString()})`
     : "";
-  return new Error(`Timed out after ${timeoutMs}ms waiting for file lock: ${lockPath}${holder}`);
+  // R118 S1: never include the absolute lock path in the thrown message. This
+  // error can cross CLI stdout/stderr or any other caller not covered by an
+  // outer sanitizer; the fixed wording plus whitelisted code stays actionable
+  // without exposing a private data home.
+  return Object.assign(new Error(`Timed out after ${timeoutMs}ms waiting for file lock${holder}`), {
+    code: "ETIMEDOUT",
+  });
 }
 
 function resolveOptions(options?: FileLockOptions): Required<FileLockOptions> {

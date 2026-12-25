@@ -71,8 +71,15 @@ export function shouldInjectEvolverTools(request: EvolverToolInjectionRequest): 
   return !(typeof parentLabel === "string" && parentLabel.trim().length > 0);
 }
 
+export type EvolverToolLiveSettings = Pick<EvolverToolsOptions, "cliPath" | "evolverHome"> & { injectTools: boolean };
+
 export interface EvolverToolsOptions extends EvolverBridgeOptions {
-  readSettings?: () => Promise<Pick<EvolverToolsOptions, "cliPath" | "evolverHome"> & { injectTools: boolean }>;
+  readSettings?: () => Promise<EvolverToolLiveSettings>;
+  /**
+   * R118 S6: when supplied, the caller owns a gate/lease boundary around the
+   * entire tool execution (settings read + CLI invocation + result mapping).
+   */
+  withSettings?: <T>(run: (settings: EvolverToolLiveSettings) => Promise<T>) => Promise<T>;
 }
 
 function toResult(payload: { ok: boolean }, rpcName: string, opts?: EvolverBridgeOptions): AgentToolResult {
@@ -95,12 +102,22 @@ function errorResult(error: unknown, opts?: EvolverBridgeOptions): AgentToolResu
 }
 
 export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDefinition[] {
-  const invocation = async (signal: AbortSignal) => {
+  const invocation = async <T>(
+    signal: AbortSignal,
+    action: (live: EvolverBridgeOptions & { injectTools?: boolean; signal: AbortSignal }) => Promise<T>,
+  ): Promise<T> => {
     if (signal.aborted) throw new Error("执行已取消");
+    if (opts.withSettings) {
+      return await opts.withSettings(async (settings) => {
+        if (settings.injectTools === false) throw new Error("插件设置已关闭智能体工具");
+        if (signal.aborted) throw new Error("执行已取消");
+        return await action({ ...opts, ...settings, signal });
+      });
+    }
     const live = await opts.readSettings?.();
     if (live?.injectTools === false) throw new Error("插件设置已关闭智能体工具");
     if (signal.aborted) throw new Error("执行已取消");
-    return { ...opts, ...live, signal };
+    return await action({ ...opts, ...live, signal });
   };
   const projectDir = (context: AgentToolContext & { cwd?: string | null }, input?: string) => {
     // Current Paseo exposes cwd on the agent; prefer invocation cwd if supplied.
@@ -128,22 +145,24 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
     async execute(input, context) {
       let bridgeOpts: EvolverBridgeOptions | undefined;
       try {
-        bridgeOpts = await invocation(context.signal);
-        const result = await recordMistake(
-          {
-            summary: input.summary,
-            severity: input.severity,
-            source: "paseo",
-            principle: input.principle,
-            sessionId: input.sessionId ?? context.agent.id,
-            context: input.context,
-            scope: input.scope,
-            projectDir: input.projectDir !== undefined || input.scope === "project"
-              ? projectDir(context, input.projectDir) : undefined,
-          },
-          bridgeOpts,
-        );
-        return toResult(result, "evolver.record-mistake", bridgeOpts);
+        return await invocation(context.signal, async (live) => {
+          bridgeOpts = live;
+          const result = await recordMistake(
+            {
+              summary: input.summary,
+              severity: input.severity,
+              source: "paseo",
+              principle: input.principle,
+              sessionId: input.sessionId ?? context.agent.id,
+              context: input.context,
+              scope: input.scope,
+              projectDir: input.projectDir !== undefined || input.scope === "project"
+                ? projectDir(context, input.projectDir) : undefined,
+            },
+            live,
+          );
+          return toResult(result, "evolver.record-mistake", live);
+        });
       } catch (error) {
         return errorResult(error, bridgeOpts);
       }
@@ -163,13 +182,15 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
     async execute(input, context) {
       let bridgeOpts: EvolverBridgeOptions | undefined;
       try {
-        bridgeOpts = await invocation(context.signal);
-        const result: EvolverLookupResult = await lookupMethodology(input.query, {
-          ...bridgeOpts,
-          scope: input.scope,
-          projectDir: projectDir(context, input.projectDir),
+        return await invocation(context.signal, async (live) => {
+          bridgeOpts = live;
+          const result: EvolverLookupResult = await lookupMethodology(input.query, {
+            ...live,
+            scope: input.scope,
+            projectDir: projectDir(context, input.projectDir),
+          });
+          return toResult(result, "tool:lookup", live);
         });
-        return toResult(result, "tool:lookup", bridgeOpts);
       } catch (error) {
         return errorResult(error, bridgeOpts);
       }
@@ -187,9 +208,11 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
     async execute(input, context) {
       let bridgeOpts: EvolverBridgeOptions | undefined;
       try {
-        bridgeOpts = await invocation(context.signal);
-        const result = await syncMethodology({ ...bridgeOpts, force: input.force });
-        return toResult(result, "evolver.sync", bridgeOpts);
+        return await invocation(context.signal, async (live) => {
+          bridgeOpts = live;
+          const result = await syncMethodology({ ...live, force: input.force });
+          return toResult(result, "evolver.sync", live);
+        });
       } catch (error) {
         return errorResult(error, bridgeOpts);
       }
@@ -211,9 +234,11 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
     async execute(input, context) {
       let bridgeOpts: EvolverBridgeOptions | undefined;
       try {
-        bridgeOpts = await invocation(context.signal);
-        const result = await lookupToolLibrary(input, bridgeOpts);
-        return toResult(result, "evolver.tool-library", bridgeOpts);
+        return await invocation(context.signal, async (live) => {
+          bridgeOpts = live;
+          const result = await lookupToolLibrary(input, live);
+          return toResult(result, "evolver.tool-library", live);
+        });
       } catch (error) {
         return errorResult(error, bridgeOpts);
       }
@@ -229,9 +254,11 @@ export function createEvolverTools(opts: EvolverToolsOptions = {}): AgentToolDef
     async execute(input, context) {
       let bridgeOpts: EvolverBridgeOptions | undefined;
       try {
-        bridgeOpts = await invocation(context.signal);
-        const result = await recordToolLibrary(input, bridgeOpts);
-        return toResult(result, "evolver.tool-library", bridgeOpts);
+        return await invocation(context.signal, async (live) => {
+          bridgeOpts = live;
+          const result = await recordToolLibrary(input, live);
+          return toResult(result, "evolver.tool-library", live);
+        });
       } catch (error) {
         return errorResult(error, bridgeOpts);
       }

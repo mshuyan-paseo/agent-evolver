@@ -55,7 +55,10 @@ const REVISION = "2.2.0";
 const emptyWatermarks = (): WatermarkStore => ({ schemaVersion: 1, entries: {} });
 
 function tempDir(t: TestContext) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "evolver-wave11a-"));
+  // R118: canonical native path keeps fixture destinations identical to the
+  // product's canonical project paths (otherwise an 8.3 TEMP alias breaks
+  // injected fs failure comparisons and makes failure tests silently pass).
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "evolver-wave11a-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }
