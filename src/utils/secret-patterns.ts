@@ -20,6 +20,14 @@
  * URL userinfo, high-entropy runs). ZERO external dependencies.
  */
 
+// R142 / r15 unification: the generated shared master is byte-synced from the promoted template.
+// R100's linear token scanner remains the numbering-aware authority for ordinary credentials;
+// r15 is invoked only for its control-gap URL userinfo capability that R100 intentionally does not
+// reimplement here (pure TAB/CR/LF password such as `ssh://user.name:\t@github.com/...`).
+import { redactCredentialText } from "../generated/private-text-redaction.js";
+const R15_URL_USERINFO_PLACEHOLDER = "\uE200";
+const CONTROL_GAP_USERINFO_RE = /:\/\/[^/\s@]+:[\t\r\n]+@/;
+
 export interface SecretTokenPattern {
   code: string;
   regex: RegExp;
@@ -1034,6 +1042,10 @@ export function redactSecretTokens(text: string, label: (secret: string) => stri
   let out = text;
   for (const re of secretRedactRegexes()) out = out.replace(re, (match) => label(match));
   out = redactUrlCredentials(out, label);
+  if (CONTROL_GAP_USERINFO_RE.test(out)) {
+    out = redactCredentialText(out, { credentialPlaceholder: R15_URL_USERINFO_PLACEHOLDER })
+      .replaceAll(R15_URL_USERINFO_PLACEHOLDER, label("r15:control-gap-url-userinfo"));
+  }
   out = out.replace(HIGH_ENTROPY_TOKEN_RE, (match) => label(match));
   return out;
 }
@@ -1041,5 +1053,5 @@ export function redactSecretTokens(text: string, label: (secret: string) => stri
 /** True when `text` contains any shared token-shaped credential. */
 export function containsSecretToken(text: string): boolean {
   return SECRET_TOKEN_PATTERNS.some(({ regex }) => regex.test(text)) ||
-    containsUrlCredential(text);
+    containsUrlCredential(text) || CONTROL_GAP_USERINFO_RE.test(text);
 }

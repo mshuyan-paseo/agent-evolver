@@ -88,7 +88,8 @@ test("246-R76 [修复引入-1关闭]: bare multi-hextet private IPv6 adjacent to
 test("249-R76-sync [终审母版8d87回归关闭]: plugin cleanBridgeDetail masks JSON-escaped Windows paths and PGPASSWORD assignments without truncation fallback", () => {
   const jsonPath = String.raw`{"path":"D:\\Users\\bob\\secret.txt"}`;
   const jsonOut = cleanBridgeDetail(`open ${jsonPath} failed`, OPTIONS);
-  assert.equal(jsonOut, `open {"path":"<HOME>"} failed`);
+  // R142/r15: cleanDetail's configured source/OS-home policy uses AE's [来源地址] label.
+  assert.equal(jsonOut, `open {"path":"[来源地址]"} failed`);
   for (const fragment of ["D:", "Users", "bob", "secret.txt", "\\\\"]) {
     assert.ok(!jsonOut.includes(fragment), `plugin leaked ${fragment} from JSON-escaped Windows path: ${jsonOut}`);
   }

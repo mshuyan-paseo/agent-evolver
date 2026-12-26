@@ -604,3 +604,33 @@ test('M01: --skip-checks never bypasses a failing check-requirements gate', (t) 
   assert.match(result.stderr, /--skip-checks is forbidden/);
   unchanged();
 });
+
+test('R142 AE-242A4-02: every mandatory gate reads the actual pending target version in both packages', (t) => {
+  const { cwd, git, read, readRaw, write, run } = fixture(t, { hostCompileGate: 0 });
+  const rootPkg = read('package.json');
+  rootPkg.scripts = {
+    test: 'node -e "const fs=require(\'fs\');const v=JSON.parse(fs.readFileSync(\'package.json\',\'utf8\')).version;if(v!==\'0.10.6\')process.exit(1)"',
+  };
+  write('package.json', rootPkg);
+  const pluginPkg = read('paseo-plugin/package.json');
+  const targetGate = "const fs=require('fs');const v=JSON.parse(fs.readFileSync('package.json','utf8')).version;const m=JSON.parse(fs.readFileSync('paseo-plugin.json','utf8'));const ts=fs.readFileSync('shared/version.ts','utf8');const root=JSON.parse(fs.readFileSync('../package.json','utf8')).version;if(v!=='0.10.6'||root!=='0.10.6'||!m.description.startsWith('v0.10.6 ·')||!ts.includes('pluginVersion = \\\"0.10.6\\\"'))process.exit(1)";
+  pluginPkg.scripts = {
+    typecheck: "node -e \"" + targetGate + '"',
+    'build:check': "node -e \"" + targetGate + '"',
+    test: "node -e \"" + targetGate + '"',
+  };
+  write('paseo-plugin/package.json', pluginPkg);
+  git('add', '-A');
+  git('commit', '-qm', 'R142 version-sensitive gates fixture');
+  const result = run('patch');
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(read('package.json').version, '0.10.6');
+  assert.equal(read('paseo-plugin/package.json').version, '0.10.6');
+  assert.match(readRaw('paseo-plugin/paseo-plugin.json'), /"description": "v0\.10\.6 ·/);
+  assert.match(readRaw('paseo-plugin/shared/version.ts'), /pluginVersion = "0\.10\.6"/);
+  assert.match(readRaw('package-lock.json'), /"version": "0\.10\.6"/);
+  assert.match(readRaw('paseo-plugin/package-lock.json'), /"version": "0\.10\.6"/);
+  assert.equal(git('tag', '--list'), 'v0.10.6');
+  assert.equal(git('status', '--porcelain'), '');
+  assert.equal(readRaw('.git/gate-runs').includes('H'), true, 'managed host compile ran against target');
+});

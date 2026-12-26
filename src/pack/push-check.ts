@@ -122,27 +122,29 @@ function hasSafeScpHostShape(candidate: string): boolean {
  * PEM/github_pat/glpat coverage on top so no gate can drift from the others.
  */
 export function redactRemoteText(text: string): string {
-  // Dispatch 229-1: keep only the display-layer URL query/fragment strip. PEM, credential,
-  // path, e-mail and residual masking are delegated in ONE call to the shared master with
-  // the legacy "***" placeholder; there is no repo-local PEM pre-pass.
-  const display = text.replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)[?#]\S*/gi, "$1");
+  // R142 / AE-242A4-01: the promoted r15 master sees the ORIGINAL bytes first. The former
+  // pre-master query/fragment strip treated `?/#` inside a password as URL delimiters and cut
+  // the credential before the master could see it. Only the SCP transport special-case below
+  // (not a URL credential parser) precedes the master.
   // U7 (dispatch 229-1): SCP remotes use structured `user@host:path` transport syntax, not an
   // e-mail address. Format only the host token and return it directly (never through the general
   // redactor). Neither the transport username nor any path/query bytes are surfaced.
   // URL forms, no-user `host:path` candidates and prose such as "alice@example.com: note"
   // fall through to the shared general redactor.
-  const scp = scpRemote.exec(display);
+  const scp = scpRemote.exec(text);
   if (scp) {
     const separator = "@" + scp[1] + ":";
-    const userEnd = display.indexOf(separator);
-    const pathPart = userEnd > 0 ? display.slice(userEnd + separator.length) : "";
+    const userEnd = text.indexOf(separator);
+    const pathPart = userEnd > 0 ? text.slice(userEnd + separator.length) : "";
     // SCP paths never start with whitespace; this keeps prose such as
     // "alice@example.com: note" on the shared e-mail-masking path.
     if (userEnd > 0 && pathPart.length > 0 && !/^\s/.test(pathPart)) {
       return isSafeScpHostToken(scp[1] ?? "") ? scp[1]! : "***";
     }
   }
-  return redactPrivateText(display, REMOTE_CREDENTIAL_REDACTION);
+  // Query/fragment display redaction is a non-security presentation rule and runs AFTER the
+  // master has already masked every credential byte; it can never hide a password from r15.
+  return redactPrivateText(text, REMOTE_CREDENTIAL_REDACTION).replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)[?#]\S*/gi, "$1");
 }
 
 const scpRemote = /^(?:[^/\\:\s@]+@)?(\[[^\]\s]+\]|[^/\\:\s@]+):[^:].*$/;

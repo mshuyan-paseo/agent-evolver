@@ -1,7 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmdirSync, unlinkSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, rmdirSync,
+  symlinkSync, unlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const DEV = 'refs/heads/dev';
 const MAIN = 'refs/heads/main';
@@ -205,11 +209,93 @@ function requireCleanDev() {
   }
 }
 
+/* R142 / AE-242A4-02: the gates must inspect the COMPLETE pending release tree, not the old base
+ * worktree. Materialize base tracked files + every prepared metadata/CHANGELOG edit into a private
+ * temporary tree under .git; the caller worktree/index/refs are untouched. Both packages retain
+ * their dependency lookup through junctions to the already-installed ignored node_modules (never
+ * committed, never copied into the release tree). All mandatory gates run with cwd inside target. */
+function createTargetWorkspace(base, edits) {
+  const gitDir = resolve(cwd, git(['rev-parse', '--git-dir']));
+  const parent = mkdtempSync(join(gitDir, 'ae-release-target-'));
+  const dir = join(parent, 'tree');
+  const links = [];
+  try {
+    mkdirSync(dir, { recursive: true });
+    const indexDir = join(parent, 'index');
+    mkdirSync(indexDir, { recursive: true });
+    const env = { ...process.env, GIT_INDEX_FILE: join(indexDir, 'index') };
+    git(['read-tree', base], { env });
+    git(['checkout-index', '--all', '--force', '--prefix=' + dir.replace(/\\/g, '/').replace(/\/?$/, '/')], { env });
+    for (const edit of edits) {
+      const dest = join(dir, ...edit.file.split('/'));
+      mkdirSync(dirname(dest), { recursive: true });
+      writeFileSync(dest, edit.kind === 'json' ? formatJson(edit.value) : edit.value, 'utf8');
+    }
+    const link = (at, to, label) => {
+      if (!existsSync(to)) return;
+      symlinkSync(to, at, process.platform === 'win32' ? 'junction' : 'dir');
+      links.push({ at, label });
+    };
+    // Metadata link: gates that intentionally record markers under .git see the original metadata.
+    link(join(dir, '.git'), resolve(cwd, '.git'), '.git');
+    link(join(dir, 'node_modules'), join(cwd, 'node_modules'), 'node_modules');
+    link(join(dir, 'paseo-plugin', 'node_modules'), join(cwd, 'paseo-plugin', 'node_modules'), 'paseo-plugin/node_modules');
+    return { parent, dir };
+  } catch (error) {
+    try { cleanupTargetWorkspace({ parent, dir }); } catch { /* keep primary failure */ }
+    throw error;
+  }
+}
+
+function cleanupTargetWorkspace(target) {
+  if (!target || !existsSync(target.parent)) return;
+  for (const rel of ['paseo-plugin/node_modules', 'node_modules', '.git']) {
+    const p = join(target.dir, ...rel.split('/'));
+    try {
+      if (lstatSync(p).isSymbolicLink()) {
+        if (process.platform === 'win32') rmdirSync(p); else unlinkSync(p);
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  rmSync(target.parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+}
+
+function snapshotTargetTree(dir) {
+  const out = new Map();
+  const walk = (absBase, relBase) => {
+    for (const entry of readdirSync(absBase, { withFileTypes: true })) {
+      if (relBase === '' && entry.name === '.git') continue;
+      const rel = relBase === '' ? entry.name : relBase + '/' + entry.name;
+      const abs = join(absBase, entry.name);
+      const st = lstatSync(abs);
+      if (st.isSymbolicLink()) out.set(rel, { type: 'symlink', target: readlinkSync(abs) });
+      else if (st.isDirectory()) walk(abs, rel);
+      else if (st.isFile()) out.set(rel, { type: 'file', sha256: createHash('sha256').update(readFileSync(abs)).digest('hex') });
+      else out.set(rel, { type: 'other' });
+    }
+  };
+  walk(dir, '');
+  return out;
+}
+
+function verifyTargetTreeUnchanged(dir, snapshot) {
+  const after = snapshotTargetTree(dir);
+  const problems = [];
+  for (const [rel, before] of snapshot) {
+    const now = after.get(rel);
+    if (!now) problems.push(rel + ' (missing)');
+    else if (before.type !== now.type || before.sha256 !== now.sha256 || before.target !== now.target) problems.push(rel + ' (modified)');
+  }
+  if (problems.length > 0) throw new Error('Pre-release checks modified the materialized target tree: ' + problems.slice(0, 8).join(', '));
+}
+
 // COMMON-R6 §4.1 (upgraded for v0.13.1): after the idempotent tag check, run the FULL
 // dual-directory gate set — the root npm test (build + typecheck + unit + serial) plus the
 // plugin's typecheck / build:check (canonical import boundary + UI contract) / npm test
-// (which includes test:ui-structure). The worktree is clean and equal to `base` here, so
-// checking the working tree is checking the released tree. Scripts a package.json does not
+// (which includes test:ui-structure). R142: all gates run in the materialized TARGET tree that
+// already contains the new version/manifest/locks/CHANGELOG. Scripts a package.json does not
 // define are skipped (minimal fixtures, e.g. the release selftest); an already-released tag
 // returns before any gate runs.
 function runNpmScriptIn(dir, scriptName, label) {
@@ -235,11 +321,11 @@ function runNpmScriptIn(dir, scriptName, label) {
   }
 }
 
-function runReleaseChecks(base) {
+function runReleaseChecks(base, workdir) {
   const rootPkg = readJson(base, PACKAGE);
   const pluginPkg = readJson(base, PLUGIN_PACKAGE);
-  const pluginDir = join(cwd, 'paseo-plugin');
-  if (rootPkg.scripts && rootPkg.scripts.test) runNpmScriptIn(cwd, 'test', 'Root test');
+  const pluginDir = join(workdir, 'paseo-plugin');
+  if (rootPkg.scripts && rootPkg.scripts.test) runNpmScriptIn(workdir, 'test', 'Root test');
   if (pluginPkg.scripts && pluginPkg.scripts.typecheck) runNpmScriptIn(pluginDir, 'typecheck', 'Plugin typecheck');
   if (pluginPkg.scripts && pluginPkg.scripts['build:check']) runNpmScriptIn(pluginDir, 'build:check', 'Plugin build:check');
   // G1-11 (dispatch 100-D): the real host-compile gate (--managed-install) is mandatory whenever
@@ -341,7 +427,15 @@ function release(input) {
   // Dispatch 65-E (C1): promote root CHANGELOG.md Unreleased -> vX.Y.Z (or validate an existing entry).
   prepareHistoryEdit(base, version, edits);
 
-  runReleaseChecks(base);
+  let target = null;
+  try {
+    target = createTargetWorkspace(base, edits);
+    const snapshot = snapshotTargetTree(target.dir);
+    runReleaseChecks(base, target.dir);
+    verifyTargetTreeUnchanged(target.dir, snapshot);
+  } finally {
+    if (target) cleanupTargetWorkspace(target);
+  }
   const tree = createTree(base, edits);
   const message = 'Release ' + tag;
   const commit = git(['commit-tree', tree, '-p', base, '-m', message]);

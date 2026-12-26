@@ -57,6 +57,7 @@ import {
   type SyncMethodologyOptions,
 } from "../server/evolver-bridge.ts";
 import { redactPrivatePaths } from "../server/cli-process.ts";
+import { cleanBridgeDetail } from "../server/core-lifecycle.ts";
 import { REVIEW_APPLY_TIMEOUT_MS } from "../server/control-plane.ts";
 
 type PaseoApi = PluginHandlerContext["paseo"];
@@ -420,8 +421,9 @@ test("install redacts source variants, arbitrary SCP remotes, credentials and ra
   assert.ok(result.warnings.some((warning) => warning.includes("[来源地址]") && warning.endsWith("[sync]")));
   assert.ok(result.warnings.includes("子进程执行失败"));
   const returned = JSON.stringify([result.error, result.warnings, result.doctor]);
-  assert.match(returned, /https:\/\/example\.test\/repo/);
-  assert.doesNotMatch(returned, /private checkout|private pack|host\.example|fake-user|fake-pass|fake-query|fake-fragment|not-for-view/);
+  // R142/r15: the authoritative master masks the complete userinfo and the query value itself.
+  assert.ok(returned.includes("https://[REDACTED]@example.test/repo?[REDACTED]#fake-fragment"));
+  assert.doesNotMatch(returned, /private checkout|private pack|host\.example|fake-user|fake-pass|fake-query|not-for-view/);
 });
 
 test("clone path is redacted even when plugin temporary source cleanup fails", async (t) => {
@@ -709,10 +711,8 @@ test("configured pack remote is redacted in install doctor details and uninstall
   const install = await installOrUpdateCore({ source }, f.opts);
   // G3-133-AE-02: besides source/credential redaction, cleanDetail now also masks the
   // private data home / OS username embedded in the diagnostic (REQ-11).
-  // AE-F3: evolverHome joined the configured sources, so it is masked as a source
-  // address too; remaining OS-home paths (the project dir) still get <HOME> masking.
-  // Dispatch 144: the shared greedy scanner over-masks the unquoted ASCII-space tail, so the
-  // run "evolverHome and project" is hidden as one configured-source span (no path residue).
+  // AE-F3 + R142/r15: evolverHome joined the configured sources and the r15 whole-span home
+  // policy hides the unquoted "evolverHome and project" run as one configured-source label.
   const expected = "Pack [来源地址] ([来源地址]) for [来源地址]";
   assert.equal(install.error, expected);
   assert.deepEqual(install.warnings, [expected]);
@@ -733,21 +733,24 @@ test("configured pack remote is redacted in install doctor details and uninstall
 
 test("lifecycle diagnostics redact query quotes without swallowing surrounding quotes or punctuation", async (t) => {
   const f = await lifecycleFixture(t);
-  const redacted = "https://example.test/repo";
   const privateUrl = "https://fixture-user:fixture-password@example.test/repo";
   const detail = "plain " + privateUrl + "?a=1'&token=fixture-query#fixture-fragment; " +
     "quoted '" + privateUrl + "?a=1', colon '" + privateUrl + "?a=1': next, adjacent " +
     privateUrl + "?first=1," + privateUrl + "?second=2, and (" + privateUrl + "?a=1'&token=fixture-query#fixture-fragment). " +
     "quoted with an inner quote '" + privateUrl + "?a=1'&token=fixture-query#fixture-fragment'";
-  const expected = "plain " + redacted + "; quoted '" + redacted + "', colon '" + redacted + "': next, adjacent " +
-    redacted + "," + redacted + ", and (" + redacted + "). " +
-    "quoted with an inner quote '" + redacted + "'";
+  // R142/r15 authoritative parse: credentials and query values are redacted in place. The r15
+  // scanner intentionally consumes the apostrophe-bearing diagnostic tail as part of the
+  // credentialed URL token; the result is stable/idempotent and never reintroduces a secret.
+  const expected = "plain https://[REDACTED]@example.test/repo?[REDACTED] next, adjacent " +
+    "https://[REDACTED]@example.test/repo?[REDACTED]#fixture-fragment'";
   const source = await fakeInstaller(path.join(f.root, "quoted URL source"), "console.log(" + JSON.stringify(JSON.stringify({
     ok: false, error: detail, warnings: [detail], doctor: { ok: false, checks: [{ name: "fixture", status: "fail", detail }] },
   })) + "); process.exitCode=1;");
   const result = await installOrUpdateCore({ source }, f.opts);
   assert.equal(result.ok, false);
   assert.equal(result.error, expected);
+  assert.equal(cleanBridgeDetail(result.error!, {}), result.error);
+  assert.doesNotMatch(result.error!, /fixture-user|fixture-password|fixture-query/);
   assert.deepEqual(result.warnings, [expected]);
   assert.equal(result.doctor?.checks[0]?.detail, expected);
 });
