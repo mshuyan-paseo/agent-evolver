@@ -499,7 +499,8 @@ const TRANSPORT_NETWORK_POLICY = {
 // stopped at whitespace/quotes/angles and handed a truncated credential prefix to the parser. The
 // scanner below finds every transport scheme start and mirrors the root URL-credential authority
 // semantics (same-line reachability to `@<valid-host>` while in an unclosed password stage).
-const TRANSPORT_START_RE = /(?<![A-Za-z0-9+._-])(?:git\+ssh|ssh\+git|ssh|git):\/\//gi;
+const TRANSPORT_START_RE = /(?<![A-Za-z0-9+._-])(?:git\+ssh|ssh\+git|https?|wss?|ftp|ssh|git):\/\//gi;
+const SPECIAL_NETWORK_SCHEME_RE = /^(?:https?|wss?|ftp)$/i;
 const TRANSPORT_TEXT_TERMINATOR = /[\s"<>\u2026]/;
 const TRANSPORT_URL_CONTROL_CHARS = /[\t\r\n]/g;
 const DETAIL_MAX_LENGTH = 800;
@@ -508,7 +509,7 @@ const DETAIL_TRUNCATION_MARKER = "…";
 // by path/query/word characters (e.g. `ssh://[REDACTED]@<INTERNAL_HOST>[路径已隐藏]/secret/path`)
 // is NOT exempted and falls through to re-redaction, while legitimate terminals followed by
 // whitespace/EOF/quotes/sentence punctuation remain idempotent.
-const TRANSPORT_TERMINAL_RE = /(?<![A-Za-z0-9+._-])(?:git\+ssh|ssh\+git|ssh|git):\/\/(?:\[REDACTED\]@)?(?:<INTERNAL_HOST>|<IP>)(?:\[路径已隐藏\])?(?=$|[\s"'<>\u2026，。；：！？、]|[,;:.)\]]+(?=$|[\s"'<>\u2026，。；：！？、]))/gi;
+const TRANSPORT_TERMINAL_RE = /(?<![A-Za-z0-9+._-])(?:git\+ssh|ssh\+git|https?|wss?|ftp|ssh|git):\/\/(?:\[REDACTED\]@)?(?:<INTERNAL_HOST>|<IP>)(?:\[路径已隐藏\])?(?=$|[\s"'<>\u2026，。；：！？、]|[,;:.)\]]+(?=$|[\s"'<>\u2026，。；：！？、]))/gi;
 
 type TransportUserinfoClass = "whitelist" | "emptyColon" | "alias" | "password" | "none";
 interface ParsedTransport {
@@ -812,11 +813,14 @@ function isOrdinaryTransportHostPortAuthority(compact: string): boolean {
   if (colon <= 0) return false;
   if (compact.indexOf(":", colon + 1) >= 0) return false;
   const portStr = compact.slice(colon + 1);
-  if (portStr.length > 0) {
-    if (!/^\d+$/.test(portStr)) return false;
-    const trimmed = portStr.replace(/^0+/, "");
-    if (trimmed.length > 5 || (trimmed.length > 0 && Number(trimmed) > 65535)) return false;
-  }
+  // R142 r2 必修: an empty port (`user.name:`) is ambiguous with `user:password@host`. Treating it
+  // as an ordinary host:port made the scanner stop at a leading password delimiter (`"`, raw space,
+  // TAB, `<`, `>`, ...), leaking the username/password prefix and restoring a duplicated colon.
+  // Only a non-empty, pure-digit WHATWG-valid port may claim the ordinary host:port path here.
+  if (portStr.length === 0) return false;
+  if (!/^\d+$/.test(portStr)) return false;
+  const trimmed = portStr.replace(/^0+/, "");
+  if (trimmed.length > 5 || (trimmed.length > 0 && Number(trimmed) > 65535)) return false;
   const hostPart = compact.slice(0, colon);
   const at = hostPart.indexOf("@");
   if (at >= 0) {
@@ -839,6 +843,7 @@ interface ScannedTransport {
  * path delimiter exactly as before. After the real `@host` the tail is consumed normally. */
 function scanTransportTokenAt(text: string, start: number, matchedScheme: string, hasSameLineValidAt: (pos: number) => boolean): ScannedTransport {
   const scheme = matchedScheme.slice(0, -3);
+  const specialScheme = SPECIAL_NETWORK_SCHEME_RE.test(scheme);
   const restStart = start + matchedScheme.length;
   const n = text.length;
   const authorityStartsBracket = text[restStart] === "[";
@@ -893,9 +898,15 @@ function scanTransportTokenAt(text: string, start: number, matchedScheme: string
   }
   const authEnd = i;
   let rawEnd = authEnd;
-  while (rawEnd < n && !TRANSPORT_TEXT_TERMINATOR.test(text[rawEnd]!)) rawEnd += 1;
+  while (rawEnd < n && !TRANSPORT_TEXT_TERMINATOR.test(text[rawEnd]!)) {
+    // A comma/semicolon-separated adjacent special URL in the same whitespace-delimited run is a
+    // separate token (legacy diagnostics such as `url?first=1,url?second=2,`). Stop before its
+    // fresh scheme so each URL reaches its own deterministic terminal and the separator is kept.
+    if (specialScheme && rawEnd > authEnd && /^[,;]$/.test(text[rawEnd - 1] ?? "") && isFreshTransportSchemeAt(text, rawEnd)) break;
+    rawEnd += 1;
+  }
   const rawToken = text.slice(start, rawEnd);
-  const suffix = transportTrailingSuffix(rawToken);
+  const suffix = transportTrailingSuffix(rawToken, start > 0 ? text[start - 1]! : "");
   const address = rawToken.slice(0, rawToken.length - suffix.length);
   const addressEnd = start + address.length;
   const authorityStop = Math.min(authEnd, addressEnd);
@@ -994,7 +1005,9 @@ function transportTerminal(p: ParsedTransport): string {
 
 /** Trailing sentence punctuation for a transport token, but never the `]` that closes a bracketed
  * IPv6 host (which is structural, not sentence punctuation, when no path follows). */
-function transportTrailingSuffix(token: string): string {
+function transportTrailingSuffix(token: string, preceding = ""): string {
+  const closingQuote = preceding === "'" ? token.lastIndexOf("'") : -1;
+  if (closingQuote >= 0 && /^[,;:.)\]]*$/.test(token.slice(closingQuote + 1))) return token.slice(closingQuote);
   const schemeEnd = token.indexOf("://");
   let authEnd = schemeEnd + 3;
   while (authEnd < token.length && !/[/?#]/.test(token[authEnd]!)) authEnd += 1;
@@ -1002,11 +1015,16 @@ function transportTrailingSuffix(token: string): string {
   const lastAt = authority.lastIndexOf("@");
   const hostport = lastAt >= 0 ? authority.slice(lastAt + 1) : authority;
   const hasBracketHost = hostport.startsWith("[");
+  // A closing `]` that terminates an atomic redaction placeholder at the end of the token
+  // (`.../[REDACTED]`, `.../[邮箱已隐藏]`) is structural, not sentence punctuation. Peeling it
+  // would duplicate the bracket on the second cleanDetail pass (R142 r2 idempotence).
+  const protectedPlaceholder = /\[(?:邮箱已隐藏|REDACTED(?::[^\]\s]+)?|redacted|来源地址|路径已隐藏|(?:%[0-9A-Fa-f]{2})+)\](?=[,;:.)\]]*$)/.exec(token);
+  const protectedEnd = protectedPlaceholder ? protectedPlaceholder.index + protectedPlaceholder[0].length : -1;
   let end = token.length;
   while (end > 0) {
     const ch = token[end - 1]!;
     if (!",;:.)]".includes(ch)) break;
-    if (ch === "]" && hasBracketHost) break;
+    if (ch === "]" && (hasBracketHost || end === protectedEnd)) break;
     end -= 1;
   }
   return token.slice(end);
@@ -1099,12 +1117,12 @@ function safeDetailCut(text: string, cut: number): number {
     const code = text.charCodeAt(cut);
     if (code >= 0xdc00 && code <= 0xdfff) cut -= 1;
   }
-  // Never leave a half %XX escape right before the ellipsis.
+  // Never leave a half %XX escape right before the ellipsis. The cut (head length) can fall one or
+  // two characters after a complete `%XX` escape's `%`; in both cases back off to before the `%`.
+  // (The earlier condition required j < i + 3, which rejected precisely the complete escapes.)
   for (let i = cut - 1; i >= Math.max(0, cut - 2); i -= 1) {
     if (text[i] !== "%") continue;
-    let j = i + 1;
-    while (j < text.length && j < i + 3 && /^[0-9A-Fa-f]$/.test(text[j]!)) j += 1;
-    if (j > i + 1 && j >= cut && j < i + 3) cut = i;
+    if (i + 2 < text.length && /^[0-9A-Fa-f]{2}$/.test(text.slice(i + 1, i + 3))) cut = i;
     break;
   }
   return Math.max(0, cut);
@@ -1153,6 +1171,21 @@ function isolateTransportUrls(value: string): { text: string; restores: Array<{ 
       continue;
     }
     const { parsed, addressEnd, suffix } = scanned;
+    // R142 r2: the five WHATWG special network protocols (`http`, `https`, `ws`, `wss`, `ftp`) share
+    // the same `user:pass@host` ambiguity as the four VCS transports. Credentialed (`password`)
+    // special URLs use the deterministic terminal. On the second pass, the public terminal we
+    // emitted (already userinfo/query/fragment-free, path present, no raw `@`/angle placeholder)
+    // must also stay isolated so the generic master cannot fold a long clean URL path (which would
+    // break idempotence). Ordinary/noncanonical/control-split inputs still use the existing funnel.
+    if (SPECIAL_NETWORK_SCHEME_RE.test(parsed.scheme) && parsed.cat !== "password") {
+      const alreadySafeSpecialTerminal = parsed.cat === "none" &&
+        parsed.path.length > 0 && !parsed.query && !parsed.fragment &&
+        !parsed.path.includes("@") && !/[<>]/.test(parsed.path);
+      if (!alreadySafeSpecialTerminal) {
+        TRANSPORT_START_RE.lastIndex = start + matched.length;
+        continue;
+      }
+    }
     // A bare token (no userinfo, no path/query/fragment) that ends at a newline may be an unclosed
     // cross-line credential (ssh://USER\n:PASS@host); leave it to the cross-line continuation logic.
     const nextCh = text[addressEnd];
@@ -1160,12 +1193,18 @@ function isolateTransportUrls(value: string): { text: string; restores: Array<{ 
       TRANSPORT_START_RE.lastIndex = start + matched.length;
       continue;
     }
-    const terminal = capDetailText(transportTerminal(parsed) + suffix);
+    const rendered = SPECIAL_NETWORK_SCHEME_RE.test(parsed.scheme)
+      ? transportTerminal({ ...parsed, scheme: parsed.scheme.toLowerCase() })
+      : transportTerminal(parsed);
+    const terminal = capDetailText(rendered + suffix);
+    // `terminal` already carries the peeled sentence punctuation suffix, so consume the whole raw
+    // token (address + suffix) from the caller text or the suffix would be restored twice.
+    const tokenEnd = addressEnd + suffix.length;
     const sentinel = nextSentinel();
     restores.push({ sentinel, terminal });
     out += text.slice(last, start) + sentinel;
-    last = addressEnd;
-    TRANSPORT_START_RE.lastIndex = addressEnd;
+    last = tokenEnd;
+    TRANSPORT_START_RE.lastIndex = tokenEnd;
   }
   out += text.slice(last);
   return { text: out, restores };
@@ -1305,6 +1344,12 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   for (const { sentinel, terminal } of isolated.restores) {
     out = out.replaceAll(sentinel, terminal);
   }
+  // A configured remote URL normalized to its credential-free canonical terminal (for example
+  // `https://fixture-user:fixture-secret@example.test/private-pack-path?key=...` ->
+  // `https://example.test/private-pack-path`) was hidden behind a sentinel during the earlier
+  // source pass. Re-apply the known-source mask after restore so such terminals keep the
+  // established `[来源地址]` contract (R142 r2; configured pack remote diagnostics regression).
+  if (known) out = out.replace(known, "[来源地址]");
   // R142 AE-242A4-03: sentinel restore can expand a short isolated token back to an arbitrarily long
   // public terminal, so the hard 800-char budget is enforced once more on the final restored text.
   return capDetailText(out.trim());

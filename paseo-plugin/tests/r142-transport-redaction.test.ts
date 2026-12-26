@@ -177,3 +177,105 @@ test("R142 AE-242A4-03: final budget backoff never cuts through a redaction plac
     }
   }
 });
+
+const NETWORK_SCHEMES = ["ssh", "git", "git+ssh", "ssh+git", "http", "https", "ws", "wss", "ftp"] as const;
+const R2_DELIMITERS: Array<{ raw: string; label: string }> = [
+  { raw: '"', label: "double-quote" },
+  { raw: " ", label: "space" },
+  { raw: "\t", label: "tab" },
+  { raw: "<", label: "angle-open" },
+  { raw: ">", label: "angle-close" },
+  { raw: "/", label: "slash" },
+  { raw: "?", label: "question" },
+  { raw: "#", label: "hash" },
+];
+
+test("R142 r2 AE-242A4-01: leading and middle delimiter passwords are fully masked and strictly idempotent across all nine network protocols", () => {
+  let n = 0;
+  for (const scheme of NETWORK_SCHEMES) {
+    for (const { raw: delimiter, label } of R2_DELIMITERS) {
+      for (const [position, password] of [
+        ["leading", `${delimiter}CANARY SECRET`],
+        ["middle", `CANARYP${delimiter}SECRET`],
+      ] as const) {
+        for (const [host, expectedBase] of [
+          ["github.com", `${scheme}://github.com/org/repo.git`],
+          ["gitlab.internal", `${scheme}://[REDACTED]@<INTERNAL_HOST>[路径已隐藏]`],
+        ] as const) {
+          const raw = `fatal: ${scheme}://user.name:${password}@${host}/org/repo.git failed`;
+          const expected = `fatal: ${expectedBase} failed`;
+          for (const [name, clean] of CLEANERS) {
+            const first = clean(raw);
+            const tag = `${name} [${scheme}|${label}|${position}|${host}]`;
+            assert.ok(!first.includes("CANARYP"), `${tag} leaked credential prefix: ${JSON.stringify(first)}`);
+            assert.ok(!first.includes("CANARY"), `${tag} leaked credential canary: ${JSON.stringify(first)}`);
+            assert.ok(!first.includes("SECRET"), `${tag} leaked credential suffix: ${JSON.stringify(first)}`);
+            assert.ok(!first.includes("user.name"), `${tag} leaked username: ${JSON.stringify(first)}`);
+            assert.ok(!first.includes("gitlab.internal"), `${tag} leaked private host: ${JSON.stringify(first)}`);
+            assert.equal(first, expected, `${tag} first pass`);
+            const second = clean(first);
+            assert.equal(second, first, `${tag} first/second pass must be identical: first=${JSON.stringify(first)} second=${JSON.stringify(second)}`);
+          }
+          n += 1;
+        }
+      }
+    }
+  }
+  assert.ok(n >= 280, `nine-protocol matrix coverage ${n}`);
+});
+
+test("R142 r2 AE-242A4-03: percent escapes, emoji surrogate pairs and redaction placeholders are never torn at any 720-alignment cap boundary", () => {
+  const escapes = ["%41", "%4a", "%FF", "%2F", "%e4"] as const;
+  const terminalPath = "abc/".repeat(60);
+  let alignments = 0;
+  let redCases = 0;
+  for (const scheme of NETWORK_SCHEMES) {
+    const terminalPrefix = `fatal: ${scheme}://github-example.com/org/`;
+    for (const escape of escapes) {
+      for (let align = 0; align < 16; align += 1) {
+        const outputBeforeRun = 790 + align;
+        const fillerLength = outputBeforeRun - (terminalPrefix.length + terminalPath.length + 1);
+        const filler = "ok ".repeat(Math.floor(fillerLength / 3)) + "o".repeat(fillerLength % 3);
+        const raw = `${terminalPrefix}${terminalPath} ${filler}${escape.repeat(40)}/tail`
+          .replace(`${scheme}://`, `${scheme}://git:CANARYPASS@`);
+        for (const [name, clean] of CLEANERS) {
+          const first = clean(raw);
+          const tag = `${name} [${scheme}|${escape}|align=${align}]`;
+          assert.ok(first.length <= 800, `${tag} exceeded 800-char budget with ${first.length}`);
+          assert.ok(first.endsWith("…"), `${tag} must end with an ellipsis: ${JSON.stringify(first.slice(-24))}`);
+          const tornPercent = first.endsWith("%…") || /%[0-9A-Fa-f]…$/.test(first);
+          if (tornPercent) redCases += 1;
+          assert.ok(!tornPercent, `${tag} tore a complete %XX escape before the ellipsis: ${JSON.stringify(first.slice(-32))}`);
+          assert.ok(!first.includes("CANARY"), `${tag} leaked credential: ${JSON.stringify(first)}`);
+          const second = clean(first);
+          assert.equal(second, first, `${tag} capped output must stay idempotent: first=${JSON.stringify(first.slice(-32))} second=${JSON.stringify(second.slice(-32))}`);
+        }
+        alignments += 1;
+      }
+    }
+  }
+  assert.ok(alignments >= 720, `percent alignment matrix coverage ${alignments}`);
+
+  const emoji = "😀";
+  for (let align = 0; align < 12; align += 1) {
+    const terminalPrefix = "fatal: ssh://github-example.com/org/";
+    const fillerLength = 790 + align - (terminalPrefix.length + terminalPath.length + 1);
+    const filler = "ok ".repeat(Math.floor(fillerLength / 3)) + "o".repeat(fillerLength % 3);
+    const raw = `${terminalPrefix}${terminalPath} ${filler}${emoji.repeat(40)}/tail`
+      .replace("ssh://", "ssh://git:CANARYPASS@");
+    for (const [name, clean] of CLEANERS) {
+      const first = clean(raw);
+      const tag = `${name} [emoji|align=${align}]`;
+      assert.ok(first.length <= 800, `${tag} exceeded 800-char budget with ${first.length}`);
+      assert.ok(first.endsWith("…"), `${tag} must end with an ellipsis`);
+      const head = first.slice(0, -1);
+      const last = head.charCodeAt(head.length - 1);
+      const prev = head.length > 1 ? head.charCodeAt(head.length - 2) : NaN;
+      const loneSurrogate = (last >= 0xd800 && last <= 0xdbff) ||
+        (last >= 0xdc00 && last <= 0xdfff && !(prev >= 0xd800 && prev <= 0xdbff));
+      assert.ok(!loneSurrogate, `${tag} split a UTF-16 surrogate pair: ${JSON.stringify(head.slice(-8))}`);
+      assert.equal(clean(first), first, `${tag} must stay idempotent`);
+    }
+  }
+  void redCases;
+});

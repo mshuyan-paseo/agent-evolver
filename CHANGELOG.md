@@ -1,5 +1,13 @@
 # 更新日志
 
+## Unreleased
+
+- 派单 R142 / 242-A4 深审根治与 r2 返工（开发期条目，根/插件版本仍为 `0.14.4`，待后续发版由 `scripts/release.mjs` 统一提升并收口本段）：
+  - **AE-242A4-01 凭据完整遮蔽（r1 + r2）**：`paseo-plugin/server/core-lifecycle.ts` 以凭据感知的 `scanTransportTokenAt` 取代按首个 `/ ? #` 截断 authority、按字符类截断密码的旧解析，与根 `findUrlCredentialSpans`/`redactSecretTokens` 同口径——未闭合密码阶段遇 `/ ? #`、原始空格、TAB、`"`、`<`、`>` 仅在同一行后续存在真实 `@<valid-host>` 时继续；r2 修复 `user.name:` 被误判为空端口普通 `host:port` 的歧义，密码首字符即分隔符时整段归属凭据，彻底消除用户名/密码前缀泄露、重复冒号与二遍不幂等；覆盖 `http`/`https`/`ws`/`wss`/`ftp`/`ssh`/`git`/`git+ssh`/`ssh+git` 九协议 × 首字符/中置分隔符全矩阵，公网剥离 userinfo、私网隐藏 host/port/path，正常无凭据 URL 与 `host:port` 不误伤，configured remote 的 `[来源地址]` 与尾随引号/相邻 URL 标点契约保持。
+  - **AE-242A4-03 终态 800 字硬预算（r1 + r2）**：terminal 回填后再次执行 `maxLength=800`/`…` 预算，切点避开撕裂 `[REDACTED]` 等占位符、UTF-16 代理对/emoji、完整 `%XX`（r2 修正 `safeDetailCut` 对切点前 `%`/`%X` 残片的回退判定）与 URL 半截路径段；长公网 SSH/Git URL 与多 terminal 累计超限输出严格 ≤800、以 `…` 结尾且二遍幂等。
+  - **AE-242A4-02 档案现时态与发布目标树先检（r1）**：清理 active REQ-27/28（及 REQ-11 现时态残留）与已发布条目的旧开发期版本约束，`check-ae-consistency --json` 达到 `errors=[] warnings=[]`；`scripts/release.mjs` 改为先 `createTree` 再在隔离 detached worktree 物化精确目标树运行全部强制门禁（含显式零 error/零 warning 一致性阻断），全绿后才创建 commit/tag，新增 `--dry-run` 仅校验不落 ref；`release-selftest.mjs` 测试桩 marker 适配隔离工作树。
+  - **回归账本**：`paseo-plugin/REQUIREMENTS.md` REQ-29 登记 r1/r2 新增回归绑定；共享脱敏母版 `paseo-plugin/shared/private-text-redaction.ts`、560 共享向量、根/插件 `package.json`/lock 与 `paseo-plugin.json` 保持冻结零改动。
+
 ## v0.14.4（2026-12-26）
 
 - 派单 240-G-neon r3/r4/r5（R100 + R98 止损升级最终封箱 + 合入 R118 审结分支 `fix/r118-ae-audit`；上述开发期收口随 v0.14.4 统一发布，根/插件版本、锁文件、清单与 `version.ts` 由发版流程同步落地，跨仓 `sync-gates --check` 10/10 零漂移；发布门禁以最终目标树全绿为准）：
