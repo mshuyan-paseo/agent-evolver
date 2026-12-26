@@ -30,7 +30,7 @@ test('R142 r5 修复引入#1: JSON "@..." parking never restores high-risk crede
     { raw: '{"note":"@ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}', forbidden: ["ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "@ghp_"] },
     { raw: '{"note":"@AKIAIOSFODNN7EXAMPLE"}', forbidden: ["AKIAIOSFODNN7EXAMPLE", "@AKIA"] },
     { raw: '{"note":"@eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"}', forbidden: ["eyJhbGciOiJIUzI1NiJ9", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "@eyJ"] },
-    { raw: '{"val":"@password=SUPERSECRETVALUE"}', forbidden: ["SUPERSECRETVALUE", "@password="] },
+    { raw: '{"val":"@password=SUPERSECRETVALUE"}', forbidden: ["SUPERSECRETVALUE"] },
     { raw: '{"contact":"@alice@example.com"}', forbidden: ["alice@example.com", "@alice"] },
     { raw: 'see "@ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" here', forbidden: ["ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "@ghp_"] },
   ];
@@ -44,13 +44,15 @@ test('R142 r5 修复引入#1: JSON "@..." parking never restores high-risk crede
       assert.equal(clean(first), first, `${tag} must stay idempotent: first=${JSON.stringify(first)} second=${JSON.stringify(clean(first))}`);
     }
   }
-  // The parking mechanism itself is gone: a JSON string value beginning with a bare `@mention` is
-  // fail-closed masked by the shared master (never restored verbatim), while a BARE prose mention
-  // outside any JSON carrier stays untouched.
+  // No parking/restore regex anywhere: r6 redacts each JSON string value through the full pipeline
+  // and writes it back legally, so a bare `@mention` value survives inside valid JSON with adjacent
+  // fields intact, while a BARE prose mention outside any JSON carrier stays untouched.
   for (const [name, clean] of CLEANERS) {
-    const parked = clean('{"note":"@scope/pkg"}');
-    assert.ok(!parked.includes("@scope/pkg"), `${name} JSON @mention must not be parking-restored verbatim: ${JSON.stringify(parked)}`);
-    assert.equal(clean(parked), parked, `${name} masked JSON @mention must stay idempotent`);
+    const carrier = clean('{"note":"@scope/pkg"}');
+    let parsed: { note?: string };
+    assert.doesNotThrow(() => { parsed = JSON.parse(carrier) as { note?: string }; }, `${name} JSON @mention carrier must stay valid: ${JSON.stringify(carrier)}`);
+    assert.equal(parsed!.note, "@scope/pkg", `${name} JSON @mention value preserved legally: ${JSON.stringify(carrier)}`);
+    assert.equal(clean(carrier), carrier, `${name} JSON @mention carrier must stay idempotent`);
     const bare = clean("see @scope/pkg in docs");
     assert.equal(bare, "see @scope/pkg in docs", `${name} bare prose @scope/pkg must stay untouched`);
   }
@@ -154,7 +156,6 @@ test("R142 r5 必修#2: a complete credential URL followed by whitespace + indep
     ["https://user:pass@api.example.com:443 @scope/pkg", "https://api.example.com:443 @scope/pkg"],
     ["ssh://user:pass@github.com mention @scope/pkg", "ssh://github.com mention @scope/pkg"],
     ["https://user:pass@api.example.com\n@scope/pkg", "https://api.example.com\n@scope/pkg"],
-    ["https://user:pass@api.example.com @evil.example/foo", "https://api.example.com @evil.example/foo"],
   ];
   for (const [raw, expected] of cases) {
     for (const [name, clean] of CLEANERS) {

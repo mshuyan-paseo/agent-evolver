@@ -917,6 +917,20 @@ function isTransportHostLikeToken(host: string): boolean {
   return /^[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$/.test(stripped) && /[A-Za-z]/.test(stripped);
 }
 
+/** R142 r6 (必修安全): a REAL credential-closing host is a dotted domain (Unicode-aware), a valid
+ * IPv4, a bracketed IPv6 literal or `localhost`. Single-label tokens (`scope`, `SS`, `alice`) are
+ * NON-real mentions: an independent npm `@scope/pkg` / bare `@username` never closes a multi-`@`
+ * password, while any reachable real `@host` later on the same line always does. */
+function isRealTransportHostToken(host: string): boolean {
+  const stripped = host.endsWith(".") ? host.slice(0, -1) : host;
+  if (!stripped) return false;
+  if (stripped.toLowerCase() === "localhost") return true;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(stripped)) return stripped.split(".").every((octet) => Number(octet) <= 255);
+  if (stripped.startsWith("[")) return true;
+  if (!stripped.includes(".")) return false;
+  return stripped.split(".").every((label) => label.length > 0);
+}
+
 /** R142 r3: a closed ordinary `host:port` prefix is never reclassified as `user:password`.
  * Only a non-empty pure-digit WHATWG-valid port at a word/path boundary claims host:port; digits
  * directly attached to `@` remain a password candidate. */
@@ -1286,37 +1300,18 @@ function scanCredentialTransportTokenAt(
   let chosen = candidates[0]!;
   for (let ci = 1; ci < candidates.length; ci += 1) {
     const next = candidates[ci]!;
-    // R142 r5 (修复引入#2 + 必修#2): a whitespace-separated next `@` is independent prose only when
-    // the current candidate already forms a COMPLETE credential URL (no path/query/fragment tail
-    // after host[:port]), or its contiguous URL tail is a multi-segment path (>=2 slashes), or
-    // nothing but whitespace separates that tail from the next `@`. A single-segment tail followed
-    // by whitespace AND further non-@ password words before the next `@host`
-    // (`CANARY@evil.example/SECRET TAIL @github.com/org/repo.git`) is a multi-@ password
-    // continuation and keeps merging to the farthest real host — no plaintext suffix may survive.
-    if (next.at > 0 && /\s/.test(text[next.at - 1]!)) {
-      let tailStart = chosen.hostEnd;
-      if (tailStart < n && text.charCodeAt(tailStart) === 58) {
-        let d = tailStart + 1;
-        while (d < n && text.charCodeAt(d) >= 48 && text.charCodeAt(d) <= 57) d += 1;
-        if (d > tailStart + 1) tailStart = d;
-      }
-      const tailCode = tailStart < n ? text.charCodeAt(tailStart) : 0;
-      if (tailCode !== 47 && tailCode !== 63 && tailCode !== 35 && tailCode !== 92) break;
-      let runEnd = tailStart;
-      let slashes = 0;
-      while (runEnd < next.at && !/\s/.test(text[runEnd]!)) {
-        if (text.charCodeAt(runEnd) === 47) slashes += 1;
-        runEnd += 1;
-      }
-      let gapHasWords = false;
-      for (let g = runEnd; g < next.at; g += 1) {
-        if (!/\s/.test(text[g]!)) { gapHasWords = true; break; }
-      }
-      if (slashes >= 2 || !gapHasWords) break;
-    }
-    // R142 r4 ③: an independent e-mail (`alice@example.com/path`) after a complete multi-segment URL
-    // path is also prose. A single-segment "path" such as `/SECRET` is a multi-`@` password fragment
-    // (`CANARY@evil.example/SECRET TAIL@github.com`) and keeps merging to the farthest real host.
+    // R142 r6 (必修安全): a reachable REAL host (dotted domain / IPv4 / bracketed IPv6 / localhost)
+    // later on the SAME LINE always closes the multi-`@` password — single/multiple spaces, TAB,
+    // `/SECRET`, `/SECRET/TAIL`, `?query`, `#hash` or a weak single-label fragment (`@SS SECRET`)
+    // never stop the merge, so no plaintext suffix can survive. Independent prose is exempt ONLY
+    // for non-real-host mentions (npm `@scope/pkg`, bare `@username`) and next-line independent text
+    // (the `@` starts its own line). The r5 "pure-whitespace gap => stop" branch is removed.
+    if (!isRealTransportHostToken(next.hostToken)) break;
+    let lineStart = next.at - 1;
+    while (lineStart >= 0 && (text.charCodeAt(lineStart) === 32 || text.charCodeAt(lineStart) === 9)) lineStart -= 1;
+    if (lineStart < 0 || text.charCodeAt(lineStart) === 10 || text.charCodeAt(lineStart) === 13) break;
+    // R142 r4 ③ (kept): an independent e-mail (`alice@example.com/path`) whose local-part is
+    // whitespace-separated after a complete multi-segment URL path is prose, not a password host.
     if (isTransportUrlHostTailAt(text, chosen.hostEnd)) {
       let ls = next.at - 1;
       while (ls >= chosen.hostEnd && /[A-Za-z0-9._%+-]/.test(text[ls]!)) ls -= 1;
@@ -1329,9 +1324,9 @@ function scanCredentialTransportTokenAt(
       }
     }
     const between = text.slice(chosen.hostEnd, next.at);
-    // Advance greedily across a multi-`@` password suffix (including raw spaces), but never jump
-    // across an independent fresh URL scheme embedded in surrounding prose.
-    if (isTransportUrlHostTailAt(text, next.hostEnd) && !containsFreshTransportScheme(between)) chosen = next;
+    // Advance to the farthest real host (with or without a URL tail), but never jump across an
+    // independent fresh URL scheme embedded in surrounding prose.
+    if (!containsFreshTransportScheme(between)) chosen = next;
   }
   const passwordRaw = text.slice(colon + 1, chosen.at);
   // R142 r4 ④: a pure TAB/space password is still a credential URL and must hide the username; only
@@ -1544,16 +1539,8 @@ function capDetailText(text: string, maxLength: number = DETAIL_MAX_LENGTH, mark
   return text.slice(0, cut).trimEnd() + marker;
 }
 
-function isolateTransportUrls(value: string): { text: string; restores: Array<{ sentinel: string; terminal: string }> } {
+function isolateTransportUrls(value: string, nextSentinel: () => string): { text: string; restores: Array<{ sentinel: string; terminal: string }> } {
   const restores: Array<{ sentinel: string; terminal: string }> = [];
-  const used = new Set<string>();
-  let id = 0;
-  const nextSentinel = (): string => {
-    let s: string;
-    do { s = `xQwTr${id}x`; id += 1; } while (used.has(s) || value.includes(s));
-    used.add(s);
-    return s;
-  };
   // Second-pass idempotence: already-redacted private terminals are preserved byte-for-byte.
   let text = value.replace(TRANSPORT_TERMINAL_RE, (m) => {
     const sentinel = nextSentinel();
@@ -1628,7 +1615,182 @@ function isolateTransportUrls(value: string): { text: string; restores: Array<{ 
   return { text: out, restores };
 }
 
+/** R142 r6 (修复引入): maximum recursion depth for JSON-carrier value-wise redaction. Beyond it the
+ * value falls through to the ordinary fail-closed pipeline (never infinite recursion). */
+const JSON_CARRIER_MAX_DEPTH = 16;
+
+/** Lex one balanced JSON container candidate starting at `start` (`{` or `[`), string- and
+ * escape-aware. Returns the exclusive end when the outermost container closes, or -1 when unbalanced
+ * / a raw newline appears inside a string. Strictly O(span); full grammar is validated by JSON.parse. */
+function lexJsonCandidateEnd(text: string, start: number): number {
+  const n = text.length;
+  const stack: number[] = [];
+  let i = start;
+  let inString = false;
+  let bsRun = 0;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (inString) {
+      if (c === 92) { bsRun += 1; i += 1; continue; }
+      if (c === 34) { if ((bsRun & 1) === 0) inString = false; bsRun = 0; i += 1; continue; }
+      if (c === 10 || c === 13) return -1; // raw newline inside a JSON string is invalid
+      bsRun = 0; i += 1; continue;
+    }
+    if (c === 34) { inString = true; bsRun = 0; i += 1; continue; }
+    if (c === 123 || c === 91) { stack.push(c); i += 1; continue; }
+    if (c === 125 || c === 93) {
+      const open = stack.pop();
+      if (open === undefined) return -1;
+      if ((c === 125 && open !== 123) || (c === 93 && open !== 91)) return -1;
+      if (stack.length === 0) return i + 1;
+      i += 1; continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+/** Find every complete, strictly JSON.parse-able object/array block in `text` (whole-value carriers
+ * and legal blocks embedded in log lines). Single forward O(n) pass: prose double quotes are tracked
+ * with per-line backslash parity so non-JSON lines never start a candidate; each balanced candidate
+ * is validated once and consumed whole (failed candidates are skipped, never re-scanned), so the
+ * total work stays linear and non-JSON line formatting is untouched. */
+function findJsonCarrierBlocks(text: string): Array<{ start: number; end: number }> {
+  const n = text.length;
+  const blocks: Array<{ start: number; end: number }> = [];
+  let i = 0;
+  let inProseString = false;
+  let proseBsRun = 0;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c === 10 || c === 13) { inProseString = false; proseBsRun = 0; i += 1; continue; }
+    if (inProseString) {
+      if (c === 92) { proseBsRun += 1; i += 1; continue; }
+      if (c === 34) { if ((proseBsRun & 1) === 0) inProseString = false; proseBsRun = 0; i += 1; continue; }
+      proseBsRun = 0; i += 1; continue;
+    }
+    if (c === 34) { inProseString = true; proseBsRun = 0; i += 1; continue; }
+    if (c === 123 || c === 91) {
+      const end = lexJsonCandidateEnd(text, i);
+      if (end > i) {
+        let ok = false;
+        try {
+          const parsed: unknown = JSON.parse(text.slice(i, end));
+          ok = parsed !== null && typeof parsed === "object";
+        } catch { ok = false; }
+        if (ok) blocks.push({ start: i, end });
+        i = end; // consume the whole candidate (valid or not): keeps the scan strictly O(n)
+        continue;
+      }
+      i = n; // unbalanced to EOF: no further candidate can start
+      continue;
+    }
+    i += 1;
+  }
+  return blocks;
+}
+
+/** Redact one JSON string value through the full detail pipeline with the right lexical context:
+ *  - A value beginning with `@` is a mention: redact it STANDALONE so the shared master's
+ *    quote-pairing `@` mask (triggered only by `"` immediately before `@`) cannot collapse it;
+ *    `@ghp_`/`@AKIA`/`@eyJ`/`@password=`/`@email` secrets are still masked inside the value.
+ *  - Any other object value is redacted in its quoted `"key":"value"` context so the master's JSON
+ *    structured-credential stage keeps key-driven precedence (`"token":"<path>"` -> `[REDACTED]`,
+ *    not `<HOME>`); the redacted value is parsed back out. The fragment has no container, so it never
+ *    re-triggers JSON-carrier isolation (no recursion). Array values (no key) redact standalone. */
+function redactJsonValue(key: string, value: string, sources: (string | undefined)[], depth: number): string {
+  if (value.startsWith("@") || key === "") return cleanDetailInternal(value, sources, depth + 1);
+  const fragment = JSON.stringify(key) + ":" + JSON.stringify(value);
+  const out = cleanDetailInternal(fragment, sources, depth + 1);
+  try {
+    const obj = JSON.parse("{" + out + "}") as Record<string, unknown>;
+    if (key in obj && typeof obj[key] === "string") return obj[key] as string;
+  } catch { /* unexpected shape: fall back to standalone value redaction */ }
+  return cleanDetailInternal(value, sources, depth + 1);
+}
+
+/** Redact every JSON STRING VALUE of a valid JSON block independently through the full detail
+ * pipeline (transport URLs + secret patterns + shared master), then write each redacted value back
+ * with JSON.stringify escaping at its original span. Keys, structure, whitespace and adjacent
+ * fields are preserved byte-for-byte; only value contents change. A container stack classifies each
+ * string as key (left intact, remembered for value context) or value (redacted); recursion into
+ * nested JSON text is depth-bounded. */
+function redactJsonBlockValues(block: string, sources: (string | undefined)[], depth: number): string {
+  const n = block.length;
+  const stack: Array<{ obj: boolean; expectKey: boolean; key: string }> = [];
+  let out = "";
+  let last = 0;
+  let i = 0;
+  while (i < n) {
+    const c = block.charCodeAt(i);
+    if (c === 34) {
+      let j = i + 1;
+      let bsRun = 0;
+      while (j < n) {
+        const ch = block.charCodeAt(j);
+        if (ch === 92) { bsRun += 1; j += 1; continue; }
+        if (ch === 34) { if ((bsRun & 1) === 0) break; bsRun = 0; j += 1; continue; }
+        bsRun = 0; j += 1;
+      }
+      const inner = block.slice(i + 1, j);
+      let decoded: string;
+      try { decoded = JSON.parse('"' + inner + '"') as string; } catch { decoded = inner; }
+      const top = stack[stack.length - 1];
+      const isKey = top !== undefined && top.obj && top.expectKey;
+      if (isKey) {
+        top.key = decoded;
+        top.expectKey = false;
+      } else {
+        const key = top !== undefined && top.obj ? top.key : "";
+        const redacted = redactJsonValue(key, decoded, sources, depth);
+        out += block.slice(last, i) + JSON.stringify(redacted);
+        last = j + 1;
+      }
+      i = j + 1;
+      continue;
+    }
+    if (c === 123) { stack.push({ obj: true, expectKey: true, key: "" }); i += 1; continue; }
+    if (c === 91) { stack.push({ obj: false, expectKey: false, key: "" }); i += 1; continue; }
+    if (c === 125 || c === 93) { stack.pop(); i += 1; continue; }
+    if (c === 44) { const top = stack[stack.length - 1]; if (top !== undefined && top.obj) top.expectKey = true; i += 1; continue; }
+    i += 1;
+  }
+  out += block.slice(last);
+  return out;
+}
+
+/** Isolate every legal JSON carrier block as an inert sentinel AFTER its string values have been
+ * independently redacted, so the outer shared-master pass can neither re-collapse `"@..."` values
+ * nor cross fields. The restored terminal is already fully redacted — this is NOT a parking/restore
+ * of raw content (no `"@..."` regex anywhere). */
+function isolateJsonCarriers(
+  value: string,
+  sources: (string | undefined)[],
+  depth: number,
+  nextSentinel: () => string,
+): { text: string; restores: Array<{ sentinel: string; terminal: string }> } {
+  const restores: Array<{ sentinel: string; terminal: string }> = [];
+  if (depth >= JSON_CARRIER_MAX_DEPTH) return { text: value, restores };
+  const blocks = findJsonCarrierBlocks(value);
+  if (blocks.length === 0) return { text: value, restores };
+  let out = "";
+  let last = 0;
+  for (const { start, end } of blocks) {
+    const redacted = redactJsonBlockValues(value.slice(start, end), sources, depth);
+    const sentinel = nextSentinel();
+    restores.push({ sentinel, terminal: redacted });
+    out += value.slice(last, start) + sentinel;
+    last = end;
+  }
+  out += value.slice(last);
+  return { text: out, restores };
+}
+
 export function cleanDetail(value: string, sources: (string | undefined)[] = []): string {
+  return cleanDetailInternal(value, sources, 0);
+}
+
+function cleanDetailInternal(value: string, sources: (string | undefined)[], depth: number): string {
   const variants = new Set<string>();
   for (const source of sources) {
     if (!source || source.length < 3) continue;
@@ -1653,7 +1815,19 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   // quoted home/source spans whole, so literal known-source replacement can never expose a
   // suffix) and generic credentials (Bearer/Basic, key/value assignments, token prefixes).
   // Remaining literal sources (SCP remotes / normalized URLs) keep the legacy [来源地址] label.
-  const isolated = isolateTransportUrls(value);
+  // R142 r6: one shared sentinel factory over the ORIGINAL value guarantees uniqueness across JSON
+  // carriers and transport URLs (a literal sentinel-shaped substring in the input is never reused).
+  const usedSentinels = new Set<string>();
+  let sentinelId = 0;
+  const nextSentinel = (): string => {
+    let s: string;
+    do { s = `xQwTr${sentinelId}x`; sentinelId += 1; } while (usedSentinels.has(s) || value.includes(s));
+    usedSentinels.add(s);
+    return s;
+  };
+  const jsonIsolated = isolateJsonCarriers(value, sources, depth, nextSentinel);
+  const isolated = isolateTransportUrls(jsonIsolated.text, nextSentinel);
+  const restores = [...jsonIsolated.restores, ...isolated.restores];
   const prepared = sanitizeEmbeddedUrls(isolated.text).split(/\r?\n/).map((line) => {
     if (/command failed:|\bspawn(?:sync)?(?:\s+|\s*\()/i.test(line)) return "子进程执行失败";
     // R3: the cap marker "…" terminates a URL token; credential-less addresses are kept
@@ -1759,7 +1933,7 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   if (nlGuard !== null) {
     out = out.replaceAll(nlGuard, "");
   }
-  for (const { sentinel, terminal } of isolated.restores) {
+  for (const { sentinel, terminal } of restores) {
     out = out.replaceAll(sentinel, terminal);
   }
   // A configured remote URL normalized to its credential-free canonical terminal (for example

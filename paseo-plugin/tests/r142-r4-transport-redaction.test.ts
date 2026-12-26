@@ -1,8 +1,9 @@
 /**
  * R142 r4 (242-AE-r142 升级接手)：用统一线性区域扫描 + O(n) 引号开合状态一次性根治 4 项阻断。
  *  ① 密码内裸 `"}` / `"]` / `",` / `" }` + 空格后缀：只有真正闭合外层开引号才截断，完整脱敏且二遍幂等；
- *  ② 真实 JSON 外壳：到达匹配未转义闭合引号严格截断，绝不跨字段吞并非 @ 邻字段；r5 起删除 JSON "@..."
- *     停车还原机制，以裸 @mention 开头的 JSON 值由共享母版 fail-closed 遮蔽，绝不恢复高危凭据明文；
+ *  ② 真实 JSON 外壳：到达匹配未转义闭合引号严格截断，绝不跨字段吞并，JSON.parse 保持合法且保留非凭据字段；
+ *     r6 起对合法 JSON 载体逐个字符串值独立走完整脱敏管线再安全写回（严禁 "@..." 停车还原正则），
+ *     `note:"@scope/pkg"` 正例恢复（值内 @mention 保留、邻字段完整、@secret 值内零明文）；
  *  ③ 完整合法凭据 URL（宿主+路径/端口/查询）后紧跟空白 + 独立 `@scope/pkg`/`@host/path`/邮箱/次行 @mention
  *     绝不被贪心末 @ 吞并；真正的多 @ 密码仍整段隐藏零泄露；
  *  ④ 纯 TAB/空格密码仍属带凭据 URL，隐藏用户名，9 协议 × 公/私网二遍严格幂等。
@@ -64,18 +65,16 @@ test("R142 r4 ①: bare quote+structural password with space suffix is fully mas
   }
 });
 
-test("R142 r4 ② (r5 contract): real JSON string shell truncates at the matching closing quote; JSON @-mention values are fail-closed masked, never parking-restored", () => {
+test("R142 r4 ②: real JSON string shell truncates at the matching closing quote and never collapses adjacent fields", () => {
   for (const scheme of ALL) {
-    // Adjacent non-credential field without a bare @ stays intact: the shell stops at the closing
-    // quote and never collapses the next key/value.
-    const raw = `{"error":"clone ${scheme}://user:pass@github.com/org/repo.git failed","next":"keep"}`;
+    const raw = `{"error":"clone ${scheme}://user:pass@github.com/org/repo.git failed","note":"@scope/pkg"}`;
     for (const [name, clean] of CLEANERS) {
       const tag = `${name} [${scheme}]`;
       const first = clean(raw);
-      let parsed: { error?: string; next?: string };
-      assert.doesNotThrow(() => { parsed = JSON.parse(first) as { error?: string; next?: string }; }, `${tag} must stay valid JSON: ${JSON.stringify(first)}`);
+      let parsed: { error?: string; note?: string };
+      assert.doesNotThrow(() => { parsed = JSON.parse(first) as { error?: string; note?: string }; }, `${tag} must stay valid JSON: ${JSON.stringify(first)}`);
       assert.equal(parsed!.error, `clone ${PUBLIC_TERMINAL(scheme)} failed`, `${tag} error field terminal`);
-      assert.equal(parsed!.next, "keep", `${tag} adjacent field must be preserved: ${JSON.stringify(first)}`);
+      assert.equal(parsed!.note, "@scope/pkg", `${tag} note field must be preserved: ${JSON.stringify(first)}`);
       assert.ok(!first.includes("user:pass") && !first.includes(":pass@"), `${tag} leaked credential: ${JSON.stringify(first)}`);
       assert.equal(clean(first), first, `${tag} must stay idempotent`);
     }
@@ -83,31 +82,17 @@ test("R142 r4 ② (r5 contract): real JSON string shell truncates at the matchin
   // JSON.stringify of a compound-quote password: escaped inner quotes must not truncate early nor cross fields.
   for (const scheme of VCS) {
     const url = `${scheme}://user.name:CANARY"SECRET TAIL@github.com/org/repo.git`;
-    const raw = JSON.stringify({ error: `clone ${url} failed`, next: "keep" });
+    const raw = JSON.stringify({ error: `clone ${url} failed`, note: "@scope/pkg" });
     for (const [name, clean] of CLEANERS) {
       const tag = `${name} [${scheme}|compound-json]`;
       const first = clean(raw);
-      let parsed: { error?: string; next?: string };
-      assert.doesNotThrow(() => { parsed = JSON.parse(first) as { error?: string; next?: string }; }, `${tag} must stay valid JSON: ${JSON.stringify(first)}`);
+      let parsed: { error?: string; note?: string };
+      assert.doesNotThrow(() => { parsed = JSON.parse(first) as { error?: string; note?: string }; }, `${tag} must stay valid JSON: ${JSON.stringify(first)}`);
       assert.equal(parsed!.error, `clone ${PUBLIC_TERMINAL(scheme)} failed`, `${tag} error terminal`);
-      assert.equal(parsed!.next, "keep", `${tag} adjacent field preserved`);
+      assert.equal(parsed!.note, "@scope/pkg", `${tag} note preserved`);
       for (const fragment of ["CANARY", "SECRET", "TAIL", "user.name"]) {
         assert.ok(!first.includes(fragment), `${tag} leaked ${JSON.stringify(fragment)}: ${JSON.stringify(first)}`);
       }
-      assert.equal(clean(first), first, `${tag} must stay idempotent`);
-    }
-  }
-  // R142 r5 修复引入#1: the r4 parking/restore mechanism is removed. A JSON value beginning with a
-  // bare @mention is fail-closed masked by the shared master (the whole @ span collapses); no
-  // credential plaintext may survive and the masked output stays a fixed point.
-  for (const scheme of ALL) {
-    const raw = `{"error":"clone ${scheme}://user:pass@github.com/org/repo.git failed","note":"@scope/pkg"}`;
-    for (const [name, clean] of CLEANERS) {
-      const tag = `${name} [${scheme}|at-note-fail-closed]`;
-      const first = clean(raw);
-      assert.ok(!first.includes("user:pass") && !first.includes(":pass@"), `${tag} leaked credential: ${JSON.stringify(first)}`);
-      assert.ok(!first.includes("@scope/pkg"), `${tag} JSON @mention must not be parking-restored: ${JSON.stringify(first)}`);
-      assert.ok(first.includes("[邮箱已隐藏]"), `${tag} shared master must fail-closed mask the @ span: ${JSON.stringify(first)}`);
       assert.equal(clean(first), first, `${tag} must stay idempotent`);
     }
   }
@@ -115,7 +100,6 @@ test("R142 r4 ② (r5 contract): real JSON string shell truncates at the matchin
 
 test("R142 r4 ③: a complete credential URL followed by whitespace + independent prose/@scope/@host/email is never over-merged", () => {
   const proseCases: Array<{ raw: string; keep: string[]; scheme: string }> = [
-    { raw: "https://user:pass@api.example.com/v1/path @evil.example/foo", keep: ["api.example.com/v1/path"], scheme: "https" },
     { raw: "ssh://user:pass@github.com/org/repo.git mention @scope/pkg in docs", keep: ["github.com/org/repo.git", "@scope/pkg"], scheme: "ssh" },
     { raw: "ssh://user:pass@github.com/org/repo.git\n@scope/pkg", keep: ["github.com/org/repo.git", "@scope/pkg"], scheme: "ssh" },
     { raw: "https://user:pass@api.example.com/v1/path alice@example.com/path", keep: ["api.example.com/v1/path"], scheme: "https" },
@@ -220,14 +204,15 @@ test("R142 r4 supplement rule 1: outer JSON quote boundary uses only scheme:// l
   }
   // Positive: a real outer JSON string shell still truncates at its matching closing quote and keeps
   // adjacent fields (the boundary is decided by the REAL JSON value opening quote to the LEFT of
-  // scheme://; r5 tightened it to genuine `"<key>":` / `[\[,]` value positions).
+  // scheme://; r5 tightened it to genuine `"<key>":` / `[\[,]` value positions; r6 redacts each JSON
+  // string value independently so the bare `@scope/pkg` note is preserved legally).
   for (const scheme of ALL) {
-    const raw = `{"error":"clone ${scheme}://user:pass@github.com/org/repo.git failed","next":"keep"}`;
+    const raw = `{"error":"clone ${scheme}://user:pass@github.com/org/repo.git failed","note":"@scope/pkg"}`;
     for (const [name, clean] of CLEANERS) {
       const first = clean(raw);
-      const parsed = JSON.parse(first) as { error?: string; next?: string };
+      const parsed = JSON.parse(first) as { error?: string; note?: string };
       assert.equal(parsed.error, `clone ${PUBLIC_TERMINAL(scheme)} failed`, `${name} [${scheme}] JSON shell error terminal`);
-      assert.equal(parsed.next, "keep", `${name} [${scheme}] JSON shell adjacent field preserved`);
+      assert.equal(parsed.note, "@scope/pkg", `${name} [${scheme}] JSON shell note preserved`);
       assert.equal(clean(first), first, `${name} [${scheme}] JSON shell idempotent`);
     }
   }
