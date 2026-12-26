@@ -801,7 +801,7 @@ function isClosingTransportPasswordQuote(text: string, quotePos: number, quoteOp
 /** O(n) monotone same-line reachability lookup for `@<valid-host>`: mirrors the root
  * `createSameLineValidAtLookup` (mode 0: plaintext / inside a serialized JSON string), so a password
  * delimiter, quote, raw space or TAB continues only when a real same-line `@host` follows. */
-function createSameLineCredentialLookup(text: string, quoteOpen: Uint8Array): (pos: number) => boolean {
+function createSameLineCredentialLookup(text: string): (pos: number) => boolean {
   const n = text.length;
   let cachedStart = -1;
   let cachedEnd = -1;
@@ -816,19 +816,13 @@ function createSameLineCredentialLookup(text: string, quoteOpen: Uint8Array): (p
         if (c === 92) { // '\'
           let runEnd = i + 1;
           while (runEnd < n && text.charCodeAt(runEnd) === 92) runEnd += 1;
-          if (runEnd < n && text.charCodeAt(runEnd) === 34) {
-            if (((runEnd - i) & 1) === 0) break; // even backslashes => unescaped closing quote
-            i = runEnd + 1;
-            continue;
-          }
-          i = runEnd;
+          // Skip the backslash run and any immediately following quote as password content. JSON
+          // field boundaries are owned by the main scan's outer-shell gate, not this reachability
+          // lookup, so a paired password-internal quote never blocks finding a later `@host`.
+          i = runEnd < n && text.charCodeAt(runEnd) === 34 ? runEnd + 1 : runEnd;
           continue;
         }
-        if (c === 34) { // bare '"'
-          if (isClosingTransportPasswordQuote(text, i, quoteOpen)) break;
-          i += 1;
-          continue;
-        }
+        if (c === 34) { i += 1; continue; } // quote is content here; outer-shell gate owns JSON stops
         if ((c === 32 || c === 9) && i + 1 < n && isFreshTransportSchemeAt(text, i + 1)) break;
         if (c === 64 && i + 1 < n && canStartTransportCredentialHostCode(text.charCodeAt(i + 1))) {
           atPositions.push(i);
@@ -934,7 +928,7 @@ interface ScannedTransport {
 function createTransportScanContext(text: string): TransportScanContext {
   const n = text.length;
   const quoteOpen = buildTransportQuoteOpen(text);
-  const hasSameLineValidAt = createSameLineCredentialLookup(text, quoteOpen);
+  const hasSameLineValidAt = createSameLineCredentialLookup(text);
   const breakCache = new Map<number, TransportLineBreakInfo>();
   let nextBreakSearchFrom = -1;
   let nextBreakResult = -2;
@@ -1156,6 +1150,11 @@ function scanCredentialTransportTokenAt(
   if (colon < 0) return null;
   if (isTransportOrdinaryHostPortAtColon(text, restStart, colon)) return null;
   const specialScheme = SPECIAL_NETWORK_SCHEME_RE.test(scheme);
+  // R142 r4 supplement rule 1: the outer JSON quote boundary is decided ONLY by the context to the
+  // LEFT of `scheme://`. Only when the URL itself sits inside an outer unescaped opening `"` (a real
+  // JSON string shell) may a matching unescaped closing `"` terminate the scan. For a bare URL,
+  // paired password-internal quotes (`user:"CANARY",SECRET@host`) are content and never truncate.
+  const inOuterJsonShell = context.quoteOpen[start] === 1;
   let end = colon + 1;
   let seenValidAtCandidate = false;
   while (end < n) {
@@ -1198,7 +1197,7 @@ function scanCredentialTransportTokenAt(
       // R142 r4 ①②: only a quote that closes an enclosing open JSON string shell truncates; a
       // bare/opening/escaped quote inside the password is content (the O(n) quote-open index already
       // accounts for backslash escape parity).
-      if (c === 34 && isClosingTransportPasswordQuote(text, end, context.quoteOpen)) break;
+      if (c === 34 && inOuterJsonShell && isClosingTransportPasswordQuote(text, end, context.quoteOpen)) break;
       if (context.hasContinuationAt(end + 1, !seenValidAtCandidate)) { end += 1; continue; }
       break;
     }

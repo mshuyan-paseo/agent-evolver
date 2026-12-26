@@ -171,3 +171,102 @@ test("R142 r4 ④: pure TAB/space passwords remain credentials, hide the usernam
     }
   }
 });
+
+test("R142 r4 supplement rule 1: outer JSON quote boundary uses only scheme:// left context; paired password-internal quotes never truncate a bare URL", () => {
+  // Bare URL with paired password-internal quotes followed by a structural char must NOT truncate at
+  // the second quote; the whole credential masks to the real host and stays strictly idempotent.
+  const paired = [
+    ['paired-comma', 'user:"CANARY",SECRET'],
+    ['paired-brace', 'user:"CANARY"}SECRET'],
+    ['paired-bracket', 'user:"CANARY"]SECRET'],
+    ['paired-space', 'user:"CANARY" SECRET'],
+    ['paired-tab', 'user:"CANARY"\tSECRET'],
+  ] as const;
+  for (const scheme of ALL) {
+    for (const [label, userinfo] of paired) {
+      for (const [host, expectedBase] of [
+        ["github.com", PUBLIC_TERMINAL(scheme)],
+        ["gitlab.internal", PRIVATE_TERMINAL(scheme)],
+      ] as const) {
+        const raw = `fatal: ${scheme}://${userinfo}@${host}/org/repo.git failed`;
+        for (const [name, clean] of CLEANERS) {
+          const tag = `${name} [${scheme}|${label}|${host}]`;
+          const first = clean(raw);
+          for (const fragment of ["CANARY", "SECRET", "user.name", "user:"]) {
+            assert.ok(!first.includes(fragment), `${tag} leaked ${JSON.stringify(fragment)}: ${JSON.stringify(first)}`);
+          }
+          assert.equal(first, `fatal: ${expectedBase} failed`, `${tag} first pass`);
+          assert.equal(clean(first), first, `${tag} must be strictly idempotent`);
+        }
+      }
+    }
+  }
+  // Positive: a real outer JSON string shell still truncates at its matching closing quote and keeps
+  // adjacent fields (the boundary is decided by the opening quote to the LEFT of scheme://).
+  for (const scheme of ALL) {
+    const raw = `{"error":"clone ${scheme}://user:pass@github.com/org/repo.git failed","note":"@scope/pkg"}`;
+    for (const [name, clean] of CLEANERS) {
+      const first = clean(raw);
+      const parsed = JSON.parse(first) as { error?: string; note?: string };
+      assert.equal(parsed.error, `clone ${PUBLIC_TERMINAL(scheme)} failed`, `${name} [${scheme}] JSON shell error terminal`);
+      assert.equal(parsed.note, "@scope/pkg", `${name} [${scheme}] JSON shell note preserved`);
+      assert.equal(clean(first), first, `${name} [${scheme}] JSON shell idempotent`);
+    }
+  }
+});
+
+test("R142 r4 supplement rule 2: password first char [ or { is not a structural boundary", () => {
+  const forms = [
+    ['bracket-space', '[ CANARY SECRET'],
+    ['brace-space', '{ CANARY SECRET'],
+    ['double-bracket', '[[CANARY SECRET'],
+    ['brace-tab', '{\tCANARY SECRET'],
+    ['bracket-newline', '[\nCANARY SECRET'],
+  ] as const;
+  for (const scheme of ALL) {
+    for (const [label, password] of forms) {
+      for (const [host, expectedBase] of [
+        ["github.com", PUBLIC_TERMINAL(scheme)],
+        ["gitlab.internal", PRIVATE_TERMINAL(scheme)],
+      ] as const) {
+        const raw = `fatal: ${scheme}://user.name:${password}@${host}/org/repo.git failed`;
+        for (const [name, clean] of CLEANERS) {
+          const tag = `${name} [${scheme}|${label}|${host}]`;
+          const first = clean(raw);
+          for (const fragment of ["CANARY", "SECRET", "user.name"]) {
+            assert.ok(!first.includes(fragment), `${tag} leaked ${JSON.stringify(fragment)}: ${JSON.stringify(first)}`);
+          }
+          assert.equal(first, `fatal: ${expectedBase} failed`, `${tag} first pass`);
+          assert.equal(clean(first), first, `${tag} must be strictly idempotent`);
+        }
+      }
+    }
+  }
+});
+
+test("R142 r4 supplement rule 3: 64KB consecutive space/TAB/LF/CRLF passwords stay millisecond-linear (no O(n^2))", () => {
+  const clean = (value: string) => cleanDetail(value, []);
+  const measure = (value: string): { out: string; ms: number } => {
+    const started = performance.now();
+    const out = clean(value);
+    return { out, ms: performance.now() - started };
+  };
+  const KB64 = 64 * 1024;
+  // space/TAB are password delimiters: the credential masks whole and stays linear + idempotent.
+  for (const [label, ws] of [["space", " "], ["tab", "\t"]] as const) {
+    const raw = `ssh://user.name:CANARY${ws.repeat(KB64)}SECRET@github.com/org/repo.git`;
+    const { out, ms } = measure(raw);
+    assert.equal(out, "ssh://github.com/org/repo.git", `64KB ${label} password terminal`);
+    assert.ok(ms < 1000, `64KB ${label} password must stay linear (<1000ms), took ${ms.toFixed(1)}ms`);
+    assert.equal(clean(out), out, `64KB ${label} password idempotent`);
+  }
+  // LF/CRLF hit the blank-line prose boundary (not crossed), but processing must still be linear and
+  // idempotent — never re-scan the consecutive-whitespace run at every character.
+  for (const [label, ws] of [["lf", "\n"], ["crlf", "\r\n"]] as const) {
+    const raw = `ssh://user.name:CANARY${ws.repeat(Math.ceil(KB64 / ws.length))}SECRET@github.com/org/repo.git`;
+    const { out, ms } = measure(raw);
+    assert.ok(ms < 1000, `64KB ${label} whitespace must stay linear (<1000ms), took ${ms.toFixed(1)}ms`);
+    assert.ok(!out.includes("CANARY") && !out.includes("user.name"), `64KB ${label} leaked credential prefix: ${JSON.stringify(out.slice(0, 60))}`);
+    assert.equal(clean(out), out, `64KB ${label} whitespace idempotent`);
+  }
+});
