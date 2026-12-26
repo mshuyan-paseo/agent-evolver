@@ -279,3 +279,148 @@ test("R142 r2 AE-242A4-03: percent escapes, emoji surrogate pairs and redaction 
   }
   void redCases;
 });
+
+test("R142 r3 AE-242A4-01: multi-at and spaced password suffixes are fully masked across nine protocols in plain and JSON carriers", () => {
+  for (const scheme of NETWORK_SCHEMES) {
+    for (const [host, expectedBase] of [
+      ["github.com", `${scheme}://github.com/org/repo.git`],
+      ["gitlab.internal", `${scheme}://[REDACTED]@<INTERNAL_HOST>[路径已隐藏]`],
+    ] as const) {
+      const url = `${scheme}://user.name:CANARY@evil.example/SECRET TAIL@${host}/org/repo.git`;
+      const plain = `fatal: ${url} failed`;
+      const jsonRaw = JSON.stringify({ error: url });
+      for (const [name, clean] of CLEANERS) {
+        const plainOut = clean(plain);
+        const tag = `${name} [${scheme}|${host}|plain]`;
+        for (const fragment of ["CANARY", "SECRET", "TAIL", "user.name", "evil.example"]) {
+          assert.ok(!plainOut.includes(fragment), `${tag} leaked ${JSON.stringify(fragment)}: ${JSON.stringify(plainOut)}`);
+        }
+        if (host === "gitlab.internal") assert.ok(!plainOut.includes(host), `${tag} leaked private host: ${JSON.stringify(plainOut)}`);
+        assert.equal(plainOut, `fatal: ${expectedBase} failed`, `${tag} first pass`);
+        assert.equal(clean(plainOut), plainOut, `${tag} must stay idempotent`);
+
+        const jsonOut = clean(jsonRaw);
+        const jtag = `${name} [${scheme}|${host}|json]`;
+        for (const fragment of ["CANARY", "SECRET", "TAIL", "user.name", "evil.example"]) {
+          assert.ok(!jsonOut.includes(fragment), `${jtag} leaked ${JSON.stringify(fragment)}: ${JSON.stringify(jsonOut)}`);
+        }
+        if (host === "gitlab.internal") assert.ok(!jsonOut.includes(host), `${jtag} leaked private host: ${JSON.stringify(jsonOut)}`);
+        let parsed: { error?: string };
+        assert.doesNotThrow(() => { parsed = JSON.parse(jsonOut) as { error?: string }; }, `${jtag} must stay valid JSON: ${JSON.stringify(jsonOut)}`);
+        assert.equal(parsed!.error, expectedBase, `${jtag} JSON error terminal`);
+        assert.equal(clean(jsonOut), jsonOut, `${jtag} must stay idempotent`);
+      }
+    }
+  }
+});
+
+test("R142 r3 AE-242A4-01: leading-delimiter passwords continued across a line break are fully masked without swallowing ordinary multiline logs", () => {
+  for (const scheme of NETWORK_SCHEMES) {
+    for (const breakText of ["\n", "\r\n", "\r"]) {
+      for (const [host, expectedBase] of [
+        ["github.com", `${scheme}://github.com/org/repo.git`],
+        ["gitlab.internal", `${scheme}://[REDACTED]@<INTERNAL_HOST>[路径已隐藏]`],
+      ] as const) {
+        const raw = `fatal: ${scheme}://user.name:"CANARY SECRET${breakText}TAIL@${host}/org/repo.git failed`;
+        const expected = `fatal: ${expectedBase} failed`;
+        for (const [name, clean] of CLEANERS) {
+          const tag = `${name} [${scheme}|${JSON.stringify(breakText)}|${host}]`;
+          const first = clean(raw);
+          for (const fragment of ["CANARY", "SECRET", "TAIL", "user.name"]) {
+            assert.ok(!first.includes(fragment), `${tag} leaked ${JSON.stringify(fragment)}: ${JSON.stringify(first)}`);
+          }
+          if (host === "gitlab.internal") assert.ok(!first.includes(host), `${tag} leaked private host: ${JSON.stringify(first)}`);
+          assert.equal(first, expected, `${tag} first pass`);
+          assert.equal(clean(first), first, `${tag} must stay idempotent`);
+        }
+      }
+    }
+  }
+
+  const ordinaryMultiline: Array<[string, string]> = [
+    ["see http://example.com/health\n@alice", "see http://example.com/health\n@alice"],
+    ["see http://example.com/health\nhttp://example.org/other", "see http://example.com/health\nhttp://example.org/other"],
+    ["see ssh://git@github.com/org/repo\nhttps://example.org/other", "see ssh://git@github.com/org/repo\nhttps://example.org/other"],
+    ["see ssh://git@github.com/org/repo\n@alice", "see ssh://git@github.com/org/repo\n@alice"],
+  ];
+  for (const [raw, expected] of ordinaryMultiline) {
+    for (const [name, clean] of CLEANERS) {
+      const first = clean(raw);
+      assert.equal(first, expected, `${name} must not merge an ordinary URL line with the next independent line: ${JSON.stringify(raw)}`);
+      assert.equal(clean(first), first, `${name} ordinary multiline guard must stay idempotent`);
+    }
+  }
+});
+
+test("R142 r3 AE-242A4-01: compound leading delimiter passwords are fully consumed with strict idempotence across nine protocols", () => {
+  const compounds = [
+    '/?#" \t<>CANARY SECRET',
+    '<>\t "#?/CANARY SECRET',
+    '/?#" \t<>/?#" \t<>CANARY SECRET',
+  ];
+  for (const scheme of NETWORK_SCHEMES) {
+    for (const password of compounds) {
+      for (const [host, expectedBase] of [
+        ["github.com", `${scheme}://github.com/org/repo.git`],
+        ["gitlab.internal", `${scheme}://[REDACTED]@<INTERNAL_HOST>[路径已隐藏]`],
+      ] as const) {
+        const raw = `fatal: ${scheme}://user.name:${password}@${host}/org/repo.git failed`;
+        const expected = `fatal: ${expectedBase} failed`;
+        for (const [name, clean] of CLEANERS) {
+          const tag = `${name} [${scheme}|compound=${JSON.stringify(password)}|${host}]`;
+          const first = clean(raw);
+          for (const fragment of ["CANARY", "SECRET", "user.name"]) {
+            assert.ok(!first.includes(fragment), `${tag} leaked ${JSON.stringify(fragment)}: ${JSON.stringify(first)}`);
+          }
+          if (host === "gitlab.internal") assert.ok(!first.includes(host), `${tag} leaked private host: ${JSON.stringify(first)}`);
+          assert.equal(first, expected, `${tag} first pass`);
+          const second = clean(first);
+          assert.equal(second, first, `${tag} must be strictly idempotent: first=${JSON.stringify(first)} second=${JSON.stringify(second)}`);
+        }
+      }
+    }
+  }
+});
+
+test("R142 r3 AE-242A4-01: credential-free loopback and internal URLs keep the established host-only masking and path/port contract", () => {
+  const cases: Array<[string, string]> = [
+    ["fatal: http://localhost:3000/health failed", "fatal: http://localhost:3000/health failed"],
+    ["fatal: http://127.0.0.1:3000/health failed", "fatal: http://<IP>:3000/health failed"],
+    ["fatal: http://gitlab.internal:3000/health failed", "fatal: http://<INTERNAL_HOST>:3000/health failed"],
+    ["fatal: https://example.com:443/health failed", "fatal: https://example.com:443/health failed"],
+  ];
+  for (const [raw, expected] of cases) {
+    for (const [name, clean] of CLEANERS) {
+      const first = clean(raw);
+      assert.equal(first, expected, `${name} ordinary URL contract drifted for ${JSON.stringify(raw)}`);
+      assert.equal(clean(first), first, `${name} ordinary URL must stay idempotent for ${JSON.stringify(raw)}`);
+    }
+  }
+});
+
+test("R142 r3 AE-242A4-01: 32KB/100KB TAB passwords and 100KB cross-line mixed credentials stay in the linear millisecond range", () => {
+  const clean = (value: string) => cleanDetail(value, []);
+  const measure = (value: string): { out: string; ms: number } => {
+    const started = performance.now();
+    const out = clean(value);
+    return { out, ms: performance.now() - started };
+  };
+  const tabCases = [
+    { size: "32KB", tabs: 32 * 1024, limitMs: 1000 },
+    { size: "100KB", tabs: 100 * 1024, limitMs: 2000 },
+  ];
+  for (const { size, tabs, limitMs } of tabCases) {
+    const raw = `ssh://user.name:${"\t".repeat(tabs)}TAIL@github.com/org/repo.git`;
+    const { out, ms } = measure(raw);
+    assert.equal(out, "ssh://github.com/org/repo.git", `${size} TAB password terminal`);
+    assert.ok(ms < limitMs, `${size} TAB password must stay linear (<${limitMs}ms), took ${ms.toFixed(1)}ms`);
+    assert.equal(clean(out), out, `${size} TAB password terminal must stay idempotent`);
+  }
+
+  const mixedBody = '/?\t"<>'.repeat(Math.ceil((100 * 1024) / 7));
+  const crossLineRaw = `ssh://user.name:"${mixedBody}\nTAIL@github.com/org/repo.git`;
+  const crossLine = measure(crossLineRaw);
+  assert.equal(crossLine.out, "ssh://github.com/org/repo.git", "100KB cross-line mixed credential terminal");
+  assert.ok(crossLine.ms < 2000, `100KB cross-line mixed credential must stay linear (<2000ms), took ${crossLine.ms.toFixed(1)}ms`);
+  assert.equal(clean(crossLine.out), crossLine.out, "100KB cross-line mixed credential terminal must stay idempotent");
+});
