@@ -494,7 +494,16 @@ const TRANSPORT_NETWORK_POLICY = {
   ipv4Placeholder: "<IP>",
   ipv6Placeholder: "<INTERNAL_HOST>",
 } as const;
-const TRANSPORT_TOKEN_RE = /(?<![A-Za-z0-9+._-])(?:git\+ssh|ssh\+git|ssh|git):\/\/(?:<INTERNAL_HOST>|<IP>|[^\s"'<>\u2026])+/gi;
+// R142 AE-242A4-01: raw transport tokens are no longer consumed by a single character-class regex.
+// A password may legitimately contain `/ ? # " raw space TAB <` before the real `@host`; the regex
+// stopped at whitespace/quotes/angles and handed a truncated credential prefix to the parser. The
+// scanner below finds every transport scheme start and mirrors the root URL-credential authority
+// semantics (same-line reachability to `@<valid-host>` while in an unclosed password stage).
+const TRANSPORT_START_RE = /(?<![A-Za-z0-9+._-])(?:git\+ssh|ssh\+git|ssh|git):\/\//gi;
+const TRANSPORT_TEXT_TERMINATOR = /[\s"<>\u2026]/;
+const TRANSPORT_URL_CONTROL_CHARS = /[\t\r\n]/g;
+const DETAIL_MAX_LENGTH = 800;
+const DETAIL_TRUNCATION_MARKER = "…";
 // 240-G-neon r3 可选1: anchor the terminal end boundary so a forged placeholder prefix followed
 // by path/query/word characters (e.g. `ssh://[REDACTED]@<INTERNAL_HOST>[路径已隐藏]/secret/path`)
 // is NOT exempted and falls through to re-redaction, while legitimate terminals followed by
@@ -676,37 +685,264 @@ function classifyTransportHost(host: string): { isPrivate: boolean; placeholder:
   return { isPrivate: false, placeholder: "" };
 }
 
-function parseTransportToken(address: string): ParsedTransport {
-  const schemeEnd = address.indexOf("://");
-  const scheme = address.slice(0, schemeEnd);
-  const rest = address.slice(schemeEnd + 3);
-  let authEnd = 0;
-  while (authEnd < rest.length && !/[/?#]/.test(rest[authEnd]!)) authEnd += 1;
-  const authority = rest.slice(0, authEnd);
-  let path = rest.slice(authEnd);
+/** Same controlled host-token validation as the root URL credential scanner (WHATWG URL based):
+ * accepts IDN, percent-encoded, underscore and bracketed IPv6 hosts, rejects empty/punctuation/invalid. */
+function readTransportCredentialHostToken(text: string, start: number): string | null {
+  let i = start;
+  if (i >= text.length) return null;
+  let token: string;
+  if (text[i] === "[") {
+    const close = text.indexOf("]", i + 1);
+    if (close < 0) return null;
+    token = text.slice(i, close + 1);
+  } else {
+    const hostStart = i;
+    while (i < text.length && !/[:/?#@\\\s"'<>()\[\]{},;\u2026]/.test(text[i]!)) i += 1;
+    token = text.slice(hostStart, i);
+  }
+  if (!token) return null;
+  const maskedPercent = token.replace(/%[0-9A-Fa-f]{2}/g, "A");
+  if (!/[A-Za-z0-9]|[^\x00-\x7F]/.test(maskedPercent)) return null;
+  const validateToken = token.startsWith("[")
+    ? token.replace(/(?:%25|%)[A-Za-z0-9._-]+\]$/, "]")
+    : token;
+  try {
+    const parsed = new URL("http://" + validateToken);
+    if (!parsed.hostname) return null;
+    const normalized = parsed.hostname.replace(/^\[|\]$/g, "");
+    if (!/[A-Za-z0-9]|[^\x00-\x7F]/.test(normalized)) return null;
+    return token;
+  } catch {
+    return null;
+  }
+}
+
+function isValidTransportCredentialHostAt(text: string, start: number): boolean {
+  return readTransportCredentialHostToken(text, start) !== null;
+}
+
+function canStartTransportCredentialHostCode(code: number): boolean {
+  if (code <= 0x20 || code === 0x7f) return false;
+  if (
+    code === 58 || code === 47 || code === 63 || code === 35 || code === 64 || code === 92 ||
+    code === 34 || code === 39 || code === 60 || code === 62 || code === 40 || code === 41 ||
+    code === 93 || code === 123 || code === 125 || code === 44 || code === 59 || code === 0x2026
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isFreshTransportSchemeAt(text: string, pos: number): boolean {
+  const n = text.length;
+  if (pos >= n || !/^[A-Za-z]$/.test(text[pos]!)) return false;
+  const limit = Math.min(n, pos + 32);
+  let i = pos + 1;
+  while (i < limit && /^[A-Za-z0-9+.-]$/.test(text[i]!)) i += 1;
+  return i + 2 < n && text.charCodeAt(i) === 58 && text.charCodeAt(i + 1) === 47 && text.charCodeAt(i + 2) === 47;
+}
+
+/** O(n) monotone same-line reachability lookup for `@<valid-host>`: mirrors the root
+ * `createSameLineValidAtLookup` (mode 0: plaintext / inside a serialized JSON string), so a password
+ * delimiter, quote, raw space or TAB continues only when a real same-line `@host` follows. */
+function createSameLineCredentialLookup(text: string): (pos: number) => boolean {
+  const n = text.length;
+  let cachedStart = -1;
+  let cachedEnd = -1;
+  let cachedLastValidAt = -1;
+  return (pos: number): boolean => {
+    if (pos < cachedStart || pos >= cachedEnd) {
+      const atPositions: number[] = [];
+      let i = pos;
+      while (i < n) {
+        const c = text.charCodeAt(i);
+        if (c === 13 || c === 10) break;
+        if (c === 92) { // '\'
+          let runEnd = i + 1;
+          while (runEnd < n && text.charCodeAt(runEnd) === 92) runEnd += 1;
+          if (runEnd < n && text.charCodeAt(runEnd) === 34) {
+            if (((runEnd - i) & 1) === 0) break; // even backslashes => unescaped closing quote
+            i = runEnd + 1;
+            continue;
+          }
+          i = runEnd;
+          continue;
+        }
+        if (c === 34) { // bare '"'
+          const next = i + 1 < n ? text[i + 1]! : "";
+          if (next === "" || /[\s,}\]]/.test(next)) break;
+          i += 1;
+          continue;
+        }
+        if ((c === 32 || c === 9) && i + 1 < n && isFreshTransportSchemeAt(text, i + 1)) break;
+        if (c === 64 && i + 1 < n && canStartTransportCredentialHostCode(text.charCodeAt(i + 1))) {
+          atPositions.push(i);
+        }
+        i += 1;
+      }
+      let lastValidAt = -1;
+      for (let k = atPositions.length - 1; k >= 0; k -= 1) {
+        const at = atPositions[k]!;
+        if (isValidTransportCredentialHostAt(text, at + 1)) {
+          lastValidAt = at;
+          break;
+        }
+      }
+      cachedStart = pos;
+      cachedEnd = i;
+      cachedLastValidAt = lastValidAt;
+    }
+    return pos <= cachedLastValidAt;
+  };
+}
+
+function isTransportHostLikeToken(host: string): boolean {
+  const stripped = host.endsWith(".") ? host.slice(0, -1) : host;
+  if (!stripped) return false;
+  if (stripped.toLowerCase() === "localhost") return true;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(stripped)) return stripped.split(".").every((octet) => Number(octet) <= 255);
+  if (/^(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?\.)+[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$/.test(stripped)) return true;
+  return /^[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$/.test(stripped) && /[A-Za-z]/.test(stripped);
+}
+
+/** A complete ordinary `[user@]host:port` authority with a WHATWG-valid numeric/empty port. It is the
+ * only shape whose trailing `/ ? #` starts the URL path rather than a password containing a delimiter. */
+function isOrdinaryTransportHostPortAuthority(compact: string): boolean {
+  const colon = compact.indexOf(":");
+  if (colon <= 0) return false;
+  if (compact.indexOf(":", colon + 1) >= 0) return false;
+  const portStr = compact.slice(colon + 1);
+  if (portStr.length > 0) {
+    if (!/^\d+$/.test(portStr)) return false;
+    const trimmed = portStr.replace(/^0+/, "");
+    if (trimmed.length > 5 || (trimmed.length > 0 && Number(trimmed) > 65535)) return false;
+  }
+  const hostPart = compact.slice(0, colon);
+  const at = hostPart.indexOf("@");
+  if (at >= 0) {
+    if (hostPart.indexOf("@", at + 1) >= 0) return false;
+    return isTransportHostLikeToken(hostPart.slice(at + 1));
+  }
+  return isTransportHostLikeToken(hostPart);
+}
+
+interface ScannedTransport {
+  parsed: ParsedTransport;
+  addressEnd: number;
+  suffix: string;
+}
+
+/** Scan one raw transport URL at `start` (the match already carries `scheme://`). The authority scan
+ * mirrors root `findUrlCredentialSpans`: while a colon precedes any closing `@` the password stage is
+ * open; a delimiter `/ ? #`, raw space, TAB, `"` or `<` stays inside the password only when a real
+ * same-line `@<valid-host>` is reachable. Normal credential-less and host:port URLs stop at the first
+ * path delimiter exactly as before. After the real `@host` the tail is consumed normally. */
+function scanTransportTokenAt(text: string, start: number, matchedScheme: string, hasSameLineValidAt: (pos: number) => boolean): ScannedTransport {
+  const scheme = matchedScheme.slice(0, -3);
+  const restStart = start + matchedScheme.length;
+  const n = text.length;
+  const authorityStartsBracket = text[restStart] === "[";
+  let seenAtBracket = false;
+  let seenBracketClose = false;
+  let colonPos = -1;
+  let atAfterColon = false;
+  let i = restStart;
+  const inPasswordStage = (): boolean => {
+    if (seenBracketClose || colonPos < 0 || atAfterColon) return false;
+    const compact = text.slice(restStart, i).replace(TRANSPORT_URL_CONTROL_CHARS, "");
+    return !isOrdinaryTransportHostPortAuthority(compact);
+  };
+  while (i < n) {
+    const ch = text[i]!;
+    const code = text.charCodeAt(i);
+    if (code === 9) { // raw TAB may live inside a password; outside the password stage it terminates
+      if (inPasswordStage()) { i += 1; continue; }
+      break;
+    }
+    if (code === 13 || code === 10) break;
+    if (code === 47 || code === 63 || code === 35) { // '/' | '?' | '#'
+      if (inPasswordStage() && hasSameLineValidAt(i + 1)) { i += 1; continue; }
+      break;
+    }
+    // Already-rendered network placeholders (e.g. a forged/partially redacted terminal that the
+    // anchored terminal pass rejected) are structural host tokens, not `<` password terminators.
+    if (text.startsWith("<INTERNAL_HOST>", i)) { i += "<INTERNAL_HOST>".length; continue; }
+    if (text.startsWith("<IP>", i)) { i += "<IP>".length; continue; }
+    if (TRANSPORT_TEXT_TERMINATOR.test(ch)) {
+      if (!inPasswordStage()) break;
+      if (code === 34) { // '"'
+        let bsBefore = 0;
+        for (let b = i - 1; b >= restStart && text.charCodeAt(b) === 92; b -= 1) bsBefore += 1;
+        if (bsBefore > 0) {
+          if (bsBefore % 2 === 0) break; // unescaped closing quote
+        } else {
+          const next = text[i + 1] ?? "";
+          if (next === "" || /[\s,}\]]/.test(next)) break;
+        }
+      }
+      if (hasSameLineValidAt(i + 1)) { i += 1; continue; }
+      break;
+    }
+    if (code === 93 && (authorityStartsBracket || seenAtBracket)) seenBracketClose = true;
+    else if (code === 58 && colonPos < 0) colonPos = i;
+    else if (code === 64) {
+      if (colonPos >= 0) atAfterColon = true;
+      if (i + 1 < n && text.charCodeAt(i + 1) === 91) seenAtBracket = true;
+    }
+    i += 1;
+  }
+  const authEnd = i;
+  let rawEnd = authEnd;
+  while (rawEnd < n && !TRANSPORT_TEXT_TERMINATOR.test(text[rawEnd]!)) rawEnd += 1;
+  const rawToken = text.slice(start, rawEnd);
+  const suffix = transportTrailingSuffix(rawToken);
+  const address = rawToken.slice(0, rawToken.length - suffix.length);
+  const addressEnd = start + address.length;
+  const authorityStop = Math.min(authEnd, addressEnd);
+  const authority = text.slice(restStart, authorityStop);
+  const tail = text.slice(authorityStop, addressEnd);
+  let pathPart = tail;
   let query = "";
   let fragment = "";
-  const h = path.indexOf("#");
-  if (h >= 0) { fragment = path.slice(h); path = path.slice(0, h); }
-  const q = path.indexOf("?");
-  if (q >= 0) { query = path.slice(q); path = path.slice(0, q); }
+  const hashAt = tail.indexOf("#");
+  if (hashAt >= 0) {
+    fragment = tail.slice(hashAt);
+    pathPart = tail.slice(0, hashAt);
+  }
+  const queryAt = pathPart.indexOf("?");
+  if (queryAt >= 0) {
+    query = pathPart.slice(queryAt);
+    pathPart = pathPart.slice(0, queryAt);
+  }
   const lastAt = authority.lastIndexOf("@");
   const userinfo = lastAt >= 0 ? authority.slice(0, lastAt) : null;
   const hostport = lastAt >= 0 ? authority.slice(lastAt + 1) : authority;
   let host = hostport;
   let port = "";
+  let malformedHostport = false;
   if (hostport.startsWith("[")) {
     const close = hostport.indexOf("]");
     if (close >= 0) {
       host = hostport.slice(0, close + 1);
       const after = hostport.slice(close + 1);
       if (/^:\d+$/.test(after)) port = after;
+      else if (after.length > 0) malformedHostport = true;
+    } else {
+      malformedHostport = true;
     }
   } else {
     const colon = hostport.lastIndexOf(":");
-    if (colon >= 0 && /^\d+$/.test(hostport.slice(colon + 1))) {
-      host = hostport.slice(0, colon);
-      port = hostport.slice(colon);
+    if (colon >= 0) {
+      const after = hostport.slice(colon + 1);
+      if (/^\d+$/.test(after)) {
+        host = hostport.slice(0, colon);
+        port = hostport.slice(colon);
+      } else {
+        // A non-numeric "port" (including a credential prefix such as `user.name:CANARYP`) is never a
+        // public hostport. Keep the historical host classification for private/IP forms, but never emit
+        // the raw suffix for a public-classified candidate.
+        malformedHostport = true;
+      }
     }
   }
   let cat: TransportUserinfoClass;
@@ -720,11 +956,19 @@ function parseTransportToken(address: string): ParsedTransport {
       cat = /^(?:git|hg)$/i.test(userinfo) ? "whitelist" : "alias";
     } else {
       username = userinfo.slice(0, colon);
-      cat = userinfo.slice(colon + 1).length === 0 ? "emptyColon" : "password";
+      const passwordRaw = userinfo.slice(colon + 1);
+      cat = passwordRaw.replace(TRANSPORT_URL_CONTROL_CHARS, "").length === 0 ? "emptyColon" : "password";
     }
   }
-  const { isPrivate, placeholder } = classifyTransportHost(host);
-  return { scheme, cat, username, host, port, path, query, fragment, isPrivate, placeholder };
+  const classified = classifyTransportHost(host);
+  let isPrivate = classified.isPrivate;
+  let placeholder = classified.placeholder;
+  if (malformedHostport && !isPrivate) {
+    isPrivate = true;
+    placeholder = "<INTERNAL_HOST>";
+  }
+  const parsed: ParsedTransport = { scheme, cat, username, host, port, path: pathPart, query, fragment, isPrivate, placeholder };
+  return { parsed, addressEnd, suffix };
 }
 
 /** Independently redact secrets (tokens/e-mails) inside a PUBLIC transport path, segment by segment,
@@ -804,6 +1048,76 @@ function chooseLineBoundaryGuard(text: string): string {
   return ` \uE102${idx}`;
 }
 
+// R142 AE-242A4-03: every restored terminal is already redacted, but it may be much longer than the
+// sentinel that replaced it during the shared master's 800-char budget. Cap again AFTER restore, at
+// safe boundaries: never split a redaction placeholder, a surrogate pair, a %XX escape, or a public
+// URL mid-path-segment. The ellipsis is part of the final budget.
+const DETAIL_PLACEHOLDER_RE = /\[(?:邮箱已隐藏|REDACTED(?::[^\]\s]+)?|redacted|来源地址|路径已隐藏)\]|<(?:email|redacted|HOME|PATH|HOST_PATH|INTERNAL_HOST|IP|REDACTED:[^>\s]+)>/g;
+const DETAIL_URL_SPAN_RE = /(?<![A-Za-z0-9+._-])(?:https?|wss?|ftp|file|git\+ssh|ssh\+git|ssh|git):\/\/[^\s"'<>\u2026]+/gi;
+
+function safeDetailCut(text: string, cut: number): number {
+  if (cut <= 0) return 0;
+  if (cut >= text.length) return text.length;
+  // If the cut lands inside a URL, keep only complete path segments: include the slash ending the
+  // previous complete segment and drop the partial segment (or drop the URL when it has no path yet).
+  let insideUrlStart = -1;
+  let insideUrlSchemeEnd = -1;
+  DETAIL_URL_SPAN_RE.lastIndex = 0;
+  let urlMatch: RegExpExecArray | null;
+  while ((urlMatch = DETAIL_URL_SPAN_RE.exec(text))) {
+    if (urlMatch.index >= cut) break;
+    if (urlMatch.index + urlMatch[0].length > cut) {
+      insideUrlStart = urlMatch.index;
+      insideUrlSchemeEnd = urlMatch.index + urlMatch[0].indexOf("://") + 3;
+      break;
+    }
+  }
+  if (insideUrlStart >= 0) {
+    const lastSlash = text.lastIndexOf("/", cut - 1);
+    cut = lastSlash >= insideUrlSchemeEnd ? lastSlash + 1 : insideUrlStart;
+  }
+  // Back off any rendered placeholder that the cut would tear in half (repeat because a URL backoff
+  // can in principle land inside an adjacent placeholder only if malformed input; defensive).
+  let moved = true;
+  while (moved) {
+    moved = false;
+    DETAIL_PLACEHOLDER_RE.lastIndex = 0;
+    let placeholder: RegExpExecArray | null;
+    while ((placeholder = DETAIL_PLACEHOLDER_RE.exec(text))) {
+      const start = placeholder.index;
+      const end = start + placeholder[0].length;
+      if (start >= cut) break;
+      if (cut < end) {
+        cut = start;
+        moved = true;
+        break;
+      }
+    }
+  }
+  // Never split a UTF-16 surrogate pair.
+  if (cut > 0 && cut < text.length) {
+    const code = text.charCodeAt(cut);
+    if (code >= 0xdc00 && code <= 0xdfff) cut -= 1;
+  }
+  // Never leave a half %XX escape right before the ellipsis.
+  for (let i = cut - 1; i >= Math.max(0, cut - 2); i -= 1) {
+    if (text[i] !== "%") continue;
+    let j = i + 1;
+    while (j < text.length && j < i + 3 && /^[0-9A-Fa-f]$/.test(text[j]!)) j += 1;
+    if (j > i + 1 && j >= cut && j < i + 3) cut = i;
+    break;
+  }
+  return Math.max(0, cut);
+}
+
+function capDetailText(text: string, maxLength: number = DETAIL_MAX_LENGTH, marker: string = DETAIL_TRUNCATION_MARKER): string {
+  if (text.length <= maxLength) return text;
+  if (maxLength <= 0) return "";
+  if (marker.length >= maxLength) return marker.slice(0, maxLength);
+  const cut = safeDetailCut(text, maxLength - marker.length);
+  return text.slice(0, cut).trimEnd() + marker;
+}
+
 function isolateTransportUrls(value: string): { text: string; restores: Array<{ sentinel: string; terminal: string }> } {
   const restores: Array<{ sentinel: string; terminal: string }> = [];
   const used = new Set<string>();
@@ -820,28 +1134,41 @@ function isolateTransportUrls(value: string): { text: string; restores: Array<{ 
     restores.push({ sentinel, terminal: m });
     return sentinel;
   });
-  // First pass: parse every raw transport token and swap in its deterministic terminal via a sentinel.
-  text = text.replace(TRANSPORT_TOKEN_RE, (token, offset: number) => {
-    const suffix = transportTrailingSuffix(token);
-    const address = token.slice(0, token.length - suffix.length);
-    let parsed: ParsedTransport;
+  // First pass: scan every raw transport URL (credential-aware, not truncated at password
+  // delimiters/whitespace/quotes), pre-cap its deterministic terminal, then swap in a sentinel.
+  const hasSameLineValidAt = createSameLineCredentialLookup(text);
+  let out = "";
+  let last = 0;
+  TRANSPORT_START_RE.lastIndex = 0;
+  let startMatch: RegExpExecArray | null;
+  while ((startMatch = TRANSPORT_START_RE.exec(text))) {
+    const start = startMatch.index;
+    if (start < last) continue;
+    const matched = startMatch[0];
+    let scanned: ScannedTransport;
     try {
-      parsed = parseTransportToken(address);
+      scanned = scanTransportTokenAt(text, start, matched, hasSameLineValidAt);
     } catch {
-      return token;
+      TRANSPORT_START_RE.lastIndex = start + matched.length;
+      continue;
     }
+    const { parsed, addressEnd, suffix } = scanned;
     // A bare token (no userinfo, no path/query/fragment) that ends at a newline may be an unclosed
     // cross-line credential (ssh://USER\n:PASS@host); leave it to the cross-line continuation logic.
-    const nextCh = text[offset + token.length];
+    const nextCh = text[addressEnd];
     if (parsed.cat === "none" && !parsed.path && !parsed.query && !parsed.fragment && (nextCh === "\n" || nextCh === "\r")) {
-      return token;
+      TRANSPORT_START_RE.lastIndex = start + matched.length;
+      continue;
     }
-    const terminal = transportTerminal(parsed) + suffix;
+    const terminal = capDetailText(transportTerminal(parsed) + suffix);
     const sentinel = nextSentinel();
     restores.push({ sentinel, terminal });
-    return sentinel;
-  });
-  return { text, restores };
+    out += text.slice(last, start) + sentinel;
+    last = addressEnd;
+    TRANSPORT_START_RE.lastIndex = addressEnd;
+  }
+  out += text.slice(last);
+  return { text: out, restores };
 }
 
 export function cleanDetail(value: string, sources: (string | undefined)[] = []): string {
@@ -969,8 +1296,8 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     redactEmails: true,
     emailPlaceholder: EMAIL_PLACEHOLDER,
     network: TRANSPORT_NETWORK_POLICY,
-    maxLength: 800,
-    truncationMarker: "…",
+    maxLength: DETAIL_MAX_LENGTH,
+    truncationMarker: DETAIL_TRUNCATION_MARKER,
   });
   if (nlGuard !== null) {
     out = out.replaceAll(nlGuard, "");
@@ -978,7 +1305,9 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   for (const { sentinel, terminal } of isolated.restores) {
     out = out.replaceAll(sentinel, terminal);
   }
-  return out.trim();
+  // R142 AE-242A4-03: sentinel restore can expand a short isolated token back to an arbitrarily long
+  // public terminal, so the hard 800-char budget is enforced once more on the final restored text.
+  return capDetailText(out.trim());
 }
 
 /**

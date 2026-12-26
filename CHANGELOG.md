@@ -2,7 +2,7 @@
 
 ## v0.14.4（2026-12-26）
 
-- 派单 240-G-neon r3/r4/r5（R100 + R98 止损升级最终封箱 + 合入 R118 审结分支 `fix/r118-ae-audit`；版本保持 `0.14.3`，未改 `main`/tag/发版/线上插件，跨仓 `sync-gates --check` 10/10 零漂移）：
+- 派单 240-G-neon r3/r4/r5（R100 + R98 止损升级最终封箱 + 合入 R118 审结分支 `fix/r118-ae-audit`；上述开发期收口随 v0.14.4 统一发布，根/插件版本、锁文件、清单与 `version.ts` 由发版流程同步落地，跨仓 `sync-gates --check` 10/10 零漂移；发布门禁以最终目标树全绿为准）：
   - **r3–r5 根 URL 凭据扫描器与插件传输管道终轮根治**：`src/utils/secret-patterns.ts` 取消 64 字符 scheme 预算改为 O(1) 8 槽环形缓冲 O(n) 状态机（保留前文 `hello\n`）；统一 4 槽位 O(n) 缓存同行/跨行 lookup 与逐行增量外层容器追踪 `createEnclosingContainerLookup`（关闭 `PA},SS`/`PA} SS`/`PA],SS`/`PA}\nSS`/`PA]\nSS` 及 JSON 字符串内闭合标点密码漏检，严守 JSON/容器负例，32KB 毫秒级线性）；`isHostLikeToken` + `isValidWhatwgPort` 对齐 WHATWG §4.3 端口规范（单标签/连字符/下划线主机 + 空端口/端口 `0`/前导零 `0..65535` 零误报，拒绝 `65536`/超界/`:abc`）。`paseo-plugin/server/core-lifecycle.ts` 移除行末 URL 绕过 R98 母版的哨兵旁路（改单字符非 WHATWG 忽略空白边界守卫并兼容 `\u200b`/`\u180e` 等行末不可见格式字符），强化 `classifyTransportHost`（剥空/非数字端口、安全百分号解码、尾点、8-hextet IPv6 与非常规 IPv4 规范化）与 `TRANSPORT_TERMINAL_RE` 结束边界。
   - **合入 R118（`2556a50e`）无损融合与零模板漂移**：`src/pack/lint-shared.ts` 合并 R118 JSON 递归解码视图/`emit` 去重/盘符逐候选分类/UNC/`169.254/16` 与 `dev` 单一权威 `containsUrlCredential(view)`；5 份受控舰队门禁脚本保持与顶层模板逐字节一致，同时将 R118 的 W2 双包元数据一致性与 S8 需求档案漂移校验（修正 `(?<!\d\.)\d+\.\d+\.\d+(?!\.\d)` 避免误报 IPv4 `8.8.8.8`）完整抽入仓内专属脚本 `paseo-plugin/scripts/check-ae-consistency.mjs` 并由 `paseo-plugin/tests/r118-audit-gates.test.ts` 每轮自动回归。
 

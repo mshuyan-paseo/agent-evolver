@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmdirSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, rmdirSync, symlinkSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -235,11 +235,85 @@ function runNpmScriptIn(dir, scriptName, label) {
   }
 }
 
-function runReleaseChecks(base) {
-  const rootPkg = readJson(base, PACKAGE);
-  const pluginPkg = readJson(base, PLUGIN_PACKAGE);
-  const pluginDir = join(cwd, 'paseo-plugin');
-  if (rootPkg.scripts && rootPkg.scripts.test) runNpmScriptIn(cwd, 'test', 'Root test');
+// R142 AE-242A4-02: gates must inspect the exact bytes that will be committed, not the base tree.
+// Materialize the already-computed target tree as a detached temporary worktree (with read-only
+// links to the already-installed node_modules), run every mandatory gate there, and only publish
+// the final release commit/tag after all gates pass. The caller's branch, index and worktree are
+// never touched during validation.
+function linkValidationNodeModules(sourceDir, targetDir, links) {
+  const source = join(sourceDir, 'node_modules');
+  if (!existsSync(source) || !existsSync(targetDir)) return;
+  const link = join(targetDir, 'node_modules');
+  if (existsSync(link)) return;
+  symlinkSync(source, link, process.platform === 'win32' ? 'junction' : 'dir');
+  links.push(link);
+}
+
+function removeValidationWorktree(worktree) {
+  for (const link of worktree.links) {
+    try {
+      if (process.platform === 'win32') rmdirSync(link);
+      else unlinkSync(link);
+    } catch (error) {
+      if (error && error.code !== 'ENOENT') {
+        try { rmSync(link, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+      }
+    }
+  }
+  try {
+    git(['worktree', 'remove', '--force', worktree.checkout]);
+  } catch {
+    try { rmSync(worktree.checkout, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+    try { git(['worktree', 'prune']); } catch { /* best-effort cleanup */ }
+  }
+  try { rmSync(worktree.tempRoot, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+}
+
+function createValidationWorktree(tree, base) {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'evolver-release-validate-'));
+  const checkout = join(tempRoot, 'tree');
+  const links = [];
+  const worktree = { tempRoot, checkout, links };
+  try {
+    // git worktree add needs a commit-ish; this unreferenced snapshot commit points at the exact
+    // target tree already built by createTree and is never attached to a branch, tag or ref.
+    const snapshot = git(['commit-tree', tree, '-p', base, '-m', 'Release validation snapshot']);
+    git(['worktree', 'add', '--detach', '--quiet', checkout, snapshot]);
+    linkValidationNodeModules(cwd, checkout, links);
+    linkValidationNodeModules(join(cwd, 'paseo-plugin'), join(checkout, 'paseo-plugin'), links);
+  } catch (error) {
+    removeValidationWorktree(worktree);
+    throw error;
+  }
+  return worktree;
+}
+
+function runTargetConsistencyGate(pluginDir) {
+  const gatePath = join(pluginDir, 'scripts', 'check-ae-consistency.mjs');
+  if (!existsSync(gatePath)) return;
+  const result = spawnSync(process.execPath, [gatePath, pluginDir, '--json'], { cwd: pluginDir, encoding: 'utf8', windowsHide: true });
+  if (result.error) throw new Error('Plugin check-ae-consistency could not run: ' + result.error.message);
+  let payload;
+  try {
+    payload = JSON.parse(result.stdout);
+  } catch {
+    throw new Error('Plugin check-ae-consistency failed (release aborted):\n' +
+      ((result.stderr || result.stdout || '').trim() || 'exit ' + result.status));
+  }
+  const errors = Array.isArray(payload?.errors) ? payload.errors : [];
+  const warnings = Array.isArray(payload?.warnings) ? payload.warnings : [];
+  if (result.status !== 0 || payload?.status !== 'PASS' || errors.length > 0 || warnings.length > 0) {
+    const details = [...errors.map((line) => 'ERROR ' + line), ...warnings.map((line) => 'WARN ' + line)].join('\n') ||
+      ((result.stderr || result.stdout || '').trim() || 'exit ' + result.status);
+    throw new Error('Plugin check-ae-consistency failed (release aborted):\n' + details);
+  }
+}
+
+function runReleaseChecks(targetTree, workDir) {
+  const rootPkg = readJson(targetTree, PACKAGE);
+  const pluginPkg = readJson(targetTree, PLUGIN_PACKAGE);
+  const pluginDir = join(workDir, 'paseo-plugin');
+  if (rootPkg.scripts && rootPkg.scripts.test) runNpmScriptIn(workDir, 'test', 'Root test');
   if (pluginPkg.scripts && pluginPkg.scripts.typecheck) runNpmScriptIn(pluginDir, 'typecheck', 'Plugin typecheck');
   if (pluginPkg.scripts && pluginPkg.scripts['build:check']) runNpmScriptIn(pluginDir, 'build:check', 'Plugin build:check');
   // G1-11 (dispatch 100-D): the real host-compile gate (--managed-install) is mandatory whenever
@@ -250,9 +324,12 @@ function runReleaseChecks(base) {
     if (result.error) throw new Error('Plugin check-host-compile.mjs --managed-install could not run: ' + result.error.message);
     if (result.status !== 0) {
       throw new Error('Plugin check-host-compile.mjs --managed-install failed (release aborted):\n' +
-        ((result.stderr || result.stdout || '').trim() || 'exit ' + result.status));
+      ((result.stderr || result.stdout || '').trim() || 'exit ' + result.status));
     }
   }
+  // W2/S8 target-tree consistency is mandatory whenever the repo-local gate is present; version or
+  // ledger warnings that would make the released tree red must block BEFORE any commit/tag exists.
+  runTargetConsistencyGate(pluginDir);
   if (pluginPkg.scripts && pluginPkg.scripts.test) runNpmScriptIn(pluginDir, 'test', 'Plugin test');
   // Dispatch 53 / R20: the requirements gate synced into paseo-plugin/scripts blocks release when
   // present (non-zero aborts); all pre-release gates are mandatory.
@@ -317,7 +394,7 @@ function publishLocalRefs(base, commit, tagRef, tagObject) {
   }
 }
 
-function release(input) {
+function release(input, { dryRun = false } = {}) {
   if (process.env.GIT_INDEX_FILE) throw new Error('Unset GIT_INDEX_FILE before releasing');
   cwd = git(['rev-parse', '--show-toplevel']);
   requireCleanDev();
@@ -341,8 +418,19 @@ function release(input) {
   // Dispatch 65-E (C1): promote root CHANGELOG.md Unreleased -> vX.Y.Z (or validate an existing entry).
   prepareHistoryEdit(base, version, edits);
 
-  runReleaseChecks(base);
   const tree = createTree(base, edits);
+  // R142 AE-242A4-02: every mandatory gate runs against the materialized target tree (the exact
+  // bytes about to be committed), then the same tree OID is committed/tagged only after full success.
+  const validation = createValidationWorktree(tree, base);
+  try {
+    runReleaseChecks(tree, validation.checkout);
+  } finally {
+    removeValidationWorktree(validation);
+  }
+  if (dryRun) {
+    console.log('Dry-run: validated target tree ' + tree + ' for ' + tag + ' at ' + base + ' (no commit, tag or ref was created)');
+    return;
+  }
   const message = 'Release ' + tag;
   const commit = git(['commit-tree', tree, '-p', base, '-m', message]);
   git(['-c', 'core.whitespace=cr-at-eol', 'diff', '--check', base, commit]);
@@ -384,14 +472,15 @@ if (args.includes('--skip-checks')) {
   console.error('Release failed: --skip-checks is forbidden; all pre-release gates are mandatory.');
   process.exitCode = 1;
 } else {
-const positional = args;
+const dryRun = args.includes('--dry-run');
+const positional = args.filter((arg) => arg !== '--dry-run');
 const argument = positional[0];
 if (!argument || positional.length !== 1 || argument === '--help' || argument === '-h') {
-  console.log('Usage: node scripts/release.mjs <X.Y.Z|patch|minor|major>');
+  console.log('Usage: node scripts/release.mjs [--dry-run] <X.Y.Z|patch|minor|major>');
   process.exitCode = (argument === '--help' || argument === '-h') && positional.length <= 1 ? 0 : 1;
 } else {
   try {
-    release(argument);
+    release(argument, { dryRun });
   } catch (error) {
     console.error('Release failed: ' + error.message);
     process.exitCode = 1;

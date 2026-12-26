@@ -17,7 +17,13 @@ function fixture(t, options = {}) {
     assert.match(basename(cwd), /^evolver-release-test-/);
     rmSync(cwd, { recursive: true, force: true });
   });
-  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(cwd, '.git', 'empty-global') };
+  const markerFile = join(cwd, '.git', 'gate-runs');
+  const env = {
+    ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(cwd, '.git', 'empty-global'),
+    // R142: gates run inside a detached validation worktree whose `.git` is a file, so test stubs
+    // write their run markers to the caller repo's real marker file via this explicit path.
+    RELEASE_SELFTEST_MARKER: markerFile,
+  };
   const git = (...args) => {
     const p = spawnSync('git', args, { cwd, env, encoding: 'utf8', windowsHide: true });
     assert.equal(p.status, 0, p.stderr || p.error?.message);
@@ -87,7 +93,7 @@ function fixture(t, options = {}) {
     write('paseo-plugin/scripts/check-host-compile.mjs', [
       "import { appendFileSync } from 'node:fs';",
       "const managed = process.argv.includes('--managed-install');",
-      "appendFileSync('../.git/gate-runs', managed ? 'H' : 'h');",
+      "appendFileSync(process.env.RELEASE_SELFTEST_MARKER, managed ? 'H' : 'h');",
       `process.exit(managed ? ${options.hostCompileGate} : 0);`,
       '',
     ].join('\n'));
@@ -395,8 +401,8 @@ test('blocks release when the plugin npm test fails', (t) => {
 test('an idempotent re-release returns before the dual-directory gates (no gate re-run)', (t) => {
   // Each gate script appends one byte to .git/gate-runs (inside .git, so the worktree stays
   // clean). Plugin scripts run with cwd=paseo-plugin, hence the ../ prefix.
-  const rootMarker = "require('fs').appendFileSync(require('path').join('.git','gate-runs'),'1')";
-  const pluginMarker = "require('fs').appendFileSync(require('path').join('..','.git','gate-runs'),'1')";
+  const rootMarker = "require('fs').appendFileSync(process.env.RELEASE_SELFTEST_MARKER,'1')";
+  const pluginMarker = "require('fs').appendFileSync(process.env.RELEASE_SELFTEST_MARKER,'1')";
   const { cwd, git, run } = fixture(t);
   const rootPkgPath = join(cwd, 'package.json');
   const rootPkg = JSON.parse(readFileSync(rootPkgPath, 'utf8'));

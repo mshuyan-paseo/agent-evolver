@@ -212,7 +212,7 @@ test("R118 S8: the real REQUIREMENTS ledger retires superseded dispatch entries 
   };
   assert.equal(cBody.status, "PASS", JSON.stringify(cBody));
   assert.deepEqual(cBody.errors, [], "dual-package metadata consistency must have 0 errors: " + JSON.stringify(cBody));
-  assert.equal(cBody.active, 16, "REQ-01..14 + R100/R98 REQ-27 + R118 REQ-28 remain active");
+  assert.equal(cBody.active, 17, "REQ-01..14 + R100/R98 REQ-27 + R118 REQ-28 + R142 REQ-29 remain active");
   assert.equal(cBody.retired, 12, "historical dispatch entries REQ-15..26 are explicitly retired");
   assert.deepEqual(cBody.warnings, [], "current-tree consistency gate must not report stale-version/hash warnings: " + JSON.stringify(cBody));
   assert.deepEqual(cBody.driftWarnings, [], "driftWarnings must be empty: " + JSON.stringify(cBody));
@@ -224,7 +224,7 @@ test("R118 S8: the real REQUIREMENTS ledger retires superseded dispatch entries 
   assert.equal(req.status, 0, req.stdout + req.stderr);
   const rBody = JSON.parse(req.stdout) as { status: string; active: number; retired: number; warnings: string[]; bindings: number };
   assert.equal(rBody.status, "PASS", JSON.stringify(rBody));
-  assert.equal(rBody.active, 16, "fleet check-requirements active count must match");
+  assert.equal(rBody.active, 17, "fleet check-requirements active count must match");
   assert.equal(rBody.retired, 12, "fleet check-requirements retired count must match");
   assert.deepEqual(rBody.warnings, [], "fleet check-requirements must report 0 warnings: " + JSON.stringify(rBody));
   assert.ok(rBody.bindings > 0);
