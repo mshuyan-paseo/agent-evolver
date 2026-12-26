@@ -746,7 +746,48 @@ function isFreshTransportSchemeAt(text: string, pos: number): boolean {
 /** A quote inside a credential password may be followed by horizontal whitespace (compound leading
  * delimiters such as `/?#" \t<>`); only a closing JSON/structural quote (`"` directly before
  * `, } ]`/end, or whitespace then one of those structural closers) terminates the candidate scan. */
-function isClosingTransportPasswordQuote(text: string, quotePos: number): boolean {
+/** R142 r4 ①②: one forward O(n) index of the double-quote open state (backslash-parity model,
+ * reset at physical newlines). `quoteOpen[i]` is 1 when position `i` sits inside an open
+ * double-quoted string. A bare `"` inside a password with no enclosing open quote OPENS a string
+ * rather than closing one, so `CANARY"}SECRET TAIL@host` is never truncated; only a quote that
+ * actually CLOSES an enclosing open quote (a real JSON string shell) can terminate the scan. */
+function buildTransportQuoteOpen(text: string): Uint8Array {
+  const n = text.length;
+  const open = new Uint8Array(n + 1);
+  let quoteBsParity = -1;
+  let bsRun = 0;
+  for (let i = 0; i < n; i += 1) {
+    const c = text.charCodeAt(i);
+    if (c === 10 || c === 13) {
+      quoteBsParity = -1;
+      bsRun = 0;
+      open[i + 1] = 0;
+      continue;
+    }
+    if (c === 92) {
+      bsRun += 1;
+      open[i + 1] = quoteBsParity >= 0 ? 1 : 0;
+      continue;
+    }
+    if (c === 34) {
+      const parity = bsRun & 1;
+      if (quoteBsParity < 0) quoteBsParity = parity;
+      else if (quoteBsParity === parity) quoteBsParity = -1;
+      bsRun = 0;
+      open[i + 1] = quoteBsParity >= 0 ? 1 : 0;
+      continue;
+    }
+    bsRun = 0;
+    open[i + 1] = quoteBsParity >= 0 ? 1 : 0;
+  }
+  return open;
+}
+
+/** A quote terminates the credential scan only when it CLOSES an enclosing open quote (real JSON
+ * string shell) AND is followed by a structural boundary (`, } ]`/end, or horizontal whitespace then
+ * one of those). A bare/opening/escaped quote inside the password is content, never a terminator. */
+function isClosingTransportPasswordQuote(text: string, quotePos: number, quoteOpen: Uint8Array): boolean {
+  if (!(quoteOpen[quotePos] === 1 && quoteOpen[quotePos + 1] === 0)) return false;
   const n = text.length;
   const next = quotePos + 1 < n ? text[quotePos + 1]! : "";
   if (next === "" || /[,}\]]/.test(next)) return true;
@@ -760,7 +801,7 @@ function isClosingTransportPasswordQuote(text: string, quotePos: number): boolea
 /** O(n) monotone same-line reachability lookup for `@<valid-host>`: mirrors the root
  * `createSameLineValidAtLookup` (mode 0: plaintext / inside a serialized JSON string), so a password
  * delimiter, quote, raw space or TAB continues only when a real same-line `@host` follows. */
-function createSameLineCredentialLookup(text: string): (pos: number) => boolean {
+function createSameLineCredentialLookup(text: string, quoteOpen: Uint8Array): (pos: number) => boolean {
   const n = text.length;
   let cachedStart = -1;
   let cachedEnd = -1;
@@ -784,7 +825,7 @@ function createSameLineCredentialLookup(text: string): (pos: number) => boolean 
           continue;
         }
         if (c === 34) { // bare '"'
-          if (isClosingTransportPasswordQuote(text, i)) break;
+          if (isClosingTransportPasswordQuote(text, i, quoteOpen)) break;
           i += 1;
           continue;
         }
@@ -876,6 +917,7 @@ interface TransportLineBreakInfo { anyAt: boolean; nonAtStart: boolean; }
 interface TransportScanContext {
   hasSameLineValidAt(pos: number): boolean;
   hasContinuationAt(nextPos: number, allowAtStart: boolean): boolean;
+  quoteOpen: Uint8Array;
 }
 interface ScannedTransport {
   parsed: ParsedTransport;
@@ -891,7 +933,8 @@ interface ScannedTransport {
  * in the scan loop. */
 function createTransportScanContext(text: string): TransportScanContext {
   const n = text.length;
-  const hasSameLineValidAt = createSameLineCredentialLookup(text);
+  const quoteOpen = buildTransportQuoteOpen(text);
+  const hasSameLineValidAt = createSameLineCredentialLookup(text, quoteOpen);
   const breakCache = new Map<number, TransportLineBreakInfo>();
   let nextBreakSearchFrom = -1;
   let nextBreakResult = -2;
@@ -968,6 +1011,7 @@ function createTransportScanContext(text: string): TransportScanContext {
   };
   return {
     hasSameLineValidAt,
+    quoteOpen,
     hasContinuationAt(nextPos: number, allowAtStart: boolean): boolean {
       if (hasSameLineValidAt(nextPos)) return true;
       const breakPos = nextBreakAtOrAfter(nextPos);
@@ -1151,15 +1195,10 @@ function scanCredentialTransportTokenAt(
       break;
     }
     if (TRANSPORT_TEXT_TERMINATOR.test(ch)) {
-      if (c === 34) {
-        let bsBefore = 0;
-        for (let b = end - 1; b >= colon + 1 && text.charCodeAt(b) === 92; b -= 1) bsBefore += 1;
-        if (bsBefore > 0) {
-          if (bsBefore % 2 === 0) break;
-        } else {
-          if (isClosingTransportPasswordQuote(text, end)) break;
-        }
-      }
+      // R142 r4 ①②: only a quote that closes an enclosing open JSON string shell truncates; a
+      // bare/opening/escaped quote inside the password is content (the O(n) quote-open index already
+      // accounts for backslash escape parity).
+      if (c === 34 && isClosingTransportPasswordQuote(text, end, context.quoteOpen)) break;
       if (context.hasContinuationAt(end + 1, !seenValidAtCandidate)) { end += 1; continue; }
       break;
     }
@@ -1180,13 +1219,33 @@ function scanCredentialTransportTokenAt(
   let chosen = candidates[0]!;
   for (let ci = 1; ci < candidates.length; ci += 1) {
     const next = candidates[ci]!;
+    // R142 r4 ③: once the current candidate is a complete credential URL (host + path/port/query
+    // tail) and the next `@` begins after whitespace, that next `@` is independent prose
+    // (`@scope/pkg`, `@host/path`, `@mention`, e-mail) — never merge it into the password.
+    if (isTransportUrlHostTailAt(text, chosen.hostEnd) && next.at > 0 && /\s/.test(text[next.at - 1]!)) break;
+    // R142 r4 ③: an independent e-mail (`alice@example.com/path`) after a complete multi-segment URL
+    // path is also prose. A single-segment "path" such as `/SECRET` is a multi-`@` password fragment
+    // (`CANARY@evil.example/SECRET TAIL@github.com`) and keeps merging to the farthest real host.
+    if (isTransportUrlHostTailAt(text, chosen.hostEnd)) {
+      let ls = next.at - 1;
+      while (ls >= chosen.hostEnd && /[A-Za-z0-9._%+-]/.test(text[ls]!)) ls -= 1;
+      if (ls >= chosen.hostEnd && ls < next.at - 1 && /\s/.test(text[ls]!)) {
+        let p = chosen.hostEnd;
+        if (p < n && text.charCodeAt(p) === 58) { p += 1; while (p < n && text.charCodeAt(p) >= 48 && text.charCodeAt(p) <= 57) p += 1; }
+        let slashes = 0;
+        while (p < next.at && !/\s/.test(text[p]!)) { if (text[p] === "/") slashes += 1; p += 1; }
+        if (slashes >= 2) break;
+      }
+    }
     const between = text.slice(chosen.hostEnd, next.at);
     // Advance greedily across a multi-`@` password suffix (including raw spaces), but never jump
     // across an independent fresh URL scheme embedded in surrounding prose.
     if (isTransportUrlHostTailAt(text, next.hostEnd) && !containsFreshTransportScheme(between)) chosen = next;
   }
   const passwordRaw = text.slice(colon + 1, chosen.at);
-  if (passwordRaw.replace(TRANSPORT_URL_CONTROL_CHARS, "").length === 0) return null;
+  // R142 r4 ④: a pure TAB/space password is still a credential URL and must hide the username; only
+  // a truly empty password falls back to the ordinary emptyColon funnel.
+  if (passwordRaw.length === 0) return null;
 
   let authorityEnd = chosen.hostEnd;
   if (authorityEnd < n && text.charCodeAt(authorityEnd) === 58) {
@@ -1470,6 +1529,19 @@ function isolateTransportUrls(value: string): { text: string; restores: Array<{ 
     TRANSPORT_START_RE.lastIndex = tokenEnd;
   }
   out += text.slice(last);
+  // R142 r4 ②: a JSON string value that begins with a bare `@mention` / scoped package
+  // (`"@scope/pkg"`, `"@handle"`) triggers the shared master's fail-closed `@` mask, which would
+  // collapse the whole JSON object. Park these non-credential tokens as inert sentinels restored
+  // verbatim, so JSON.parse stays legal and every non-credential field is preserved.
+  // Only park when the quote OPENS a string (a JSON value beginning with a bare `@`); a CLOSING quote
+  // of a quoted e-mail local-part (`"alice@example.com"@example.org`) must still be masked as e-mail.
+  const quoteOpenOut = buildTransportQuoteOpen(out);
+  out = out.replace(/"(@[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*(?:@[A-Za-z0-9_.-]+)?)/g, (m, token: string, offset: number) => {
+    if (!(quoteOpenOut[offset] === 0 && quoteOpenOut[offset + 1] === 1)) return m;
+    const sentinel = nextSentinel();
+    restores.push({ sentinel, terminal: token });
+    return '"' + sentinel;
+  });
   return { text: out, restores };
 }
 
