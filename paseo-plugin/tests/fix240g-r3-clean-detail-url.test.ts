@@ -76,8 +76,8 @@ const ORDINARY_NEWLINE_CASES: Array<{ raw: string; expected: string }> = [
   // only existing independent e-mail/path redaction applies to that next line.
   { raw: "https://github.com\n@alice", expected: "https://github.com\n@alice" },
   { raw: "https://github.com:443\n@alice", expected: "https://github.com:443\n@alice" },
-  { raw: "ssh://git@github.com\n@alice", expected: "ssh://git@github.com\n@alice" },
-  { raw: "ssh://git@github.com\nuser@example.com", expected: "ssh://git@github.com\n[邮箱已隐藏]" },
+  { raw: "ssh://git@github.com\n@alice", expected: "ssh://[REDACTED]@github.com\n@alice" },
+  { raw: "ssh://git@github.com\nuser@example.com", expected: "ssh://[REDACTED]@github.com\n[邮箱已隐藏]" },
   { raw: "http://github.com\n@alice", expected: "http://github.com\n@alice" },
   { raw: "ws://github.com\n@alice", expected: "ws://github.com\n@alice" },
   { raw: "wss://github.com\n@alice", expected: "wss://github.com\n@alice" },
@@ -86,10 +86,10 @@ const ORDINARY_NEWLINE_CASES: Array<{ raw: string; expected: string }> = [
   { raw: "https://github.com\r\n@alice", expected: "https://github.com\n@alice" },
   { raw: "https://github.com\n:80@example.com", expected: "https://github.com\n:[邮箱已隐藏]" },
   { raw: "https://github.com\nuser@example.com", expected: "https://github.com\n[邮箱已隐藏]" },
-  { raw: "ssh://git@github.com\n:80@example.com", expected: "ssh://git@github.com\n:[邮箱已隐藏]" },
+  { raw: "ssh://git@github.com\n:80@example.com", expected: "ssh://[REDACTED]@github.com\n:[邮箱已隐藏]" },
   { raw: "https://github.com\nuser:pass100@example.com", expected: "https://github.com\nuser:[邮箱已隐藏]" },
   { raw: "contact https://github.com/org/repo\n@alice please review", expected: "contact https://github.com/org/repo\n@alice please review" },
-  { raw: "see ssh://git@github.com/org/repo\nuser@example.com now", expected: "see ssh://git@github.com/org/repo\n[邮箱已隐藏] now" },
+  { raw: "see ssh://git@github.com/org/repo\nuser@example.com now", expected: "see ssh://[REDACTED]@github.com/org/repo\n[邮箱已隐藏] now" },
 ];
 
 test("240-G-r3 [修复引入R1]: cross-line userinfo continuation is restricted; ordinary newline @mention/email URL lines stay byte-identical", () => {
@@ -97,9 +97,9 @@ test("240-G-r3 [修复引入R1]: cross-line userinfo continuation is restricted;
     for (const [name, clean] of CLEANERS) {
       const out = clean(raw);
       assert.equal(out, expected, `${name} must not merge/rewrite ordinary newline continuation: ${JSON.stringify(raw)} -> ${JSON.stringify(out)}`);
-      // The URL line itself is byte-for-byte preserved (no host replacement / username stripping).
-      const rawUrlLine = raw.split(/\r?\n/)[0]!;
-      assert.ok(out.split("\n")[0]!.endsWith(rawUrlLine), `${name} rewrote ordinary URL line ${JSON.stringify(rawUrlLine)} -> ${JSON.stringify(out)}`);
+      // The URL line itself stays on its own line; only AE-03 transport usernames are masked.
+      const expectedUrlLine = expected.split("\n")[0]!;
+      assert.ok(out.split("\n")[0]!.endsWith(expectedUrlLine), `${name} rewrote ordinary URL line ${JSON.stringify(expectedUrlLine)} -> ${JSON.stringify(out)}`);
       assert.equal(clean(out), out, `${name} ordinary newline case must stay idempotent: ${JSON.stringify(raw)}`);
     }
   }

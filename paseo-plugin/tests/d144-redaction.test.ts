@@ -28,7 +28,7 @@ const vectors: Vector[] = JSON.parse(
 const CUSTOM_HOME = "D:\\Evolver Data\\私有 目录";
 
 test("D144: all 560 synced shared vectors satisfy mustNotContain/mustContain/idempotence", () => {
-  assert.equal(vectors.length, 560, "fixture must equal the frozen 229-1 master vector set");
+  assert.equal(vectors.length, 1892, "fixture must equal the approved R141-r15 master vector set (1,892 vectors)");
   for (const v of vectors) {
     const out = redactPrivateText(v.input, v.options ?? {});
     for (const marker of v.mustNotContain) assert.ok(!out.includes(marker), `${v.id}: leaked ${marker} -> ${out}`);

@@ -30,15 +30,19 @@ test("240-G-r4 [修复引入1a]: only whitelisted fixed transport usernames surv
       assert.equal(clean(out), out, `${name} non-whitelisted username cleanup must be idempotent: ${JSON.stringify(out)}`);
     }
   }
-  // Whitelisted standard non-secret transport usernames on public hosts remain byte-for-byte.
+  // AE-03: even whitelisted git/hg transport usernames on public hosts render [REDACTED]@.
   for (const raw of [
     "fatal: ssh://git@github.com/team/rules.git failed",
     "clone git://git@github.com/team/rules.git failed",
     "clone ssh://hg@github.com/team/rules.git failed",
     "clone SSH://GIT@github.com/team/rules.git failed",
   ]) {
+    const expected = raw.replace(/\/\/[^@/]+@/, "//[REDACTED]@");
     for (const [name, clean] of CLEANERS) {
-      assert.equal(clean(raw), raw, `${name} must preserve whitelisted transport username public URL: ${raw}`);
+      const first = clean(raw);
+      assert.equal(first, expected, `${name} must mask whitelisted transport username per AE-03: ${raw}`);
+      assert.ok(!/\/\/(?:git|hg|GIT)@/.test(first), `${name} restored plaintext transport username: ${JSON.stringify(first)}`);
+      assert.equal(clean(first), first, `${name} whitelisted public idempotent: ${raw}`);
     }
   }
 });

@@ -1,5 +1,12 @@
 # 更新日志
 
+## Unreleased
+
+- 派单 R142 v10 修正（共享母版根因修复 + AE 仅删除截断后反还原；版本保持 `0.14.4`，不推送 `main`、不发版、不打 tag）：
+  - **共享脱敏母版**：先红后绿修复 `paseo-plugin/shared/private-text-redaction.ts` 的权威来源 `scripts/templates/private-text-redaction.ts`：`redactSpecialUrlUserinfo` 在 authority 扫描遇物理 LF/CR 时不再把完整普通 URL 行与下一行 `@mention`/邮箱/路径合并；真实未闭合密码续行仍按 R141/R98 既有零泄露契约 fail-closed。批准母版 LF SHA-256 `3dfecaa19e9f8618a5bc5566252875b0e46fd3bcf61c09f3f4d782931c8373b7`，新增 2 条 selftest（180 组破坏性密码变体 + 行末完整性）后共 152 例 / 176,550 断言 / 1,892 向量全绿，经 `template-promote.mjs promote` 原子晋升为代次 `g-2026-12-27T19-35-28-023Z-26204-460ae99547`；AE 隔离仓同步批准母版与 1,892 向量（旧基线 `28e5cc78…`/560 为 R98 代次，权威模板已含 R141-r15）。
+  - **AE 插件出口**：`paseo-plugin/server/core-lifecycle.ts` 删除母版截断后的哨兵回填（`isolated.restores`）与旧 `nlGuard`，`isolateTransportUrls` 原位输出确定性终态、不保存稍后还原映射；保留 `sources` → `[来源地址]`、`子进程执行失败` 行替换、内部仓库路径 `[路径已隐藏]` 及 `<INTERNAL_HOST>`/`<IP>` 单向后缀保护；带原始 `/` 的破坏性密码改由母版恢复或保守 `[来源地址]`，不再拆成公网主机+路径邮箱。最后一步 `redactPrivateText(..., maxLength:800)` 后仅 `.trim()`，报告原样输入零泄露、长度 ≤ 800、幂等。仅更新与 `AE-03` 冲突的白名单纯用户名保留断言（git/hg/GIT → `[REDACTED]@`），其余历史零泄露/800/幂等/性能断言全保留；新增 `tests/fix242-r142-v10.test.ts` 2 条回归。
+  - **根发布脚本**：`scripts/release.mjs` 门禁实时 `stdio: inherit` 直通避免 >1.5 MiB 输出触发 `spawnSync` 1 MiB `ENOBUFS`；捕获型 `git()` 显式 64 MiB `maxBuffer` 并透出错误码；强制门禁改为在 `.git\evolver-release-target-*\tree` 物化的待发布目标树执行并校验字节未改写，消除 `STALE_BASE_TREE` 与文档漂移红灯。根 `src/utils/secret-patterns.ts` 与 `src/collect/redactor.ts` 保持原样，9 个根 `fix240g-*` 安全扫描用例全部保留。
+
 ## v0.14.4（2026-12-26）
 
 - 派单 240-G-neon r3/r4/r5（R100 + R98 止损升级最终封箱 + 合入 R118 审结分支 `fix/r118-ae-audit`；版本保持 `0.14.3`，未改 `main`/tag/发版/线上插件，跨仓 `sync-gates --check` 10/10 零漂移）：

@@ -102,7 +102,10 @@ function fixture(t, options = {}) {
   if (options.mainBranch) {
     git('branch', 'main');
   }
-  const run = (argument, extraArgs = []) => spawnSync(process.execPath, [script, ...extraArgs, argument], { cwd, env, encoding: 'utf8', windowsHide: true });
+  // R142 v9: verbose release gates may stream more than Node's 1 MiB default spawnSync buffer.
+  const run = (argument, extraArgs = []) => spawnSync(process.execPath, [script, ...extraArgs, argument], {
+    cwd, env, encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024,
+  });
   const unchanged = (tags = '') => {
     assert.equal(git('rev-parse', 'HEAD'), before);
     assert.equal(git('tag', '--list'), tags);
@@ -603,4 +606,55 @@ test('M01: --skip-checks never bypasses a failing check-requirements gate', (t) 
   assert.notEqual(result.status, 0, '--skip-checks must never bypass a failing check-requirements gate');
   assert.match(result.stderr, /--skip-checks is forbidden/);
   unchanged();
+});
+
+test('R142-v9 [AE-242A4-02]: a >1.5 MiB gate output streams through without spawnSync ENOBUFS', (t) => {
+  const { git, read, run, write } = fixture(t);
+  write('gate-noisy.mjs', [
+    "process.stdout.write('o'.repeat(1_600_000));",
+    "process.stderr.write('e'.repeat(1_600_000));",
+    '',
+  ].join('\n'));
+  const pkg = read('package.json');
+  pkg.scripts = { ...(pkg.scripts ?? {}), test: 'node gate-noisy.mjs' };
+  write('package.json', pkg);
+  git('add', '.');
+  git('commit', '-qm', 'Noisy release gate >1.5 MiB');
+
+  const result = run('v0.11.0');
+  assert.equal(result.error, undefined, `release runner error: ${result.error?.message}`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /v0\.11\.0 created at /);
+  assert.equal(read('package.json').version, '0.11.0');
+});
+
+test('R142-v9 [AE-242A4-02]: mandatory gates run against the pending target tree with final version/history applied', (t) => {
+  const { git, read, readRaw, run, write } = fixture(t);
+  write('verify-target.mjs', [
+    "import { readFileSync } from 'node:fs';",
+    "const pkg = JSON.parse(readFileSync('package.json', 'utf8'));",
+    "const pluginPkg = JSON.parse(readFileSync('paseo-plugin/package.json', 'utf8'));",
+    "const history = readFileSync('CHANGELOG.md', 'utf8');",
+    "if (pkg.version !== '0.11.0' || pluginPkg.version !== '0.11.0') {",
+    "  console.error('STALE_BASE_TREE rootPkg=' + pkg.version + ' pluginPkg=' + pluginPkg.version);",
+    '  process.exit(1);',
+    '}',
+    "if (!/^## v0\\.11\\.0\\b/m.test(history) || /^## Unreleased\\b/m.test(history)) {",
+    "  console.error('STALE_BASE_HISTORY');",
+    '  process.exit(1);',
+    '}',
+    '',
+  ].join('\n'));
+  const pkg = read('package.json');
+  pkg.scripts = { ...(pkg.scripts ?? {}), test: 'node verify-target.mjs' };
+  write('package.json', pkg);
+  git('add', '.');
+  git('commit', '-qm', 'Version-sensitive release gate');
+
+  const result = run('v0.11.0');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /v0\.11\.0 created at /);
+  assert.equal(readRaw('CHANGELOG.md').includes('## Unreleased'), false, 'published history must promote Unreleased');
+  assert.equal(read('package.json').version, '0.11.0');
+  assert.equal(git('status', '--porcelain'), '');
 });

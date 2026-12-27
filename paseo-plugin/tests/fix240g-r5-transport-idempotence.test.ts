@@ -20,9 +20,11 @@ test("240-G-r5 [S1]: git+ssh and ssh+git transport usernames follow the same git
     "clone ssh+git://hg@github.com/team/rules.git failed",
   ];
   for (const raw of preserved) {
+    const expected = raw.replace(/\/\/[^@/]+@/, "//[REDACTED]@");
     for (const [name, clean] of CLEANERS) {
       const first = clean(raw);
-      assert.equal(first, raw, `${name} must preserve whitelisted public transport URL: ${raw}`);
+      assert.equal(first, expected, `${name} must mask whitelisted public transport username per AE-03: ${raw}`);
+      assert.ok(!/\/\/(?:git|hg|GIT)@/.test(first), `${name} restored plaintext transport username: ${JSON.stringify(first)}`);
       assert.equal(clean(first), first, `${name} first/second pass must be identical: ${raw}`);
     }
   }

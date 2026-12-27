@@ -116,7 +116,7 @@ test("240-G-neon-r4 [必修3]: private hosts with empty/non-numeric ports or %2E
   }
   // Public hosts remain unaffected and idempotent.
   for (const [raw, expected] of [
-    ["clone ssh://git@github.com:22/org/rules.git failed", "clone ssh://git@github.com:22/org/rules.git failed"],
+    ["clone ssh://git@github.com:22/org/rules.git failed", "clone ssh://[REDACTED]@github.com:22/org/rules.git failed"],
     ["clone ssh://deploy@public.example.com./org/rules.git failed", "clone ssh://public.example.com./org/rules.git failed"],
     ["clone ssh://deploy@8.8.8.8./org/rules.git failed", "clone ssh://8.8.8.8./org/rules.git failed"],
   ] as const) {

@@ -85,9 +85,9 @@ test("240-G-qwen-r2 [必修B/C/D/E 公网]: public transport URLs strip non-whit
       for (const host of ["github.com", "example.com"]) {
         for (const suffix of ["/org/repo.git", ":2222/org/repo.git", "/org/repo.git?token=CANARYQUERY", "/org/repo.git#CANARYFRAG"]) {
           const raw = `clone ${scheme}://${userinfo}${host}${suffix} failed`;
-          // Public terminal drops query/fragment; whitelist keeps username, everyone else strips userinfo.
+          // Public terminal drops query/fragment; AE-03 masks whitelisted transport usernames too.
           const port = suffix.startsWith(":2222") ? ":2222" : "";
-          const keptUser = cat === "whitelist" ? `${username}@` : "";
+          const keptUser = cat === "whitelist" ? "[REDACTED]@" : "";
           const expected = `clone ${scheme}://${keptUser}${host}${port}/org/repo.git failed`;
           for (const [name, clean] of CLEANERS) {
             const first = clean(raw);
@@ -105,9 +105,9 @@ test("240-G-qwen-r2 [必修B/C/D/E 公网]: public transport URLs strip non-whit
 test("240-G-qwen-r2 [修复引入F2]: public path containing a token stays byte-idempotent for alias AND whitelist (no [REDACTED]@ flip)", () => {
   const cases: Array<{ raw: string; expected: string }> = [
     { raw: `clone ssh://deploy@github.com/org/${TOKEN}/rules.git failed`, expected: "clone ssh://github.com/org/[REDACTED]/rules.git failed" },
-    { raw: `clone ssh://git@github.com/org/${TOKEN}/rules.git failed`, expected: "clone ssh://git@github.com/org/[REDACTED]/rules.git failed" },
+    { raw: `clone ssh://git@github.com/org/${TOKEN}/rules.git failed`, expected: "clone ssh://[REDACTED]@github.com/org/[REDACTED]/rules.git failed" },
     { raw: `clone git+ssh://${TOKEN}@github.com/org/${TOKEN}/rules.git failed`, expected: "clone git+ssh://github.com/org/[REDACTED]/rules.git failed" },
-    { raw: `clone ssh+git://git@github.com/org/${TOKEN}/rules.git failed`, expected: "clone ssh+git://git@github.com/org/[REDACTED]/rules.git failed" },
+    { raw: `clone ssh+git://git@github.com/org/${TOKEN}/rules.git failed`, expected: "clone ssh+git://[REDACTED]@github.com/org/[REDACTED]/rules.git failed" },
     { raw: `clone git://deploy:CANARYPASS@github.com/org/${TOKEN}/rules.git failed`, expected: "clone git://github.com/org/[REDACTED]/rules.git failed" },
   ];
   for (const { raw, expected } of cases) {

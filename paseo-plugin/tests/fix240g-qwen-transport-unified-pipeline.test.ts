@@ -106,9 +106,11 @@ test("240-G-qwen [必修-2c]: whitelisted and empty-password transport shapes ke
     "clone ssh+git://GIT@github.com/team/rules.git failed",
   ];
   for (const raw of preserved) {
+    const expected = raw.replace(/\/\/[^@/]+@/, "//[REDACTED]@");
     for (const [name, clean] of CLEANERS) {
       const first = clean(raw);
-      assert.equal(first, raw, `${name} must preserve whitelisted public transport URL: ${raw}`);
+      assert.equal(first, expected, `${name} must mask whitelisted public transport username per AE-03: ${raw}`);
+      assert.ok(!/\/\/(?:git|hg|GIT)@/.test(first), `${name} restored plaintext transport username: ${JSON.stringify(first)}`);
       assert.equal(clean(first), first, `${name} whitelisted public idempotent: ${raw}`);
     }
   }
