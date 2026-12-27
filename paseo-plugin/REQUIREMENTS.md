@@ -821,6 +821,16 @@
   - `../test/r142-r10-root-redaction-closure.test.ts` :: `R142 r10 finding #1 original sample: empty-port leading-slash multi-segment password is masked and reported`
   - `../test/r142-r10-root-redaction-closure.test.ts` :: `R142 r10 root matrix: 10 protocols + file case variants x leading chars x single/multi-segment passwords default to masked, idempotent and agreed by both functions`
   - `../test/r142-r10-root-redaction-closure.test.ts` :: `R142 r10 exception table is minimal, enumerable and every entry carries keep + mask examples`
+  - `../test/r142-r11-root-redaction-closure.test.ts` :: `R142 r11 REV10-01 original sample: ldaps generic scheme empty-port slash password is masked exactly like redis/https`
+  - `../test/r142-r11-root-redaction-closure.test.ts` :: `R142 r11 REV10-01 generic scheme matrix: 18 extra RFC 3986 schemes + cased spellings x 6 password classes keep exact scheme prefix, leak nothing and stay stable`
+  - `../test/r142-r11-root-redaction-closure.test.ts` :: `R142 r11 REV10-02 original samples: empty-username special-delimiter passwords produce scheme://:[REDACTED]@host`
+  - `../test/r142-r11-root-redaction-closure.test.ts` :: `R142 r11 REV10-02 empty-username matrix: 22 schemes x 10 special-delimiter passwords mask only the password, preserve scheme casing and stay strictly idempotent`
+  - `../test/r142-r11-root-redaction-closure.test.ts` :: `R142 r11 REV10-03 path-email closure: first rendered authority never swallows original host, username or path email`
+  - `../test/r142-r11-root-redaction-closure.test.ts` :: `R142 r11 REV10-03 adjacent URLs: comma/direct/separator/other-scheme credentials mask independently and never collapse on repeated passes`
+  - `../test/r142-r11-root-redaction-closure.test.ts` :: `R142 r11 REV10-03 closed masked authority + raw second URL: first stays byte-intact, second is independently masked; both-masked input round-trips unchanged`
+  - `../test/r142-r11-root-redaction-closure.test.ts` :: `R142 r11 REV10-03 forged suffix after placeholder is NOT closed: [REDACTED]CANARY remains reported, masked with zero residue and stable`
+  - `../test/r142-r11-root-redaction-closure.test.ts` :: `R142 r11 expanded invariant matrix: all six AUTHORITY_EXCEPTION_TABLE entries still preserve every keep example and mask every counterexample`
+  - `../test/r142-r11-root-redaction-closure.test.ts` :: `R142 r11 root display funnel: redactRemoteText consumes the unified contract for generic schemes, empty usernames and closed masked authorities with *** label, zero residue and idempotence`
 
 ### REQ-28：R118（240-F5 独立终审）工具库路径边界、零泄露硬门禁、Windows 8.3 Git 路径与并发/恢复状态机一轮根治
 - 状态：`active`

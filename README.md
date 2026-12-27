@@ -146,7 +146,9 @@ agent-evolver audit --json
 
 ## 脱敏适用边界
 
-根包对网址内嵌凭据的保证范围是**单行内、`scheme://` 之后、含冒号、以 `@有效主机` 结尾**的 userinfo 片段：此类片段默认整段遮住（不论密码以什么字符开头、含什么分隔符），`containsSecretToken` 与 `redactSecretTokens` 共用同一判定；只有集中枚举的 `AUTHORITY_EXCEPTION_TABLE` 六类语法例外（已脱敏占位符、只有用户名、`主机:/@scope/...`、合法的 `主机:数字端口/路径`、无效主机或 `host:port` 后的普通 `@` 提及、JSON/容器边界）会保留原文，每类均附应保留正例与应遮住反例。
+根包对网址内嵌凭据的保证范围是**单行内、任意合法 RFC 3986 `scheme://` 之后、含冒号、以 `@有效主机` 结尾**的 userinfo 片段（包含 `ldap/ldaps/s3/redis+ssl/jdbc/telnet/socks5/urn/custom` 等泛化协议、原始大小写与前缀均保留）：此类片段默认整段遮住（不论密码以什么字符开头、含什么分隔符）；空用户名 `scheme://:<单行密码>@有效主机` 同样覆盖，输出 `scheme://:[REDACTED]@host`。`containsSecretToken` 与 `redactSecretTokens` 共用同一判定；只有集中枚举的 `AUTHORITY_EXCEPTION_TABLE` 六类语法例外（已脱敏占位符、只有用户名、`主机:/@scope/...`、合法的 `主机:数字端口/路径`、无效主机或 `host:port` 后的普通 `@` 提及、JSON/容器边界）会保留原文，每类均附应保留正例与应遮住反例。
+
+- **已脱敏占位符闭合与幂等**：`scheme://(可选 user:)占位符@有效主机` 且主机后紧跟 `/ ? # , ; ) ] }`、空白/行尾（或合法数字端口再接这些分隔）时，该 authority 已闭合；再次处理与 `containsSecretToken` 都不会跨越它吞并路径邮箱或相邻 URL，重复处理结果不变。`user:[REDACTED]CANARY@host` 这类占位符后带未脱敏后缀的伪造形态不算闭合，仍会继续遮住且零残留。
 
 - **原始换行**：CR、LF 视为网址结束。Git 本身会拒绝含换行的网址，因此“密码里含原始换行”不在根包的保证范围内；r8 已有的跨行行为保持原样，不新增跨行规则。
 - **数字端口歧义**：密码恰好以“数字/”开头（例如 `https://user.name:12345/CANARY@localhost/repo.git`）会被当作合法的 `host:port/路径` 正常网址，属已知残余，沿用现状。
