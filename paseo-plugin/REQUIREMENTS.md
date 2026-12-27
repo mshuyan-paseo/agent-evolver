@@ -805,6 +805,7 @@
   - `tests/r142-ae-242a4-redaction.test.ts` :: `R142 AE-242A4-01: JSON-wrapped credentials never collapse @scope/pkg values and stay valid JSON`
   - `tests/r142-ae-242a4-redaction.test.ts` :: `R142 AE-242A4-03: long public SSH terminal stays <=800 and idempotent without damaged placeholders`
   - `tests/r142-ae-242a4-redaction.test.ts` :: `R142 r8 plugin bypass closure: quoted query never skips r15, forged [REDACTED]@ private paths are hidden, and git@ tags never collide with prose`
+  - `tests/r142-ae-242a4-redaction.test.ts` :: `R142 r9 plugin safe-window fast path: 3000-URL arrays/lines stay bounded, leak-free and idempotent without breaking long single private URLs or PEM blocks`
   - `../test/r142-ae-242a4-root-redaction.test.ts` :: `R142 root r15: promoted master exact SHA, CR=0, generated is header + identical body`
   - `../test/r142-ae-242a4-root-redaction.test.ts` :: `R142 root VCS userinfo: redactSecretTokens & redactRemoteText never expose password prefix for /?#spaceTAB`
   - `../test/r142-ae-242a4-root-redaction.test.ts` :: `R142 root: four VCS pure TAB passwords and JSON @scope/pkg stay aligned with r15`
@@ -812,6 +813,9 @@
   - `../test/r142-r8-root-redaction-matrix.test.ts` :: `R142 r8 root URL fragment: credential-free and credentialed http/ssh/vcs URL #CANARYFRAG never survives`
   - `../test/r142-r8-root-redaction-matrix.test.ts` :: `R142 r8 root non-URL numbering authority retained: R100 provider tokens/PEM keep deterministic per-secret labels`
   - `../test/r142-r8-root-redaction-matrix.test.ts` :: `R142 r8 root per-span delegation: coexisting token, multiline log and forged [REDACTED]@ prefix never bypass r15`
+  - `../test/r142-r8-root-redaction-matrix.test.ts` :: `R142 r9 leading-delimiter /?#\" password across 10 schemes + FILE case variants: redactSecretTokens, redactRemoteText and containsSecretToken stay synced`
+  - `../test/r142-r8-root-redaction-matrix.test.ts` :: `R142 r9 file:// case variants in redactRemoteText are strictly idempotent and leak-free`
+  - `../test/r142-r8-root-redaction-matrix.test.ts` :: `R142 r9 containsSecretToken never false-positives on fully redacted placeholders while still catching forged suffixes`
   - `../test/r142-r8-root-redaction-matrix.test.ts` :: `R142 r15 promotion pins: master/vector bytes stay exactly b3781963…/32d41b4f…`
 
 ### REQ-28：R118（240-F5 独立终审）工具库路径边界、零泄露硬门禁、Windows 8.3 Git 路径与并发/恢复状态机一轮根治

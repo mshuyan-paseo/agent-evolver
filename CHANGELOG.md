@@ -2,11 +2,11 @@
 
 ## Unreleased
 
-- **R142 / AE-242A4-01/02/03 r8 独立终审返工（未发版，版本保持 `0.14.4`）**：
-  - 统一消费正式晋升 r15 共享脱敏母版（287,019B / SHA-256 `b3781963ebe1a7f1499e0ac3f20822ee302c7f64422faff2eb8635321c5b7646`，固定 1892 向量 / `32d41b4f…6884264`）与同源根生成件；母版和向量逐字节不变。根 `redactSecretTokens` 与 `containsSecretToken` 改为**逐位点（per-span）无条件委托 r15 `redactCredentialText`**（零整串短路，同行共存 `ghp_`、多行文本、伪造 `[REDACTED]@` 前缀与 `file://` 等长混合大小写别名均经 r15 清洗），仅对 R100 显式文档化的单点语法负例（无密码纯用户名、合法空/数字端口、`host:port`+空白 `@mention`、跨行空格/闭合容器边界）按位点回退，保留 R100 非 URL 密钥编号与普通 URL 用户名兼容；所有敏感/凭据 URL `#fragment`（含 `#CANARYFRAG`）经根/插件出口去除。
-  - 根 `redactRemoteText` 原始字节先经 r15，再展示层剥 query；带凭据 `file://` 先交同源 r15 认证 wrapper。根 `scripts/release.mjs` 保持独立目标树先应用版本/清单/锁/CHANGELOG、再跑双包门禁并校验目标树只读。
-  - `paseo-plugin/server/core-lifecycle.ts` 为单向 AE 分层：命令/spawn/已知来源 → 仅对带单引号 query 的规范 URL 局部规范化（绝不跳过 `redactPrivateText`）→ 唯一不冲突 `<REDACTED:AEKEEP...>@` 标注非密钥固定 `git@`/`hg@`/`git:@` + 非 WHATWG 行末边界守卫（保留无凭据完整 host/port 后 `\n`/`\r\n`/不可见字符 + 次行 `@alice`）+ 权威 `file://...@host` 别名 → r15 在原始字节上无条件完成凭据+声明网络脱敏（首遍不截断；不做预 r15 伪造 `[REDACTED]@` 豁免）→ AE 后置规范公网白名单/剥离非白名单 userinfo、私网主机/端口/路径/query/fragment 隐藏与幂等占位符、WHATWG canonical URL → 绝对最后 ≤800 字截断（仅回退被切开的脱敏占位符，不因 JSON 数组首字符 `[` 清空内容）。
-  - 12 份历史测试严格恢复 `e47bf0d` 原断言与标题绑定，仅 D144/R3 两处授权母版 fixture 数量硬编码由 560 升至 1892（严格超集，不改其他断言、不跳过/削弱）；新增 r8 根 24 阻断组×10 协议、共存/多行/假前缀逐位点委托与插件绕过闭合回归。`CHANGELOG.md` 为唯一 Unreleased 记录；此条不出现在 `v0.14.4` 已发布历史。
+- **R142 / AE-242A4-01/02/03 r8–r9 独立终审返工与外科收口（未发版，版本保持 `0.14.4`）**：
+  - 统一消费正式晋升 r15 共享脱敏母版（287,019B / SHA-256 `b3781963ebe1a7f1499e0ac3f20822ee302c7f64422faff2eb8635321c5b7646`，固定 1892 向量 / `32d41b4f…6884264`）与同源根生成件；母版和向量逐字节不变。根 `redactSecretTokens` 与 `containsSecretToken` 改为**逐位点（per-span）无条件委托 r15 `redactCredentialText`**（零整串短路，覆盖全部 10 协议与 `FILE`/`File`/`fIlE`/`FiLe`/`fILE` 大小写别名，闭合以 `/?#"` 开头的真正前导分隔符密码、同行共存 `ghp_`、多行文本与伪造 `[REDACTED]@` 前缀）；空端口负例严格限定合法路径字符，绝不放行 `/?#"` 密码；`containsSecretToken` 与 `redactSecretTokens` 同源且不对已完全替换的 `[REDACTED]`/`<redacted>`/`***` 占位符误报；所有敏感/凭据 URL `#fragment`（含 `#CANARYFRAG`）经根/插件出口去除。
+  - 根 `redactRemoteText` 原始字节先经 r15，再展示层剥 query；`file://` 按原始大小写逐处保真还原，确保全部大小写变体零泄露且严格幂等。根 `scripts/release.mjs` 保持独立目标树先应用版本/清单/锁/CHANGELOG、再跑双包门禁并校验目标树只读。
+  - `paseo-plugin/server/core-lifecycle.ts` 为单向 AE 分层，并引入预编译常量正则、特征门控、单遍有界规范化与经 `JSON.parse` 核验的安全前缀窗口（仅当脱敏后窗口 `>800` 字时生效，超长单条私网 URL/PEM 自动回退全量），在零妥协安全与幂等前提下将 3000 条短凭据 URL 中位耗时由 ~108ms 降至 ~5ms；绝对最后 ≤800 字截断仅回退被切开的脱敏占位符。
+  - 12 份历史测试严格保持 `e47bf0d` 原断言与标题绑定零削弱（仅 D144/R3 母版向量计数硬编码 560→1892）；新增 r8/r9 根与插件回归并同步至 `REQUIREMENTS.md` REQ-27。`CHANGELOG.md` 为唯一 Unreleased 记录；此条不出现在 `v0.14.4` 已发布历史。
 
 ## v0.14.4（2026-12-26）
 

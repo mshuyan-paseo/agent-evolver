@@ -47,11 +47,31 @@ function chooseShieldPrefix(text: string): string {
 
 /** r15 intentionally handles URL schemes with an authority, but its legacy credential helper
  * leaves `file://user:pass@host` raw. A same-length mixed-case HTTP alias absent from the input
- * lets the master classify the original bytes and is restored byte-for-byte after the pass. */
-function r15NormalizeFileScheme(text: string): { text: string; guard: string | null } {
-  if (!/\bfile:\/\//i.test(text)) return { text, guard: null };
+ * lets the master classify the original bytes; original `file` casing is recorded per occurrence
+ * and restored byte-for-byte after the pass so mixed-case `FILE://`/`File://` stays idempotent. */
+function r15NormalizeFileScheme(text: string): { text: string; guard: string | null; originalSchemes: string[] } {
+  if (!/\bfile:\/\//i.test(text)) return { text, guard: null, originalSchemes: [] };
   const guard = R15_FILE_SCHEME_GUARDS.find((candidate) => !text.includes(candidate + "://")) ?? "HtTp";
-  return { text: text.replace(/\bfile:\/\//gi, guard + "://"), guard };
+  const originalSchemes: string[] = [];
+  const replaced = text.replace(/\b(file):\/\//gi, (_m, scheme: string) => {
+    originalSchemes.push(scheme);
+    return guard + "://";
+  });
+  return { text: replaced, guard, originalSchemes };
+}
+
+function restoreFileSchemeCasing(text: string, guard: string, originalSchemes: string[]): string {
+  const needle = guard + "://";
+  let idx = 0;
+  let pos = 0;
+  let out = "";
+  while (true) {
+    const found = text.indexOf(needle, pos);
+    if (found < 0) return out + text.slice(pos);
+    out += text.slice(pos, found) + (originalSchemes[idx] ?? "file") + "://";
+    idx += 1;
+    pos = found + needle.length;
+  }
 }
 
 const URL_AUTHORITY_CREDENTIAL_RE = /:\/\/[^/?#\s]+@/;
@@ -76,7 +96,10 @@ function stripUrlFragmentsAfterR15(text: string): string {
   );
 }
 
+const ALREADY_MASKED_PASSWORD_RE = /^(?:\[REDACTED(?::[^\]]+)?\]|<redacted>|<REDACTED:[^>]+>|\[redacted\]|\[邮箱已隐藏\]|\*\*\*)$/;
 const ALREADY_MASKED_USERINFO_RE = /^(?:[^\s:@]*:)?(?:\[REDACTED(?::[^\]]+)?\]|<redacted>|<REDACTED:[^>]+>|\[redacted\]|\[邮箱已隐藏\]|\*\*\*)$/;
+const SAFE_EMPTY_PORT_PATH_RE = /^\/[^\s"'<>?#]*$/;
+const SAFE_NUMERIC_PORT_PATH_RE = /^\/[^\s"'<>?#]*(?:\?[A-Za-z0-9._~%-]+=[^\s"'<>#]*)?$/;
 const SENSITIVE_QUERY_SLICE_RE = /(?:^|[?&;])(?:access_token|id_token|refresh_token|token|secret|password|passwd|pwd|api_?key|auth|bearer|credential|session|sig|signature)=/i;
 
 /** True when `text[index]` is inside a double-quoted string on the current line. */
@@ -144,11 +167,18 @@ function isR100DocumentedAuthorityNegative(
   while (schemeStart > 0 && isSchemeTailCode(source.charCodeAt(schemeStart - 1))) schemeStart -= 1;
   // 1. Empty/valid port followed by `/` and `@scope/pkg` or path e-mail
   //    (e.g. `http://intranet:/@scope/pkg`, `ssh://git@intranet:22/org/alice@example.com/repo.git`).
+  //    NEVER exempt passwords starting with leading delimiters such as `:/?#" \t<>CANARY SECRET@`!
   const slashIdx = origSlice.indexOf("/");
   if (slashIdx > 0) {
     const beforeSlash = compactAuthority(origSlice.slice(0, slashIdx));
+    const afterSlash = origSlice.slice(slashIdx);
     const hostPortCandidate = beforeSlash.includes("@") ? beforeSlash.slice(beforeSlash.lastIndexOf("@") + 1) : beforeSlash;
-    if (isHostPortAuthorityPrefix(hostPortCandidate)) return true;
+    if (isHostPortAuthorityPrefix(hostPortCandidate)) {
+      const safeAfterSlash = hostPortCandidate.endsWith(":")
+        ? SAFE_EMPTY_PORT_PATH_RE.test(afterSlash)
+        : SAFE_NUMERIC_PORT_PATH_RE.test(afterSlash);
+      if (safeAfterSlash) return true;
+    }
   }
   // 2. Cross-line negative: credential-less host[:port] followed by `\n@mention` / `\nuser:pass@`,
   //    raw space before `\n@` (e.g. `https://user:CANARY/PA SS\n@localhost`), or standalone
@@ -199,7 +229,7 @@ function runR15Aligned(text: string): {
   const placeholder = choosePrivatePlaceholder(normalized.text);
   let fromR15 = redactCredentialText(normalized.text, { credentialPlaceholder: placeholder });
   if (normalized.guard !== null) {
-    fromR15 = fromR15.split(normalized.guard + "://").join("file://");
+    fromR15 = restoreFileSchemeCasing(fromR15, normalized.guard, normalized.originalSchemes);
   }
   if (!fromR15.includes(placeholder)) return { replacements: [], chunks: [text] };
   const chunks = fromR15.split(placeholder);
@@ -1212,7 +1242,8 @@ function findUrlCredentialSpans(text: string): UrlCredentialSpan[] {
     const colon = userinfoRaw.indexOf(":");
     if (colon < 0) continue;
     const passwordRaw = userinfoRaw.slice(colon + 1);
-    if (passwordRaw.replace(URL_CONTROL_CHARS, "").length === 0) continue;
+    const compactPassword = passwordRaw.replace(URL_CONTROL_CHARS, "");
+    if (compactPassword.length === 0 || ALREADY_MASKED_PASSWORD_RE.test(compactPassword)) continue;
     spans.push({
       start: index,
       prefixEnd: authorityStart + colon + 1,

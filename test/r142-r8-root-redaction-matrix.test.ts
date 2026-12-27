@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { redactSecretTokens } from "../dist/utils/secret-patterns.js";
+import { containsSecretToken, redactSecretTokens } from "../dist/utils/secret-patterns.js";
 import { redactRemoteText } from "../dist/pack/push-check.js";
 
 const root = new URL("../", import.meta.url);
@@ -95,6 +95,64 @@ test("R142 r8 root per-span delegation: coexisting token, multiline log and forg
     assert.ok(!/CANARY|SECRET|TAIL|QUERY|FRAG/.test(out) && !out.includes(token), `per-span bypass leaked in ${JSON.stringify(raw)}: ${JSON.stringify(out)}`);
     assert.equal(render(out), out, `per-span output idempotent: ${JSON.stringify(out)}`);
   }
+});
+
+test("R142 r9 leading-delimiter /?#\" password across 10 schemes + FILE case variants: redactSecretTokens, redactRemoteText and containsSecretToken stay synced", () => {
+  const schemes = [...CORE_SCHEMES, ...EXTRA_SCHEMES, "FILE", "File", "fIlE", "FiLe", "fILE"] as const;
+  const leadingPassword = `/?#" \t<>CANARY SECRET`;
+  const token = "ghp_" + "D".repeat(36);
+  for (const scheme of schemes) {
+    for (const host of HOSTS) {
+      const raw = `fatal: ${scheme}://user.name:${leadingPassword}@${host}/org/repo.git failed`;
+      assert.equal(containsSecretToken(raw), true, `containsSecretToken missed leading-delimiter ${scheme}/${host}`);
+      const outTok = render(raw);
+      assert.ok(!/CANARY|SECRET/.test(outTok) && !outTok.includes("user.name:"), `redactSecretTokens leaked ${scheme}/${host}: ${JSON.stringify(outTok)}`);
+      assert.ok(outTok.includes("[REDACTED]"), `redactSecretTokens must visibly mask ${scheme}/${host}: ${JSON.stringify(outTok)}`);
+      assert.equal(render(outTok), outTok, `redactSecretTokens idempotent ${scheme}/${host}`);
+      assert.equal(containsSecretToken(outTok), false, `containsSecretToken must be false after redaction ${scheme}/${host}: ${JSON.stringify(outTok)}`);
+
+      const outRem = redactRemoteText(raw);
+      assert.ok(!/CANARY|SECRET/.test(outRem) && !outRem.includes("user.name:"), `redactRemoteText leaked ${scheme}/${host}: ${JSON.stringify(outRem)}`);
+      assert.ok(outRem.includes("***"), `redactRemoteText must visibly mask ${scheme}/${host}: ${JSON.stringify(outRem)}`);
+      assert.equal(redactRemoteText(outRem), outRem, `redactRemoteText idempotent ${scheme}/${host}: ${JSON.stringify(outRem)}`);
+
+      // Coexisting non-URL token on the same line must never mask or bypass the leading-delimiter URL.
+      const mixed = `${token} ${scheme}://user.name:${leadingPassword}@${host}/org/repo.git`;
+      assert.equal(containsSecretToken(mixed), true, `containsSecretToken missed mixed ${scheme}/${host}`);
+      const mixedOut = render(mixed);
+      assert.ok(!/CANARY|SECRET/.test(mixedOut) && !mixedOut.includes(token) && !mixedOut.includes("user.name:"), `mixed leaked ${scheme}/${host}: ${JSON.stringify(mixedOut)}`);
+      assert.equal(render(mixedOut), mixedOut, `mixed idempotent ${scheme}/${host}`);
+      assert.equal(containsSecretToken(mixedOut), false, `containsSecretToken must be false on redacted mixed ${scheme}/${host}: ${JSON.stringify(mixedOut)}`);
+    }
+  }
+});
+
+test("R142 r9 file:// case variants in redactRemoteText are strictly idempotent and leak-free", () => {
+  const fileCases = ["file", "FILE", "File", "fIlE", "FiLe", "fILE"] as const;
+  for (const scheme of fileCases) {
+    for (const host of HOSTS) {
+      for (const pass of ["CANARYPASS", `/?#" \t<>CANARY SECRET`]) {
+        const raw = `fatal: ${scheme}://user.name:${pass}@${host}/org/repo.git failed`;
+        const first = redactRemoteText(raw);
+        const second = redactRemoteText(first);
+        assert.ok(!/CANARY|SECRET/.test(first) && !first.includes("user.name:"), `redactRemoteText leaked ${scheme}/${host}: ${JSON.stringify(first)}`);
+        assert.equal(second, first, `redactRemoteText must be strictly idempotent for ${scheme}/${host}: first=${JSON.stringify(first)} second=${JSON.stringify(second)}`);
+      }
+    }
+  }
+});
+
+test("R142 r9 containsSecretToken never false-positives on fully redacted placeholders while still catching forged suffixes", () => {
+  for (const safe of [
+    "fatal: ssh://[REDACTED]@github.com/org/repo.git failed",
+    "fatal: https://user.name:[REDACTED]@github.com/org/repo.git failed",
+    "fatal: https://user.name:<redacted>@github.com/org/repo.git failed",
+    "fatal: https://user.name:<REDACTED:SECRET_1>@github.com/org/repo.git failed",
+    "fatal: file://***@github.com/org/repo.git failed",
+  ]) {
+    assert.equal(containsSecretToken(safe), false, `containsSecretToken false positive on redacted placeholder: ${safe}`);
+  }
+  assert.equal(containsSecretToken("fatal: https://user.name:[REDACTED]CANARY@github.com/org/repo.git failed"), true);
 });
 
 test("R142 r15 promotion pins: master/vector bytes stay exactly b3781963…/32d41b4f…", () => {

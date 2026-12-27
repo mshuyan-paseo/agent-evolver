@@ -107,3 +107,26 @@ test("R142 r8 plugin bypass closure: quoted query never skips r15, forged [REDAC
   assert.equal(out4, "ssh://git@github.com/org/repo and <redacted>@other");
   assert.equal(cleanDetail(out4, []), out4);
 });
+
+test("R142 r9 plugin safe-window fast path: 3000-URL arrays/lines stay bounded, leak-free and idempotent without breaking long single private URLs or PEM blocks", () => {
+  const json3000 = JSON.stringify(Array.from({ length: 3000 }, (_, i) => `https://u${i}:CANARY@example.com/path/${i}`));
+  const outJson = cleanDetail(json3000, []);
+  assert.equal(outJson.length, 800);
+  assert.ok(!/CANARY|u\d+:/.test(outJson), outJson);
+  assert.ok(outJson.startsWith('["https://example.com/path/0","https://example.com/path/1"'), outJson.slice(0, 80));
+  assert.equal(cleanDetail(outJson, []), outJson);
+
+  // Single 5000+ char private URL compresses to <800 chars: must fall back to full r15 and keep trailing " failed".
+  const hugePrivate = `fatal: ssh://deploy:CANARYPASS@gitlab.internal/org/${"segment/".repeat(700)}leaf failed`;
+  const outPriv = cleanDetail(hugePrivate, []);
+  assert.ok(outPriv.startsWith("fatal: ssh://[REDACTED]@<INTERNAL_HOST>") && outPriv.endsWith(" failed"), outPriv);
+  assert.doesNotMatch(outPriv, /CANARY|gitlab\.internal|segment\//i, outPriv);
+  assert.ok(outPriv.length <= 800, `len=${outPriv.length}`);
+  assert.equal(cleanDetail(outPriv, []), outPriv);
+
+  // Large PEM block >4096 chars must bypass safe window and be redacted whole without fragment residue.
+  const hugePem = "prefix " + "-----BEGIN RSA PRIVATE KEY-----\n" + "A".repeat(4500) + "\n-----END RSA PRIVATE KEY----- tail";
+  const outPem = cleanDetail(hugePem, []);
+  assert.ok(!outPem.includes("BEGIN RSA") && !outPem.includes("END RSA") && !outPem.includes("AAAA"), outPem);
+  assert.equal(cleanDetail(outPem, []), outPem);
+});
