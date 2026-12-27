@@ -20,11 +20,8 @@
  * URL userinfo, high-entropy runs). ZERO external dependencies.
  */
 
-// R142 r8: the promoted r15 credential master runs unconditionally on every input.
-// R100's linear scanner preserves deterministic per-secret numbering and documented container/port
-// boundaries; every remaining URL authority credential across all ten schemes (including leading
-// delimiters, quotes, spaces, pure TAB, multiline and mixed-token inputs) is masked per-span by
-// r15 with zero whole-string bypasses.
+// R142 r8–r10: r15 master runs unconditionally per span across all schemes/delimiters with zero
+// whole-string bypass; r10 masks single-line userinfo by default, preserving only AUTHORITY_EXCEPTION_TABLE.
 import { redactCredentialText } from "../generated/private-text-redaction.js";
 const R15_FILE_SCHEME_GUARDS = [
   "HTTP", "HtTp", "HTtp", "hTtp", "HttP", "httP", "hTTp", "HTtP", "hTTP", "Http", "htTp", "httP",
@@ -98,8 +95,6 @@ function stripUrlFragmentsAfterR15(text: string): string {
 
 const ALREADY_MASKED_PASSWORD_RE = /^(?:\[REDACTED(?::[^\]]+)?\]|<redacted>|<REDACTED:[^>]+>|\[redacted\]|\[邮箱已隐藏\]|\*\*\*)$/;
 const ALREADY_MASKED_USERINFO_RE = /^(?:[^\s:@]*:)?(?:\[REDACTED(?::[^\]]+)?\]|<redacted>|<REDACTED:[^>]+>|\[redacted\]|\[邮箱已隐藏\]|\*\*\*)$/;
-const SAFE_EMPTY_PORT_PATH_RE = /^\/[^\s"'<>?#]*$/;
-const SAFE_NUMERIC_PORT_PATH_RE = /^\/[^\s"'<>?#]*(?:\?[A-Za-z0-9._~%-]+=[^\s"'<>#]*)?$/;
 const SENSITIVE_QUERY_SLICE_RE = /(?:^|[?&;])(?:access_token|id_token|refresh_token|token|secret|password|passwd|pwd|api_?key|auth|bearer|credential|session|sig|signature)=/i;
 
 /** True when `text[index]` is inside a double-quoted string on the current line. */
@@ -142,73 +137,68 @@ function crossesClosingDoubleQuote(slice: string): boolean {
   return false;
 }
 
-/** True when `origSlice` (the exact userinfo span between `scheme://` and `@host` that r15
- * replaced) is one of R100's documented syntax negatives rather than a real credential. */
-function isR100DocumentedAuthorityNegative(
-  source: string,
-  origStart: number,
-  origEnd: number,
-  origSlice: string,
-  getContainerMode: (idx: number) => number,
-): boolean {
-  // Already-redacted authority placeholder (keeps redactSecretTokens strictly idempotent
-  // WITHOUT ever exempting other URLs in the same string).
-  if (ALREADY_MASKED_USERINFO_RE.test(origSlice)) return true;
-  // Credential-less username (`ssh://git@host`, `https://user@host`, `https://user@name@host`):
-  // root secret-patterns only flags/masks userinfo containing a `:` password separator.
-  if (!origSlice.includes(":")) return true;
-  // Pseudo-host rejection and host:port + whitespace + bare @mention rejection (reuse R100).
+export interface AuthorityExceptionContext { source: string; origStart: number; origEnd: number; origSlice: string; hostToken: string | null; hostEnd: number; schemeStart: number; containerMode: () => number; }
+/** keepExamples＝应保留正例（必须逐字节保留且两个入口均不报出）；maskExamples＝应遮住反例（仍须遮住、报出并幂等）。 */
+export interface AuthorityExceptionRule { id: string; summary: string; keepExamples: readonly string[]; maskExamples: readonly string[]; preserves: (ctx: AuthorityExceptionContext) => boolean; }
+
+function authorityHostPortCandidate(origSlice: string, slashIdx: number): string {
+  const beforeSlash = compactAuthority(origSlice.slice(0, slashIdx));
+  return beforeSlash.includes("@") ? beforeSlash.slice(beforeSlash.lastIndexOf("@") + 1) : beforeSlash;
+}
+
+/** R142 r10 — the ONLY exceptions to “单行内 scheme://…:…@有效主机 默认一律遮住”; 集中可枚举，每条附应保留正例与应遮住反例，不得追加表外例外。 */
+export const AUTHORITY_EXCEPTION_TABLE: readonly AuthorityExceptionRule[] = [
+  { id: "already-masked-placeholder", summary: "已脱敏的占位符（幂等）",
+    keepExamples: ["fatal: ssh://[REDACTED]@github.com/org/repo.git failed", "fatal: https://user.name:[REDACTED]@github.com/org/repo.git failed", "fatal: https://user.name:<redacted>@github.com/org/repo.git failed", "fatal: https://user.name:<REDACTED:SECRET_1>@github.com/org/repo.git failed", "fatal: file://***@github.com/org/repo.git failed"],
+    maskExamples: ["fatal: https://user.name:[REDACTED]CANARY@github.com/org/repo.git failed"], preserves: (c) => ALREADY_MASKED_USERINFO_RE.test(c.origSlice) },
+  { id: "username-only-no-colon", summary: "没有冒号，即只有用户名",
+    keepExamples: ["ssh://git@github.com/org/repo.git", "https://user@github.com/org/repo.git", "git+ssh://deploy@github.com/org/repo.git"],
+    maskExamples: ["fatal: ssh://git:CANARYPASS@github.com/org/repo.git"], preserves: (c) => !c.origSlice.includes(":") },
+  { id: "empty-port-slash-at-scope", summary: "主机:/@scope/...：空端口后紧跟 /@；空端口的其他形态一律遮住",
+    keepExamples: ["http://intranet:/@scope/pkg", "https://registry.example.com:/@scope/pkg", "http://localhost:/@scope/pkg"],
+    maskExamples: ["http://user.name:/CANARYPASS/SECRET@github.com/org/repo.git", "http://intranet:/CANARYPASS/SECRET@github.com/org/repo.git"], preserves: (c) => { const slash = c.origSlice.indexOf("/"); return slash > 0 && c.origSlice.slice(slash) === "/" && authorityHostPortCandidate(c.origSlice, slash).endsWith(":"); } },
+  { id: "numeric-port-path-r8", summary: "主机:数字端口/路径：沿用 r8 规则，不放宽（合法 WHATWG 端口；“数字/”开头密码歧义为已声明残余）",
+    keepExamples: ["https://my-service:3000/docs/alice@example.com", "ssh://git@intranet:022/org/alice@example.com/repo.git", "http://my_host:8080/path?email=alice@example.com", "http://127.0.0.1:8080/docs/alice@example.com"],
+    maskExamples: ["http://intranet:65536/@scope/pkg", "http://intranet:abc/@scope/pkg"], preserves: (c) => { const slash = c.origSlice.indexOf("/"); if (slash <= 0) return false; const candidate = authorityHostPortCandidate(c.origSlice, slash); return !candidate.endsWith(":") && isHostPortAuthorityPrefix(candidate); } },
+  { id: "invalid-host-or-port-mention", summary: "@ 后不是有效主机，或 host:port 后的纯空白普通 @提及：沿用现有判断",
+    keepExamples: ["https://user:CANARYPASS@-", "https://example.com:443 @alice", "https://example.com:443\t@alice", "https://example.com:443 @127.0.0.1", "https://example.com:8080 @alice"],
+    maskExamples: ["https://user.name:12345 CANARYPASS@example.com?x=1", "fatal: https://user:CANARYPASS@github.com/org/repo.git failed"], preserves: (c) => c.hostToken === null || isHostPortProseFalsePositive(c.origSlice, c.hostToken, c.source.slice(c.hostEnd, c.hostEnd + 32)) },
+  { id: "json-container-boundary", summary: "JSON 或容器边界：沿用 r8 规则，不放宽",
+    keepExamples: ['{"url":"https://user:pass","email":"alice@example.com"}', "{url: https://user:pass/a} email alice@example.com", "[https://user:pass/a], alice@example.com", '{"url":"https://user:pass with space","email":"alice@example.com"}'],
+    maskExamples: ['fatal: ssh://user.name:CANARY"}SECRET TAIL@gitlab.internal/org/repo.git', 'fatal: https://user.name:CANARY"}SECRET TAIL@github.com/org/repo.git failed'], preserves: isR8ContainerBoundary },
+];
+
+/** r8 JSON quote / unquoted container close / structural-open boundary, unchanged (不放宽). */
+function isR8ContainerBoundary(c: AuthorityExceptionContext): boolean {
+  if (isInsideDoubleQuoteOnLine(c.source, c.schemeStart) && crossesClosingDoubleQuote(c.origSlice)) return true;
+  const mode = c.containerMode();
+  if (mode !== 0) for (let i = 0; i < c.origSlice.length; i += 1) {
+    const code = c.origSlice.charCodeAt(i);
+    if ((((mode & 1) !== 0 && code === 125) || ((mode & 2) !== 0 && code === 93)) && isStructuralCloseAt(c.source, c.origStart + i)) return true;
+  }
+  return /\s[\{\[]\s*"/.test(c.origSlice);
+}
+
+/** r8 legacy cross-line behavior for raw CR/LF fragments (outside r10's single-line scope). */
+function legacyR8CrossLinePreserved(ctx: AuthorityExceptionContext): boolean {
+  const slashIdx = ctx.origSlice.indexOf("/");
+  if (slashIdx > 0 && isHostPortAuthorityPrefix(authorityHostPortCandidate(ctx.origSlice, slashIdx))) return true;
+  const nlIdx = ctx.origSlice.search(/[\r\n]/);
+  if (nlIdx < 0) return false;
+  const firstLine = ctx.origSlice.slice(0, nlIdx), firstCompact = firstLine.replace(/[\t\r\n]/g, "");
+  if (!firstCompact.includes(":") || ctx.origSlice.includes(" ") || isHostPortAuthorityPrefix(firstCompact)) return true;
+  if (/[}\]]\s+\S*$/.test(firstLine) || /\r?\n\s*[}\]]/.test(ctx.origSlice)) return true;
+  return /^[^\s/:@]+:[^\s/@]+$/.test(ctx.origSlice.slice(nlIdx + 1).replace(/^[\r\n\t]+/, ""));
+}
+
+/** True when r15 replaced a `scheme://<this>@host` userinfo span r10 must NOT mask: single-line defaults to masked; only the table or r8 raw-CR/LF behavior may preserve. */
+function isR100DocumentedAuthorityNegative(source: string, origStart: number, origEnd: number, origSlice: string, getContainerMode: (idx: number) => number): boolean {
   const hostToken = readCredentialHostToken(source, origEnd + 1);
-  if (hostToken === null) return true;
-  const hostEnd = origEnd + 1 + hostToken.length;
-  if (isHostPortProseFalsePositive(origSlice, hostToken, source.slice(hostEnd, hostEnd + 32))) return true;
-  // Locate the scheme start right before `://`.
   let schemeStart = origStart - 3;
   while (schemeStart > 0 && isSchemeTailCode(source.charCodeAt(schemeStart - 1))) schemeStart -= 1;
-  // 1. Empty/valid port followed by `/` and `@scope/pkg` or path e-mail
-  //    (e.g. `http://intranet:/@scope/pkg`, `ssh://git@intranet:22/org/alice@example.com/repo.git`).
-  //    NEVER exempt passwords starting with leading delimiters such as `:/?#" \t<>CANARY SECRET@`!
-  const slashIdx = origSlice.indexOf("/");
-  if (slashIdx > 0) {
-    const beforeSlash = compactAuthority(origSlice.slice(0, slashIdx));
-    const afterSlash = origSlice.slice(slashIdx);
-    const hostPortCandidate = beforeSlash.includes("@") ? beforeSlash.slice(beforeSlash.lastIndexOf("@") + 1) : beforeSlash;
-    if (isHostPortAuthorityPrefix(hostPortCandidate)) {
-      const safeAfterSlash = hostPortCandidate.endsWith(":")
-        ? SAFE_EMPTY_PORT_PATH_RE.test(afterSlash)
-        : SAFE_NUMERIC_PORT_PATH_RE.test(afterSlash);
-      if (safeAfterSlash) return true;
-    }
-  }
-  // 2. Cross-line negative: credential-less host[:port] followed by `\n@mention` / `\nuser:pass@`,
-  //    raw space before `\n@` (e.g. `https://user:CANARY/PA SS\n@localhost`), or standalone
-  //    closing-brace line (`\n}\n`).
-  const nlIdx = origSlice.search(/[\r\n]/);
-  if (nlIdx >= 0) {
-    const firstLine = origSlice.slice(0, nlIdx);
-    const firstCompact = firstLine.replace(/[\t\r\n]/g, "");
-    if (!firstCompact.includes(":")) return true;
-    if (origSlice.includes(" ")) return true;
-    if (isHostPortAuthorityPrefix(firstCompact)) return true;
-    if (/[}\]]\s+\S*$/.test(firstLine) || /\r?\n\s*[}\]]/.test(origSlice)) return true;
-    const afterNl = origSlice.slice(nlIdx + 1).replace(/^[\r\n\t]+/, "");
-    if (/^[^\s/:@]+:[^\s/@]+$/.test(afterNl)) return true;
-  }
-  // 3. Container / JSON field boundary negatives (never triggered for plain unquoted URLs like
-  //    `fatal: ssh://user.name:CANARY"}SECRET TAIL@github.com/...`).
-  if (isInsideDoubleQuoteOnLine(source, schemeStart) && crossesClosingDoubleQuote(origSlice)) return true;
-  const containerMode = getContainerMode(schemeStart);
-  if (containerMode !== 0) {
-    for (let i = 0; i < origSlice.length; i += 1) {
-      const c = origSlice.charCodeAt(i);
-      if ((((containerMode & 1) !== 0 && c === 125) || ((containerMode & 2) !== 0 && c === 93)) &&
-          isStructuralCloseAt(source, origStart + i)) {
-        return true;
-      }
-    }
-  }
-  if (/\s[\{\[]\s*"/.test(origSlice)) return true;
-  return false;
+  const ctx: AuthorityExceptionContext = { source, origStart, origEnd, origSlice, hostToken, hostEnd: origEnd + 1 + (hostToken === null ? 0 : hostToken.length), schemeStart, containerMode: () => getContainerMode(schemeStart) };
+  if (/[\r\n]/.test(origSlice) && legacyR8CrossLinePreserved(ctx)) return true;
+  return AUTHORITY_EXCEPTION_TABLE.some((rule) => rule.preserves(ctx));
 }
 
 interface R15AlignedReplacement {
