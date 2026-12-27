@@ -31,7 +31,7 @@ function assertPositive(raw: string, expected: string, secret: string): void {
   assert.equal(redactSecretTokens(masked, () => R), masked, `idempotent for ${JSON.stringify(raw)}`);
   const collected = redactText(raw, { homeDir: os.tmpdir() });
   assert.ok(!collected.includes(secret), `collector leaked ${JSON.stringify(secret)} for ${JSON.stringify(raw)}: ${JSON.stringify(collected)}`);
-  if (raw.startsWith("{")) {
+  if (raw.startsWith('{"') && raw.endsWith("}")) {
     assert.doesNotThrow(() => JSON.parse(collected), `collector must keep JSON parseable for ${JSON.stringify(raw)}: ${JSON.stringify(collected)}`);
   }
   const issues: Array<{ code: string; message: string }> = [];
@@ -55,47 +55,47 @@ test("240-G-neon-r4 [必修1]: word + newline + control-gapped special/transport
   const cases: Array<{ raw: string; expected: string }> = [
     {
       raw: `hello\nh${"\t".repeat(5)}ttps:user:CANARY@localhost/repo.git`,
-      expected: `hello\nhttps://user:${R}@localhost/repo.git`,
+      expected: `hello\nhttps://${R}@localhost/repo.git`,
     },
     {
       raw: `hello\nh${"\t".repeat(70)}ttps:user:CANARY@localhost/repo.git`,
-      expected: `hello\nhttps://user:${R}@localhost/repo.git`,
+      expected: `hello\nhttps://${R}@localhost/repo.git`,
     },
     {
       raw: `hello\nh${"\t".repeat(70)}ttps://user:CANARY@localhost/repo.git`,
-      expected: `hello\nhttps://user:${R}@localhost/repo.git`,
+      expected: `hello\nhttps://${R}@localhost/repo.git`,
     },
     {
       raw: `hello\nht${"\t".repeat(5)}tps:user:CANARY@localhost/repo.git`,
-      expected: `hello\nhttps://user:${R}@localhost/repo.git`,
+      expected: `hello\nhttps://${R}@localhost/repo.git`,
     },
     {
       raw: `hello\nht${"\t".repeat(5)}ps://user:CANARY@localhost/repo.git`,
-      expected: `hello\nhtps://user:${R}@localhost/repo.git`,
+      expected: `hello\nhtps://${R}@localhost/repo.git`,
     },
     {
       raw: `hello\nh\nttps:user:CANARY@localhost/repo.git`,
-      expected: `hello\nhttps://user:${R}@localhost/repo.git`,
+      expected: `hello\nhttps://${R}@localhost/repo.git`,
     },
     {
       raw: `hello\nh\nt\nt\np\ns:user:CANARY@localhost/repo.git`,
-      expected: `hello\nhttps://user:${R}@localhost/repo.git`,
+      expected: `hello\nhttps://${R}@localhost/repo.git`,
     },
     {
       raw: `hello\nh${"\t".repeat(5)}ttps:user:CANARY@localhost/repo.git tail`,
-      expected: `hello\nhttps://user:${R}@localhost/repo.git tail`,
+      expected: `hello\nhttps://${R}@localhost/repo.git tail`,
     },
     {
       raw: `hello\thttps:user:CANARY@localhost/repo.git`,
-      expected: `hello\thttps://user:${R}@localhost/repo.git`,
+      expected: `hello\thttps://${R}@localhost/repo.git`,
     },
     {
       raw: `hello\ngit+\tssh://user:CANARY@localhost/repo.git`,
-      expected: `hello\ngit+ssh://user:${R}@localhost/repo.git`,
+      expected: `hello\ngit+ssh://${R}@localhost/repo.git`,
     },
     {
       raw: `hello\ns${"\n".repeat(70)}sh://user:CANARY@localhost/repo.git`,
-      expected: `hello\nssh://user:${R}@localhost/repo.git`,
+      expected: `hello\nssh://${R}@localhost/repo.git`,
     },
   ];
   for (const { raw, expected } of cases) assertPositive(raw, expected, "CANARY");
@@ -104,46 +104,50 @@ test("240-G-neon-r4 [必修1]: word + newline + control-gapped special/transport
 
 test("240-G-neon-r4 [必修2]: delimiter + newline continuation and plaintext {}/[] passwords are detected without crossing JSON boundaries or breaking O(n)", () => {
   const positives: Array<{ raw: string; expected: string }> = [
-    { raw: "https://user:CANARY/PA\nSS@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY?PA\nSS@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY#PA\nSS@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY\\PA\nSS@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY/PA\r\nSS@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY/\nPASS@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY/PA\nSS/TT@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY/PA{SS@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY/PA}SS@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY/PA[SS@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY/PA]SS@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY]PASS/FOO@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY/PA\nSS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY?PA\nSS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY#PA\nSS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY\\PA\nSS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY/PA\r\nSS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY/\nPASS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY/PA\nSS/TT@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY/PA{SS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY/PA}SS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY/PA[SS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY/PA]SS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY]PASS/FOO@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
     {
       raw: `{"url":"https://user:CANARY/PA{SS}@localhost/repo.git","next":1}`,
-      expected: `{"url":"https://user:${R}@localhost/repo.git","next":1}`,
+      expected: `{"url":"https://${R}@localhost/repo.git","next":1}`,
     },
+    // R142 default-deny: BOTH the dangling first URL (`CANARY/PASS`) and the second URL (`CANARY2`)
+    // are masked independently without merging across lines.
     {
       raw: "https://user:CANARY/PASS\nhttps://user:CANARY2@localhost/repo.git",
-      expected: `https://user:CANARY/PASS\nhttps://user:${R}@localhost/repo.git`,
+      expected: `https://${R}\nhttps://${R}@localhost/repo.git`,
     },
   ];
   for (const { raw, expected } of positives) {
-    assertPositive(raw, expected, raw.includes("CANARY2") ? "CANARY2" : "CANARY");
+    assertPositive(raw, expected, "CANARY");
+    if (raw.includes("CANARY2")) assert.ok(!expected.includes("CANARY2"));
   }
 
-  // Strict negatives: space + newline, JSON field boundaries, container boundaries.
-  const negatives = [
-    "https://user:CANARY/PA SS\n@localhost/repo.git",
-    `{"url":"https://user:CANARY/PA",\n"email":"alice@example.com"}`,
-    "https://user:pass/path\nnext line alice@example.com",
-    "{url: https://user:pass/a} email alice@example.com",
-    "[https://user:pass/a], alice@example.com",
-    `https://user:pass/a {"email":"alice@example.com"}`,
-    `https://user:pass/a ["alice@example.com"]`,
+  // R142 default-deny: dangling `user:pass/...` fragments inside JSON/containers are masked
+  // locally while strictly preserving JSON/container boundaries and neighboring fields/emails.
+  const boundaryCases: Array<{ raw: string; expected: string; secret: string }> = [
+    { raw: "https://user:CANARY/PA SS\n@localhost/repo.git", expected: `https://${R}@localhost/repo.git`, secret: "CANARY" },
+    {
+      raw: `{"url":"https://user:CANARY/PA",\n"email":"alice@example.com"}`,
+      expected: `{"url":"https://${R}",\n"email":"alice@example.com"}`,
+      secret: "CANARY",
+    },
+    { raw: "https://user:pass/path\nnext line alice@example.com", expected: `https://${R}@example.com`, secret: "pass" },
+    { raw: "{url: https://user:pass/a} email alice@example.com", expected: `{url: https://${R}} email alice@example.com`, secret: "pass" },
+    { raw: "[https://user:pass/a], alice@example.com", expected: `[https://${R}], alice@example.com`, secret: "pass" },
+    { raw: `https://user:pass/a {"email":"alice@example.com"}`, expected: `https://${R} {"email":"alice@example.com"}`, secret: "pass" },
+    { raw: `https://user:pass/a ["alice@example.com"]`, expected: `https://${R} ["alice@example.com"]`, secret: "pass" },
   ];
-  for (const raw of negatives) {
-    assert.equal(containsUrlCredential(raw), false, `false positive for boundary ${JSON.stringify(raw)}`);
-    assert.equal(nonGlobal().test(raw), false, `URL_USERINFO_RE false positive for boundary ${JSON.stringify(raw)}`);
-    assert.equal(redactSecretTokens(raw, () => R), raw, `must preserve boundary negative ${JSON.stringify(raw)}`);
-  }
+  for (const { raw, expected, secret } of boundaryCases) assertPositive(raw, expected, secret);
 
   // 32KB delimiter + newline flood must remain strictly O(n) linear.
   const input32k = "https://user:pass" + "/a\n".repeat(10000) + "@localhost/x";
@@ -172,8 +176,8 @@ test("240-G-neon-r4 [修复引入1]: single-label, hyphenated and underscored ho
 
   // Genuine credentials with non-port / out-of-range passwords remain detected (r5 aligns leading-zero
   // WHATWG ports 0..65535 such as :08080/:01234 with normal URLs; >65535 like :065536/:99999 stay flagged).
-  assertPositive("https://user:CANARY/PASS@localhost/repo.git", `https://user:${R}@localhost/repo.git`, "CANARY");
-  assertPositive("https://user:12345abc/PASS@localhost/repo.git", `https://user:${R}@localhost/repo.git`, "12345abc");
-  assertPositive("https://user:065536/PASS@localhost/repo.git", `https://user:${R}@localhost/repo.git`, "065536");
-  assertPositive("https://user:99999/PASS@localhost/repo.git", `https://user:${R}@localhost/repo.git`, "99999");
+  assertPositive("https://user:CANARY/PASS@localhost/repo.git", `https://${R}@localhost/repo.git`, "CANARY");
+  assertPositive("https://user:12345abc/PASS@localhost/repo.git", `https://${R}@localhost/repo.git`, "12345abc");
+  assertPositive("https://user:065536/PASS@localhost/repo.git", `https://${R}@localhost/repo.git`, "065536");
+  assertPositive("https://user:99999/PASS@localhost/repo.git", `https://${R}@localhost/repo.git`, "99999");
 });

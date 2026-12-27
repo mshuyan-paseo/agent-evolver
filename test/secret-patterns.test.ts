@@ -121,7 +121,9 @@ test("redactSecretTokens masks every shared shape deterministically and keeps UR
   assert.ok(!out.includes("xapp-"), out);
   assert.ok(!out.includes(basic), out);
   assert.ok(!out.includes("fixture-pass"), out);
-  assert.ok(out.includes("https://fixture-user:<S"), out);
+  // R142 default-deny contract: the entire URL userinfo is masked (no plaintext username retained)
+  // so email-shaped, token-shaped or forged-placeholder usernames can never leak or break idempotence.
+  assert.ok(out.includes("https://<S") && out.includes("@git.example.invalid/repo.git"), out);
   assert.ok(!out.includes("Aa1" + "b".repeat(30)), out);
   // Deterministic: identical input + fresh identical label state => identical output.
   n = 0; numbers.clear();

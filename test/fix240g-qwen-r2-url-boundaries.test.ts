@@ -34,17 +34,17 @@ function assertPositive(raw: string, expected: string, secret: string): void {
 
 test("240-G-qwen-r2 [必修F]: passwords containing raw / ? # and special-scheme \\ are detected and fully masked across schemes", () => {
   const cases: Array<{ raw: string; expected: string }> = [
-    { raw: "https://user:CANARY/PASS@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY?PASS@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY#PASS@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "ssh://user:CANARY/PASS@localhost/repo.git", expected: `ssh://user:${R}@localhost/repo.git` },
-    { raw: "ssh://user:CANARY?PASS@localhost/repo.git", expected: `ssh://user:${R}@localhost/repo.git` },
-    { raw: "ssh://user:CANARY#PASS@localhost/repo.git", expected: `ssh://user:${R}@localhost/repo.git` },
-    { raw: "git+ssh://user:CANARY/PASS@localhost/repo.git", expected: `git+ssh://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY\\PASS@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "http://user:CANARY\\PASS@localhost/repo.git", expected: `http://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY\\@localhost/repo.git", expected: `https://user:${R}@localhost/repo.git` },
-    { raw: "https://user:CANARY\\PASS@gitlab.internal/private/team/rules.git", expected: `https://user:${R}@gitlab.internal/private/team/rules.git` },
+    { raw: "https://user:CANARY/PASS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY?PASS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY#PASS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "ssh://user:CANARY/PASS@localhost/repo.git", expected: `ssh://${R}@localhost/repo.git` },
+    { raw: "ssh://user:CANARY?PASS@localhost/repo.git", expected: `ssh://${R}@localhost/repo.git` },
+    { raw: "ssh://user:CANARY#PASS@localhost/repo.git", expected: `ssh://${R}@localhost/repo.git` },
+    { raw: "git+ssh://user:CANARY/PASS@localhost/repo.git", expected: `git+ssh://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY\\PASS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "http://user:CANARY\\PASS@localhost/repo.git", expected: `http://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY\\@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user:CANARY\\PASS@gitlab.internal/private/team/rules.git", expected: `https://${R}@gitlab.internal/private/team/rules.git` },
   ];
   for (const { raw, expected } of cases) assertPositive(raw, expected, "CANARY");
   // No valid @host after the delimiter must NOT turn an ordinary URL into a credential.
@@ -56,13 +56,15 @@ test("240-G-qwen-r2 [必修F]: passwords containing raw / ? # and special-scheme
 
 test("240-G-qwen-r2 [必修G]: IPv6 zone-id hosts [fe80::1%25eth0]/[fe80::1%eth0] are accepted; invalid [aaa%25zzz] rejected", () => {
   const cases: Array<{ raw: string; expected: string }> = [
-    { raw: "https://user:CANARYPASS@[fe80::1%25eth0]/repo.git", expected: `https://user:${R}@[fe80::1%25eth0]/repo.git` },
-    { raw: "ssh://user:CANARYPASS@[fe80::1%25eth0]/x.git", expected: `ssh://user:${R}@[fe80::1%25eth0]/x.git` },
-    { raw: "https://user:CANARYPASS@[fe80::1%eth0]/repo.git", expected: `https://user:${R}@[fe80::1%eth0]/repo.git` },
+    { raw: "https://user:CANARYPASS@[fe80::1%25eth0]/repo.git", expected: `https://${R}@[fe80::1%25eth0]/repo.git` },
+    { raw: "ssh://user:CANARYPASS@[fe80::1%25eth0]/x.git", expected: `ssh://${R}@[fe80::1%25eth0]/x.git` },
+    { raw: "https://user:CANARYPASS@[fe80::1%eth0]/repo.git", expected: `https://${R}@[fe80::1%eth0]/repo.git` },
   ];
   for (const { raw, expected } of cases) assertPositive(raw, expected, "CANARYPASS");
+  // R142 default-deny: invalid zone-id hosts are NOT accepted as host tails (they are not preserved
+  // after `@`), and the unproven `user:CANARYPASS` authority is masked instead of leaking `CANARYPASS`.
   for (const bad of ["https://user:CANARYPASS@[aaa%25zzz]/repo.git", "https://user:CANARYPASS@[gggg::1%25eth0]/repo.git"]) {
-    assert.equal(containsUrlCredential(bad), false, `invalid zone host must be rejected: ${JSON.stringify(bad)}`);
+    assertPositive(bad, `https://${R}`, "CANARYPASS");
   }
 });
 

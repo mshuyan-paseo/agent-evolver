@@ -10,6 +10,7 @@ import {
   type EvolverCoreUninstallInput, type EvolverCoreUninstallResult,
 } from "../shared/contracts.ts";
 import { redactPaths, redactPrivateText } from "../shared/private-text-redaction.ts";
+import { findUrlCredentialSpans, scanUrlCredentials } from "../shared/url-credential-policy.ts";
 import { compareSemver, pluginVersion } from "../shared/version.ts";
 import { asString, asStringArray, errorMessage, expandHome, isFile, isRecord, readLooseConfig, readManifest } from "./bridge-fs.ts";
 import { coreVersion, resolveCliEntry, resolveCliInvocation, resolveDataHome, unwrapWindowsCmdShim } from "./cli-process.ts";
@@ -748,8 +749,8 @@ function transportTerminal(p: ParsedTransport): string {
   return `${p.scheme}://${keptUser}${p.host}${p.port}${redactPublicTransportPath(p.path)}`;
 }
 
-/** Trailing sentence punctuation for a transport token, but never the `]` that closes a bracketed
- * IPv6 host (which is structural, not sentence punctuation, when no path follows). */
+/** Trailing sentence punctuation for a transport token, never stripping the `]` that closes a
+ * bracketed IPv6 host or a redaction placeholder such as `[REDACTED]` / `[路径已隐藏]`. */
 function transportTrailingSuffix(token: string): string {
   const schemeEnd = token.indexOf("://");
   let authEnd = schemeEnd + 3;
@@ -758,11 +759,13 @@ function transportTrailingSuffix(token: string): string {
   const lastAt = authority.lastIndexOf("@");
   const hostport = lastAt >= 0 ? authority.slice(lastAt + 1) : authority;
   const hasBracketHost = hostport.startsWith("[");
+  const protectedPlaceholder = /(?:\[(?:邮箱已隐藏|REDACTED(?::[^\]\s]+)?|redacted|来源地址|路径已隐藏)\]|<(?:email|redacted|HOME|PATH|HOST_PATH|INTERNAL_HOST|IP|REDACTED:[^>\s]+)>)(?=[,;:.)\]]*$)/.exec(token);
+  const protectedEnd = protectedPlaceholder ? protectedPlaceholder.index + protectedPlaceholder[0].length : -1;
   let end = token.length;
   while (end > 0) {
     const ch = token[end - 1]!;
     if (!",;:.)]".includes(ch)) break;
-    if (ch === "]" && hasBracketHost) break;
+    if (ch === "]" && (hasBracketHost || end === protectedEnd)) break;
     end -= 1;
   }
   return token.slice(end);
@@ -804,6 +807,45 @@ function chooseLineBoundaryGuard(text: string): string {
   return ` \uE102${idx}`;
 }
 
+// AE-242A4-01: pre-mask password-bearing transport URL credentials via the single authoritative
+// default-deny scanner BEFORE TRANSPORT_TOKEN_RE / parseTransportToken runs, so passwords with
+// `/`, `?`, `#`, spaces, TABs, or quotes on dotted usernames (e.g. `ssh://user.name:PASS/x@host`)
+// are closed and masked before authority parsing can mistake the prefix for a public host:port.
+// Password-free transport aliases (`ssh://deploy@10.1/...`, `ssh://deploy@gitlab.internal:/...`),
+// whitelisted empty-colon forms (`ssh://git:@...`), and placeholder-spoofed private terminals stay
+// on parseTransportToken + classifyTransportHost so private-host/path normalization stays exact.
+const TRANSPORT_CRED_SCHEME_RE = /^(git\+ssh|ssh\+git|ssh|git):\/\//i;
+const WHITELIST_EMPTY_COLON_SPAN_RE = /^(?:git\+ssh|ssh\+git|ssh|git):\/\/(?:git|hg):@$/i;
+
+function maskTransportPasswordSpans(text: string): string {
+  const spans = findUrlCredentialSpans(text);
+  if (spans.length === 0) return text;
+  let out = "";
+  let cursor = 0;
+  let changed = false;
+  for (const span of spans) {
+    if (span.start < cursor) continue;
+    const raw = text.slice(span.start, span.end);
+    const schemeMatch = TRANSPORT_CRED_SCHEME_RE.exec(raw);
+    if (!schemeMatch) continue;
+    if (WHITELIST_EMPTY_COLON_SPAN_RE.test(raw)) continue;
+    if (raw.includes("<INTERNAL_HOST>") || raw.includes("<IP>")) continue;
+    const userinfo = text.slice(span.start + schemeMatch[0].length, span.passwordEnd);
+    // Only pre-mask real password-bearing / colon-bearing userinfo; bare username aliases without
+    // a password colon (e.g. `deploy@10.1` shorthand IPv4 or `deploy@gitlab.internal:ssh/...`
+    // non-numeric port) belong to parseTransportToken + classifyTransportHost.
+    const colon = userinfo.indexOf(":");
+    if (colon < 0) continue;
+    const beforeColon = userinfo.slice(0, colon);
+    if (beforeColon.includes("@") && !raw.endsWith("@")) continue;
+    const hasClosingAt = raw.endsWith("@");
+    out += text.slice(cursor, span.start) + `${schemeMatch[1]}://[REDACTED]${hasClosingAt ? "@" : ""}`;
+    cursor = span.end;
+    changed = true;
+  }
+  return changed ? out + text.slice(cursor) : text;
+}
+
 function isolateTransportUrls(value: string): { text: string; restores: Array<{ sentinel: string; terminal: string }> } {
   const restores: Array<{ sentinel: string; terminal: string }> = [];
   const used = new Set<string>();
@@ -820,6 +862,7 @@ function isolateTransportUrls(value: string): { text: string; restores: Array<{ 
     restores.push({ sentinel, terminal: m });
     return sentinel;
   });
+  text = maskTransportPasswordSpans(text);
   // First pass: parse every raw transport token and swap in its deterministic terminal via a sentinel.
   text = text.replace(TRANSPORT_TOKEN_RE, (token, offset: number) => {
     const suffix = transportTrailingSuffix(token);
@@ -842,6 +885,36 @@ function isolateTransportUrls(value: string): { text: string; restores: Array<{ 
     return sentinel;
   });
   return { text, restores };
+}
+
+const ATOMIC_DETAIL_PLACEHOLDER_RE =
+  /\[(?:REDACTED(?::[^\]\s]+)?|redacted|邮箱已隐藏|路径已隐藏|来源地址)\]|<(?:INTERNAL_HOST|IP|HOME|PATH|HOST_PATH|email|redacted|REDACTED:[^>\s]+)>/g;
+
+/**
+ * AE-242A4-03: enforce the hard 800-char cap AFTER all redaction and transport-terminal
+ * restoration so public SSH/Git long paths can never bypass the budget, while never splitting
+ * an atomic redaction placeholder or UTF-16 surrogate pair.
+ */
+function capDetailPreservingPlaceholders(text: string, maxLength = 800, marker = "…"): string {
+  if (text.length <= maxLength) return text;
+  if (maxLength <= marker.length) return marker.slice(0, maxLength);
+  let cut = maxLength - marker.length;
+  ATOMIC_DETAIL_PLACEHOLDER_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = ATOMIC_DETAIL_PLACEHOLDER_RE.exec(text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (start >= cut) break;
+    if (cut < end) {
+      cut = start;
+      break;
+    }
+  }
+  if (cut > 0) {
+    const prev = text.charCodeAt(cut - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
+  }
+  return text.slice(0, cut) + marker;
 }
 
 export function cleanDetail(value: string, sources: (string | undefined)[] = []): string {
@@ -870,7 +943,12 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   // suffix) and generic credentials (Bearer/Basic, key/value assignments, token prefixes).
   // Remaining literal sources (SCP remotes / normalized URLs) keep the legacy [来源地址] label.
   const isolated = isolateTransportUrls(value);
-  const prepared = sanitizeEmbeddedUrls(isolated.text).split(/\r?\n/).map((line) => {
+  // Run sanitizeEmbeddedUrls first for canonical/noncanonical special-scheme URL cleanup (ws/ftp/
+  // zero-width line-end guards), then apply scanUrlCredentials to close any remaining delimiter-
+  // bearing credentials (e.g. raw-space or `?` passwords such as `https://alice:PASS SS@host`)
+  // before per-line normalization and the shared redaction funnel.
+  const embeddedClean = scanUrlCredentials(sanitizeEmbeddedUrls(isolated.text), () => "[REDACTED]").text;
+  const prepared = embeddedClean.split(/\r?\n/).map((line) => {
     if (/command failed:|\bspawn(?:sync)?(?:\s+|\s*\()/i.test(line)) return "子进程执行失败";
     // R3: the cap marker "…" terminates a URL token; credential-less addresses are kept
     // verbatim (no href normalization) so re-redacting a capped fragment is idempotent.
@@ -969,8 +1047,6 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
     redactEmails: true,
     emailPlaceholder: EMAIL_PLACEHOLDER,
     network: TRANSPORT_NETWORK_POLICY,
-    maxLength: 800,
-    truncationMarker: "…",
   });
   if (nlGuard !== null) {
     out = out.replaceAll(nlGuard, "");
@@ -978,7 +1054,7 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   for (const { sentinel, terminal } of isolated.restores) {
     out = out.replaceAll(sentinel, terminal);
   }
-  return out.trim();
+  return capDetailPreservingPlaceholders(out.trim(), 800, "…");
 }
 
 /**

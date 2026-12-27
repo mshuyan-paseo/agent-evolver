@@ -23,8 +23,9 @@
   "scripts": {
     "sync:redaction": "node scripts/sync-shared-redaction.mjs",
     "sync:tree": "node scripts/sync-tree-termination.mjs",
-    "build": "node scripts/sync-shared-redaction.mjs && node scripts/sync-tree-termination.mjs && node ./node_modules/typescript/bin/tsc -p tsconfig.json",
-    "typecheck": "node scripts/sync-shared-redaction.mjs && node scripts/sync-tree-termination.mjs && node ./node_modules/typescript/bin/tsc -p tsconfig.test.json --noEmit",
+    "sync:url-policy": "node scripts/sync-url-credential-policy.mjs",
+    "build": "node scripts/sync-shared-redaction.mjs && node scripts/sync-tree-termination.mjs && node scripts/sync-url-credential-policy.mjs && node ./node_modules/typescript/bin/tsc -p tsconfig.json",
+    "typecheck": "node scripts/sync-shared-redaction.mjs && node scripts/sync-tree-termination.mjs && node scripts/sync-url-credential-policy.mjs && node ./node_modules/typescript/bin/tsc -p tsconfig.test.json --noEmit",
     "test": "npm run build && npm run typecheck && node --test --test-concurrency=2 test/*.test.ts && node --test --test-concurrency=1 test/serial/*.test.ts",
     "prepare": "npm run build",
     "prepublishOnly": "npm test"

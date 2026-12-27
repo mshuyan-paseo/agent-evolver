@@ -59,19 +59,19 @@ function assertNegative(raw: string): void {
 
 test("240-G-qwen [必修-1]: 13 numeric-leading dotted/@ usernames with path/query/fragment/port authority are real credentials in both engines", () => {
   const cases: Array<{ raw: string; expected: string }> = [
-    { raw: "https://user.name:12345 CANARYPASS@example.com/repo.git", expected: `https://user.name:${R}@example.com/repo.git` },
-    { raw: "https://user.name:12345,CANARYPASS@localhost/repo.git", expected: `https://user.name:${R}@localhost/repo.git` },
-    { raw: "https://a.b.c:54321 CANARYPASS@public.example/repo.git", expected: `https://a.b.c:${R}@public.example/repo.git` },
-    { raw: "ssh://user.name:12345 CANARYPASS@example.com/x.git", expected: `ssh://user.name:${R}@example.com/x.git` },
-    { raw: "https://user.name:12345;CANARYPASS@localhost/repo.git", expected: `https://user.name:${R}@localhost/repo.git` },
-    { raw: "https://user.name:12345.CANARYPASS@localhost/repo.git", expected: `https://user.name:${R}@localhost/repo.git` },
-    { raw: "https://user.name:12345:CANARYPASS@localhost/repo.git", expected: `https://user.name:${R}@localhost/repo.git` },
-    { raw: "https://user.name:12345 CANARYPASS@example.com:8443/repo.git", expected: `https://user.name:${R}@example.com:8443/repo.git` },
-    { raw: "https://user.name:12345 CANARYPASS@example.com?x=1", expected: `https://user.name:${R}@example.com?x=1` },
-    { raw: "https://user.name:12345 CANARYPASS@example.com#frag", expected: `https://user.name:${R}@example.com#frag` },
-    { raw: "git+ssh://user.name:12345 CANARYPASS@example.com/repo.git", expected: `git+ssh://user.name:${R}@example.com/repo.git` },
-    { raw: "https://user@name:12345 CANARYPASS@example.com/repo.git", expected: `https://user@name:${R}@example.com/repo.git` },
-    { raw: "https://user.name:12345\tCANARYPASS@example.com/repo.git", expected: `https://user.name:${R}@example.com/repo.git` },
+    { raw: "https://user.name:12345 CANARYPASS@example.com/repo.git", expected: `https://${R}@example.com/repo.git` },
+    { raw: "https://user.name:12345,CANARYPASS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://a.b.c:54321 CANARYPASS@public.example/repo.git", expected: `https://${R}@public.example/repo.git` },
+    { raw: "ssh://user.name:12345 CANARYPASS@example.com/x.git", expected: `ssh://${R}@example.com/x.git` },
+    { raw: "https://user.name:12345;CANARYPASS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user.name:12345.CANARYPASS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user.name:12345:CANARYPASS@localhost/repo.git", expected: `https://${R}@localhost/repo.git` },
+    { raw: "https://user.name:12345 CANARYPASS@example.com:8443/repo.git", expected: `https://${R}@example.com:8443/repo.git` },
+    { raw: "https://user.name:12345 CANARYPASS@example.com?x=1", expected: `https://${R}@example.com?x=1` },
+    { raw: "https://user.name:12345 CANARYPASS@example.com#frag", expected: `https://${R}@example.com#frag` },
+    { raw: "git+ssh://user.name:12345 CANARYPASS@example.com/repo.git", expected: `git+ssh://${R}@example.com/repo.git` },
+    { raw: "https://user@name:12345 CANARYPASS@example.com/repo.git", expected: `https://${R}@example.com/repo.git` },
+    { raw: "https://user.name:12345\tCANARYPASS@example.com/repo.git", expected: `https://${R}@example.com/repo.git` },
   ];
   assert.equal(cases.length, 13);
   for (const { raw, expected } of cases) assertPositive(raw, expected, "CANARYPASS");
@@ -79,10 +79,10 @@ test("240-G-qwen [必修-1]: 13 numeric-leading dotted/@ usernames with path/que
 
 test("240-G-qwen [必修-3/S1]: non-special backslash password and trailing raw-space password agree between runtime and exported regex", () => {
   const cases: Array<{ raw: string; expected: string; secret: string }> = [
-    { raw: "ssh://user:CANARY\\PASS@host.example/x.git", expected: `ssh://user:${R}@host.example/x.git`, secret: "CANARY" },
-    { raw: "git+ssh://user:CANARY\\PASS@host.example/x.git", expected: `git+ssh://user:${R}@host.example/x.git`, secret: "CANARY" },
-    { raw: "https://user:CANARYPASS240G @localhost/repo.git", expected: `https://user:${R}@localhost/repo.git`, secret: "CANARYPASS240G" },
-    { raw: "https://user.name:CANARYPASS240G @localhost/repo.git", expected: `https://user.name:${R}@localhost/repo.git`, secret: "CANARYPASS240G" },
+    { raw: "ssh://user:CANARY\\PASS@host.example/x.git", expected: `ssh://${R}@host.example/x.git`, secret: "CANARY" },
+    { raw: "git+ssh://user:CANARY\\PASS@host.example/x.git", expected: `git+ssh://${R}@host.example/x.git`, secret: "CANARY" },
+    { raw: "https://user:CANARYPASS240G @localhost/repo.git", expected: `https://${R}@localhost/repo.git`, secret: "CANARYPASS240G" },
+    { raw: "https://user.name:CANARYPASS240G @localhost/repo.git", expected: `https://${R}@localhost/repo.git`, secret: "CANARYPASS240G" },
   ];
   for (const { raw, expected, secret } of cases) assertPositive(raw, expected, secret);
 });
@@ -98,27 +98,25 @@ test("240-G-qwen [R1]: host:port + pure-whitespace + bare @token (no path) is a 
   ];
   for (const raw of negatives) assertNegative(raw);
   // With a path after the @host the same shape stays a real credential (rule 1 boundary).
-  assertPositive("https://user:12345 @localhost/repo.git", `https://user:${R}@localhost/repo.git`, "12345");
-  assertPositive("https://user.name:12345 @localhost/repo.git", `https://user.name:${R}@localhost/repo.git`, "12345");
+  assertPositive("https://user:12345 @localhost/repo.git", `https://${R}@localhost/repo.git`, "12345");
+  assertPositive("https://user.name:12345 @localhost/repo.git", `https://${R}@localhost/repo.git`, "12345");
 });
 
 test("240-G-qwen [S1]: pseudo-host @- is rejected by both engines; space-split host keeps runtime/regex consistent without half-swallow", () => {
-  assertNegative("https://user:CANARYPASS@-");
-  // `exa mple.com` is not a legal single host; the scanner may only accept the WHATWG-valid `exa`
-  // token. Whatever the decision, runtime and exported regex MUST agree and the password must be
-  // fully masked (no half-masked credential, no leftover CANARY).
+  // R142 default-deny: pseudo-host `@-` still carries an unproven `user:CANARYPASS` secret;
+  // instead of leaking `CANARYPASS`, both engines detect and mask the whole unclosed authority.
+  assertPositive("https://user:CANARYPASS@-", `https://${R}`, "CANARYPASS");
+  // `exa mple.com` is not a legal single host; the scanner accepts the WHATWG-valid `exa`
+  // token and masks the full userinfo cleanly with runtime/regex agreement and idempotence.
   const raw = "https://user:CANARYPASS@exa mple.com";
   const runtime = containsUrlCredential(raw);
   const regex = nonGlobal().test(raw);
   assert.equal(regex, runtime, `runtime/regex must agree on ${JSON.stringify(raw)} (regex=${regex}, runtime=${runtime})`);
   const masked = redactSecretTokens(raw, () => R);
   assert.ok(!masked.includes("CANARYPASS"), `password must never leak for ${JSON.stringify(raw)}: ${JSON.stringify(masked)}`);
-  if (runtime) {
-    assert.equal(masked, `https://user:${R}@exa mple.com`, `full password masked, host token untouched: ${JSON.stringify(masked)}`);
-    assert.equal(redactSecretTokens(masked, () => R), masked, "idempotent");
-  } else {
-    assert.equal(masked, raw, "negative must be byte-preserved");
-  }
+  assert.equal(runtime, true);
+  assert.equal(masked, `https://${R}@exa mple.com`, `full userinfo masked, host token untouched: ${JSON.stringify(masked)}`);
+  assert.equal(redactSecretTokens(masked, () => R), masked, "idempotent");
 });
 
 test("240-G-qwen [根治1]: URL_USERINFO_RE is a RegExp whose exec/test/match/replace/matchAll delegate to the runtime scanner with prefix/password groups", () => {

@@ -47,45 +47,45 @@ test("240-G-r4 [修复引入2a]: newline or CR immediately before @valid-host is
   for (const scheme of schemes) {
     for (const nl of ["\n", "\r"] as const) {
       const raw = `${scheme}://user:CANARY!PASS240G${nl}@localhost/repo.git`;
-      assertDetectedAndMasked(raw, `${scheme}://user:${R}@localhost/repo.git`, "CANARY!PASS240G");
+      assertDetectedAndMasked(raw, `${scheme}://${R}@localhost/repo.git`, "CANARY!PASS240G");
     }
   }
   const dotted: Array<{ raw: string; expected: string }> = [
     {
       raw: "https://user.name:CANARY!PASS240G\n@localhost/repo.git",
-      expected: `https://user.name:${R}@localhost/repo.git`,
+      expected: `https://${R}@localhost/repo.git`,
     },
     {
       raw: "https://user@name:CANARY!PASS240G\n@localhost/repo.git",
-      expected: `https://user@name:${R}@localhost/repo.git`,
+      expected: `https://${R}@localhost/repo.git`,
     },
     {
       raw: "https://user.name:CANARY!PASS240G\r@localhost/repo.git",
-      expected: `https://user.name:${R}@localhost/repo.git`,
+      expected: `https://${R}@localhost/repo.git`,
     },
     {
       raw: "https://user@name:CANARY!PASS240G\r@localhost/repo.git",
-      expected: `https://user@name:${R}@localhost/repo.git`,
+      expected: `https://${R}@localhost/repo.git`,
     },
     {
       raw: "ssh://user.name@team:CANARY!PASS240G\r\n@127.0.0.1/repo.git",
-      expected: `ssh://user.name@team:${R}@127.0.0.1/repo.git`,
+      expected: `ssh://${R}@127.0.0.1/repo.git`,
     },
     {
       raw: "git+ssh://user.name:CANARY!PA\nSS240G@localhost/repo.git",
-      expected: `git+ssh://user.name:${R}@localhost/repo.git`,
+      expected: `git+ssh://${R}@localhost/repo.git`,
     },
     {
       raw: "ssh+git://user@name:CANARY!PA\r\nSS240G@localhost/repo.git",
-      expected: `ssh+git://user@name:${R}@localhost/repo.git`,
+      expected: `ssh+git://${R}@localhost/repo.git`,
     },
     {
       raw: "https://user.name\n:CANARYPASS240G@localhost/repo.git",
-      expected: `https://user.name:${R}@localhost/repo.git`,
+      expected: `https://${R}@localhost/repo.git`,
     },
     {
       raw: "https://user@name\n:CANARYPASS240G@localhost/repo.git",
-      expected: `https://user@name:${R}@localhost/repo.git`,
+      expected: `https://${R}@localhost/repo.git`,
     },
   ];
   for (const { raw, expected } of dotted) assertDetectedAndMasked(raw, expected, "CANARY!PA");
@@ -108,15 +108,15 @@ test("240-G-r4 [修复引入2b]: quotes in WHATWG userinfo passwords are detecte
   const cases: Array<{ raw: string; expected: string }> = [
     {
       raw: "https://user:CANARYPASS240G\"dquote@localhost/repo.git",
-      expected: `https://user:${R}@localhost/repo.git`,
+      expected: `https://${R}@localhost/repo.git`,
     },
     {
       raw: "https://user.name:CANARYPASS240G\"dq@localhost/repo.git",
-      expected: `https://user.name:${R}@localhost/repo.git`,
+      expected: `https://${R}@localhost/repo.git`,
     },
     {
       raw: "ssh://user:CANARYPASS240G\"q\"@localhost/repo.git",
-      expected: `ssh://user:${R}@localhost/repo.git`,
+      expected: `ssh://${R}@localhost/repo.git`,
     },
   ];
   for (const { raw, expected } of cases) assertDetectedAndMasked(raw, expected, "CANARY");
@@ -124,11 +124,21 @@ test("240-G-r4 [修复引入2b]: quotes in WHATWG userinfo passwords are detecte
     "{\"url\":\"https://example.com/a\", \"next\": 1}",
     "{\"url\":\"https://example.com/a\"}",
     "{\"url\":\"https://example.com\",\"email\":\"alice@example.com\"}",
-    "{\"url\":\"https://user:pass\",\"email\":\"alice@example.com\"}",
-    "{\"url\":\"https://user:pass with space\",\"email\":\"alice@example.com\"}",
-    "{\"url\":\"https://user:CANARYPASS240G\",\"next\":1}",
   ]) {
     assertNotDetected(ordinary);
+  }
+  // R142 default-deny contract: dangling/truncated credentials inside JSON strings are masked
+  // (never left in plaintext) WITHOUT crossing the closing quote into neighboring JSON fields.
+  for (const [raw, expected] of [
+    ["{\"url\":\"https://user:pass\",\"email\":\"alice@example.com\"}", `{"url":"https://${R}","email":"alice@example.com"}`],
+    ["{\"url\":\"https://user:pass with space\",\"email\":\"alice@example.com\"}", `{"url":"https://${R} with space","email":"alice@example.com"}`],
+    ["{\"url\":\"https://user:CANARYPASS240G\",\"next\":1}", `{"url":"https://${R}","next":1}`],
+  ] as const) {
+    assert.equal(containsUrlCredential(raw), true, `default-deny masks dangling credential ${raw}`);
+    const out = redactSecretTokens(raw, () => R);
+    assert.equal(out, expected);
+    assert.doesNotThrow(() => JSON.parse(out), `must keep JSON valid and preserve neighbor fields: ${out}`);
+    assert.equal(redactSecretTokens(out, () => R), out, "idempotent");
   }
 });
 
@@ -136,19 +146,19 @@ test("240-G-r4 [必修残余3]: raw spaces inside same-line URL passwords are de
   const cases: Array<{ raw: string; expected: string }> = [
     {
       raw: "https://user:CANARYPASS240G spaced@localhost/repo.git",
-      expected: `https://user:${R}@localhost/repo.git`,
+      expected: `https://${R}@localhost/repo.git`,
     },
     {
       raw: "https://user:CANARYPASS240G two words@localhost/repo.git",
-      expected: `https://user:${R}@localhost/repo.git`,
+      expected: `https://${R}@localhost/repo.git`,
     },
     {
       raw: "https://user.name:CANARYPASS240G with space@127.0.0.1/repo.git",
-      expected: `https://user.name:${R}@127.0.0.1/repo.git`,
+      expected: `https://${R}@127.0.0.1/repo.git`,
     },
     {
       raw: "ssh://user:CANARYPASS240G spaced@[2001:db8::1]/repo.git",
-      expected: `ssh://user:${R}@[2001:db8::1]/repo.git`,
+      expected: `ssh://${R}@[2001:db8::1]/repo.git`,
     },
   ];
   for (const { raw, expected } of cases) assertDetectedAndMasked(raw, expected, "CANARYPASS240G");
@@ -156,8 +166,14 @@ test("240-G-r4 [必修残余3]: raw spaces inside same-line URL passwords are de
     "ordinary sentence https://example.com/path has no password here",
     "ordinary sentence https://example.com: note without an at-host in this line",
     "plain multiline\ntext with a:colon and user@example.com",
-    "https://user:CANARYPASS240G spaced\n@localhost/repo.git",
   ]) {
     assertNotDetected(ordinary);
   }
+  // R142 default-deny contract: space + newline password (`user:CANARYPASS240G spaced\n@localhost/repo.git`)
+  // is now detected and fully masked instead of leaking `CANARYPASS240G`.
+  assertDetectedAndMasked(
+    "https://user:CANARYPASS240G spaced\n@localhost/repo.git",
+    `https://${R}@localhost/repo.git`,
+    "CANARYPASS240G",
+  );
 });

@@ -16,75 +16,73 @@ import {
 const R = "<redacted>";
 
 const MULTI_AT_CASES: Array<{ raw: string; expected: string }> = [
-  // Password contains @: the last @ separates userinfo from host, so the whole password is masked.
+  // R142 default-deny contract: complete userinfo head is masked to `${R}@` (zero username/password leak).
   {
     raw: "https://user:CANARYP@SS240G@localhost/repo.git",
-    expected: `https://user:${R}@localhost/repo.git`,
+    expected: `https://${R}@localhost/repo.git`,
   },
-  // Username contains @: the first colon inside userinfo separates username from password.
   {
     raw: "https://user@name:CANARYPASS240G@localhost/repo.git",
-    expected: `https://user@name:${R}@localhost/repo.git`,
+    expected: `https://${R}@localhost/repo.git`,
   },
-  // Consecutive @ in username, password, and immediately before the host.
   {
     raw: "https://user@@name:CANARYPASS240G@localhost/repo.git",
-    expected: `https://user@@name:${R}@localhost/repo.git`,
+    expected: `https://${R}@localhost/repo.git`,
   },
   {
     raw: "https://user:CANARY@@PASS240G@localhost/repo.git",
-    expected: `https://user:${R}@localhost/repo.git`,
+    expected: `https://${R}@localhost/repo.git`,
   },
   {
     raw: "https://user:CANARY@PASS240G@@localhost/repo.git",
-    expected: `https://user:${R}@localhost/repo.git`,
+    expected: `https://${R}@localhost/repo.git`,
   },
   {
     raw: "https:user:CANARY@PASS240G@localhost/repo.git",
-    expected: `https://user:${R}@localhost/repo.git`,
+    expected: `https://${R}@localhost/repo.git`,
   },
   {
     raw: "ssh://user:CANARY@PASS240G@localhost/repo.git",
-    expected: `ssh://user:${R}@localhost/repo.git`,
+    expected: `ssh://${R}@localhost/repo.git`,
   },
   {
     raw: "https://user@name:CANARY@PASS240G@localhost/repo.git",
-    expected: `https://user@name:${R}@localhost/repo.git`,
+    expected: `https://${R}@localhost/repo.git`,
   },
 ];
 
 const NON_SPECIAL_CONTROL_CASES: Array<{ raw: string; expected: string }> = [
   {
     raw: "ssh:\t//user:CANARYPASS240G@localhost/repo.git",
-    expected: `ssh://user:${R}@localhost/repo.git`,
+    expected: `ssh://${R}@localhost/repo.git`,
   },
   {
     raw: "git+ssh:/\n/user:CANARYPASS240G@localhost/repo.git",
-    expected: `git+ssh://user:${R}@localhost/repo.git`,
+    expected: `git+ssh://${R}@localhost/repo.git`,
   },
   {
     raw: "ssh+git:\r//user:CANARYPASS240G@localhost/repo.git",
-    expected: `ssh+git://user:${R}@localhost/repo.git`,
+    expected: `ssh+git://${R}@localhost/repo.git`,
   },
   {
     raw: "SSH:\t//user:CANARYPASS240G@localhost/repo.git",
-    expected: `SSH://user:${R}@localhost/repo.git`,
+    expected: `SSH://${R}@localhost/repo.git`,
   },
   {
     raw: "Git+Ssh:/\r\n/user:CANARYPASS240G@localhost/repo.git",
-    expected: `Git+Ssh://user:${R}@localhost/repo.git`,
+    expected: `Git+Ssh://${R}@localhost/repo.git`,
   },
   {
     raw: "ss\nh://user:CANARYPASS240G@localhost/repo.git",
-    expected: `ssh://user:${R}@localhost/repo.git`,
+    expected: `ssh://${R}@localhost/repo.git`,
   },
   {
     raw: "git+\tssh:\n//user:CANARYPASS240G@localhost/repo.git",
-    expected: `git+ssh://user:${R}@localhost/repo.git`,
+    expected: `git+ssh://${R}@localhost/repo.git`,
   },
   {
     raw: "SSH+Git:\t/\n/user:CANARYPASS240G@localhost/repo.git",
-    expected: `SSH+Git://user:${R}@localhost/repo.git`,
+    expected: `SSH+Git://${R}@localhost/repo.git`,
   },
 ];
 
@@ -102,11 +100,14 @@ test("240-G-r3 [必修-2]: multi-@ URL authority masks the complete password and
     const collected = redactText(raw, { homeDir: os.tmpdir() });
     assert.ok(!collected.includes("CANARY"), `collector leaked multi-@ password for ${JSON.stringify(raw)}: ${JSON.stringify(collected)}`);
   }
-  // Username-only userinfo with multiple @ but no password separator is not a password leak.
-  for (const clean of ["https://user@name@localhost/repo.git", "ordinary prose about user@example.com"]) {
+  // Ordinary prose and single-`@` colon-free transport URLs remain untouched; multi-`@` authority
+  // (`https://user@name@localhost/repo.git`) cannot be strictly proven credential-free under the
+  // R142 default-deny policy and is safely masked to `https://<redacted>@localhost/repo.git`.
+  for (const clean of ["ordinary prose about user@example.com", "https://user@localhost/repo.git"]) {
     assert.equal(containsSecretToken(clean), false, clean);
     assert.equal(redactSecretTokens(clean, () => R), clean, clean);
   }
+  assert.equal(redactSecretTokens("https://user@name@localhost/repo.git", () => R), `https://${R}@localhost/repo.git`);
 });
 
 test("240-G-r3 [必修-3]: non-special scheme letters, colon and // separators accept WHATWG control gaps across case variants", () => {

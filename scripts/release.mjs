@@ -1,7 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmdirSync, unlinkSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmdirSync, rmSync,
+  symlinkSync, unlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const DEV = 'refs/heads/dev';
 const MAIN = 'refs/heads/main';
@@ -17,6 +21,7 @@ const oldPrefix = /^(?:v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\s
 const pluginVersionDecl = /^([ \t]*export[ \t]+const[ \t]+pluginVersion[ \t]*=[ \t]*)(["'])([^"'\r\n]+)\2([ \t]*;?[ \t]*)(?=\r?$)/gm;
 const bumps = ['major', 'minor', 'patch'];
 let cwd = process.cwd();
+let activeTarget = null;
 
 function git(args, { input, env = process.env, trim = true } = {}) {
   const result = spawnSync('git', args, { cwd, env, input, encoding: 'utf8', windowsHide: true });
@@ -50,6 +55,16 @@ function readJson(commit, name) {
     throw new Error('Cannot read ' + name + ': ' + error.message);
   }
   return requireObject(value, name);
+}
+
+function readJsonFile(filePath, label) {
+  let value;
+  try {
+    value = JSON.parse(readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (error) {
+    throw new Error('Cannot read ' + label + ': ' + error.message);
+  }
+  return requireObject(value, label);
 }
 
 function formatJson(doc) {
@@ -193,6 +208,161 @@ function createTree(base, edits) {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* R141 / AE-242A4-02: check the real target tree, not the old base    */
+/* ------------------------------------------------------------------ */
+
+function linkDirIfPresent(sourceDir, linkPath) {
+  try {
+    const st = lstatSync(sourceDir);
+    if (st.isDirectory() && !st.isSymbolicLink() && !existsSync(linkPath)) {
+      mkdirSync(dirname(linkPath), { recursive: true });
+      symlinkSync(sourceDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+      return linkPath;
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  return null;
+}
+
+function removeLinkOnly(linkPath) {
+  try {
+    const st = lstatSync(linkPath);
+    if (st.isSymbolicLink()) {
+      if (process.platform === 'win32') rmdirSync(linkPath);
+      else unlinkSync(linkPath);
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
+/**
+ * Materialize the COMPLETE pending dual-package release tree (base tracked files + all prepared
+ * release edits: root & plugin package.json/package-lock.json, paseo-plugin.json,
+ * shared/version.ts, CHANGELOG.md) in an independent temporary directory under `.git/` BEFORE
+ * any mandatory gate runs. `.git`, root `node_modules`, and `paseo-plugin/node_modules` are
+ * linked (never copied or modified) and unlinked safely without recursing during cleanup.
+ */
+function createTargetWorkspace(base, edits) {
+  const gitDir = resolve(cwd, git(['rev-parse', '--git-dir']));
+  const parent = mkdtempSync(join(gitDir, 'evolver-release-target-'));
+  const dir = join(parent, 'tree');
+  const links = [];
+  try {
+    mkdirSync(dir, { recursive: true });
+    const indexDir = join(parent, 'index');
+    mkdirSync(indexDir, { recursive: true });
+    const tempIndex = join(indexDir, 'index');
+    const env = { ...process.env, GIT_INDEX_FILE: tempIndex };
+    git(['read-tree', base], { env });
+    const prefix = dir.replace(/\\/g, '/').replace(/\/?$/, '/');
+    git(['checkout-index', '--all', '--force', '--prefix=' + prefix], { env });
+    for (const edit of edits) {
+      const dest = join(dir, ...edit.file.split('/'));
+      mkdirSync(dirname(dest), { recursive: true });
+      const content = edit.kind === 'json' ? formatJson(edit.value) : edit.value;
+      writeFileSync(dest, content, 'utf8');
+    }
+    for (const [src, dst] of [
+      [resolve(cwd, '.git'), join(dir, '.git')],
+      [resolve(cwd, 'node_modules'), join(dir, 'node_modules')],
+      [resolve(cwd, 'paseo-plugin', 'node_modules'), join(dir, 'paseo-plugin', 'node_modules')],
+    ]) {
+      const created = linkDirIfPresent(src, dst);
+      if (created) links.push(created);
+    }
+    return { parent, dir, links };
+  } catch (error) {
+    try {
+      cleanupTargetWorkspace({ parent, dir, links });
+    } catch {
+      // preserve the original materialization error
+    }
+    throw error;
+  }
+}
+
+function cleanupTargetWorkspace(target) {
+  if (!target || !existsSync(target.parent)) return;
+  for (const linkPath of target.links ?? [
+    join(target.dir, '.git'),
+    join(target.dir, 'node_modules'),
+    join(target.dir, 'paseo-plugin', 'node_modules'),
+  ]) {
+    removeLinkOnly(linkPath);
+  }
+  rmSync(target.parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+}
+
+function cleanupActiveTarget() {
+  if (!activeTarget) return;
+  const target = activeTarget;
+  activeTarget = null;
+  try {
+    cleanupTargetWorkspace(target);
+  } catch {
+    // exit-time best effort; normal paths report cleanup failures synchronously in release()
+  }
+}
+
+let cleanupHooksInstalled = false;
+function installCleanupHooks() {
+  if (cleanupHooksInstalled) return;
+  cleanupHooksInstalled = true;
+  process.once('exit', cleanupActiveTarget);
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+    process.once(signal, () => {
+      cleanupActiveTarget();
+      process.exit(code);
+    });
+  }
+}
+
+function snapshotTargetTree(dir) {
+  const out = new Map();
+  const skipRel = new Set(['.git', 'node_modules', 'paseo-plugin/node_modules']);
+  const walk = (absBase, relBase) => {
+    for (const entry of readdirSync(absBase, { withFileTypes: true })) {
+      const rel = relBase === '' ? entry.name : relBase + '/' + entry.name;
+      if (skipRel.has(rel)) continue;
+      const abs = join(absBase, entry.name);
+      const st = lstatSync(abs);
+      if (st.isSymbolicLink()) {
+        out.set(rel, { type: 'symlink', target: readlinkSync(abs) });
+      } else if (st.isDirectory()) {
+        walk(abs, rel);
+      } else if (st.isFile()) {
+        out.set(rel, { type: 'file', size: st.size, sha256: createHash('sha256').update(readFileSync(abs)).digest('hex') });
+      } else {
+        out.set(rel, { type: 'other' });
+      }
+    }
+  };
+  walk(dir, '');
+  return out;
+}
+
+function verifyTargetTreeUnchanged(dir, snapshot) {
+  const after = snapshotTargetTree(dir);
+  const problems = [];
+  for (const [rel, before] of snapshot) {
+    const now = after.get(rel);
+    if (!now) {
+      problems.push(rel + ' (missing)');
+    } else if (before.type !== now.type || before.sha256 !== now.sha256 || before.target !== now.target) {
+      problems.push(rel + ' (modified)');
+    }
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      'Pre-release checks modified the materialized target tree: ' + problems.slice(0, 8).join(', ') +
+      (problems.length > 8 ? ' (+' + (problems.length - 8) + ' more)' : ''),
+    );
+  }
+}
+
 function requireCleanDev() {
   if (git(['branch', '--show-current']) !== 'dev') throw new Error('Run from branch dev');
   for (const state of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer']) {
@@ -205,13 +375,6 @@ function requireCleanDev() {
   }
 }
 
-// COMMON-R6 §4.1 (upgraded for v0.13.1): after the idempotent tag check, run the FULL
-// dual-directory gate set — the root npm test (build + typecheck + unit + serial) plus the
-// plugin's typecheck / build:check (canonical import boundary + UI contract) / npm test
-// (which includes test:ui-structure). The worktree is clean and equal to `base` here, so
-// checking the working tree is checking the released tree. Scripts a package.json does not
-// define are skipped (minimal fixtures, e.g. the release selftest); an already-released tag
-// returns before any gate runs.
 function runNpmScriptIn(dir, scriptName, label) {
   const npmExecPath = process.env.npm_execpath;
   let result;
@@ -235,11 +398,11 @@ function runNpmScriptIn(dir, scriptName, label) {
   }
 }
 
-function runReleaseChecks(base) {
-  const rootPkg = readJson(base, PACKAGE);
-  const pluginPkg = readJson(base, PLUGIN_PACKAGE);
-  const pluginDir = join(cwd, 'paseo-plugin');
-  if (rootPkg.scripts && rootPkg.scripts.test) runNpmScriptIn(cwd, 'test', 'Root test');
+function runReleaseChecks(targetRoot) {
+  const rootPkg = readJsonFile(join(targetRoot, PACKAGE), PACKAGE);
+  const pluginDir = join(targetRoot, 'paseo-plugin');
+  const pluginPkg = readJsonFile(join(pluginDir, PACKAGE), PLUGIN_PACKAGE);
+  if (rootPkg.scripts && rootPkg.scripts.test) runNpmScriptIn(targetRoot, 'test', 'Root test');
   if (pluginPkg.scripts && pluginPkg.scripts.typecheck) runNpmScriptIn(pluginDir, 'typecheck', 'Plugin typecheck');
   if (pluginPkg.scripts && pluginPkg.scripts['build:check']) runNpmScriptIn(pluginDir, 'build:check', 'Plugin build:check');
   // G1-11 (dispatch 100-D): the real host-compile gate (--managed-install) is mandatory whenever
@@ -341,7 +504,21 @@ function release(input) {
   // Dispatch 65-E (C1): promote root CHANGELOG.md Unreleased -> vX.Y.Z (or validate an existing entry).
   prepareHistoryEdit(base, version, edits);
 
-  runReleaseChecks(base);
+  // R141 / AE-242A4-02: materialize the pending dual-package release tree and execute every
+  // mandatory pre-release gate against the REAL bytes about to be released.
+  installCleanupHooks();
+  let target = null;
+  try {
+    target = createTargetWorkspace(base, edits);
+    activeTarget = target;
+    const targetSnapshot = snapshotTargetTree(target.dir);
+    runReleaseChecks(target.dir);
+    verifyTargetTreeUnchanged(target.dir, targetSnapshot);
+  } finally {
+    activeTarget = null;
+    if (target) cleanupTargetWorkspace(target);
+  }
+
   const tree = createTree(base, edits);
   const message = 'Release ' + tag;
   const commit = git(['commit-tree', tree, '-p', base, '-m', message]);

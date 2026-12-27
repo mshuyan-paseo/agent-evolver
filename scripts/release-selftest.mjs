@@ -604,3 +604,67 @@ test('M01: --skip-checks never bypasses a failing check-requirements gate', (t) 
   assert.match(result.stderr, /--skip-checks is forbidden/);
   unchanged();
 });
+
+// --- AE-242A4-02: pre-release gates must execute against the real materialized target tree -----
+
+test('AE-242A4-02: pre-release gates inspect the target version tree (0.10.6) instead of stale base (0.10.5)', (t) => {
+  const { cwd, git, read, run } = fixture(t, { mainBranch: true });
+  // Stub check-docs.mjs asserts that every managed file in its checked target tree already
+  // carries the pending release version 0.10.6 (and CHANGELOG.md promoted Unreleased -> v0.10.6).
+  const gateScript = [
+    "import { readFileSync } from 'node:fs';",
+    "import { join } from 'node:path';",
+    "const pluginDir = process.argv[2] || process.cwd();",
+    "const rootDir = join(pluginDir, '..');",
+    "const rootPkg = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8'));",
+    "const pluginPkg = JSON.parse(readFileSync(join(pluginDir, 'package.json'), 'utf8'));",
+    "const manifest = JSON.parse(readFileSync(join(pluginDir, 'paseo-plugin.json'), 'utf8'));",
+    "const versionTs = readFileSync(join(pluginDir, 'shared', 'version.ts'), 'utf8');",
+    "const changelog = readFileSync(join(rootDir, 'CHANGELOG.md'), 'utf8');",
+    "const problems = [];",
+    "if (rootPkg.version !== '0.10.6') problems.push('rootPkg=' + rootPkg.version);",
+    "if (pluginPkg.version !== '0.10.6') problems.push('pluginPkg=' + pluginPkg.version);",
+    "if (!manifest.description.startsWith('v0.10.6 · ')) problems.push('manifest=' + manifest.description);",
+    "if (!versionTs.includes('pluginVersion = \"0.10.6\"')) problems.push('versionTs=' + versionTs.trim());",
+    "if (!/^## v0\\.10\\.6/m.test(changelog)) problems.push('changelog missing v0.10.6');",
+    "if (problems.length > 0) { console.error('STALE_BASE_TREE: ' + problems.join(', ')); process.exit(1); }",
+    "",
+  ].join('\n');
+  mkdirSync(join(cwd, 'paseo-plugin/scripts'), { recursive: true });
+  writeFileSync(join(cwd, 'paseo-plugin/scripts/check-docs.mjs'), gateScript);
+  git('add', '.');
+  git('commit', '-qm', 'Target-tree version assertion gate');
+
+  const ok = run('patch');
+  assert.equal(ok.status, 0, 'gate must see pending target version 0.10.6: ' + ok.stderr);
+  assert.equal(read('package.json').version, '0.10.6');
+  assert.equal(git('tag', '--list'), 'v0.10.6');
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('AE-242A4-02: target-tree gate failure aborts release cleanly without touching worktree or refs', (t) => {
+  const { cwd, git, read, run } = fixture(t, { mainBranch: true });
+  const gateScript = [
+    "import { readFileSync } from 'node:fs';",
+    "import { join } from 'node:path';",
+    "const pluginDir = process.argv[2] || process.cwd();",
+    "const pluginPkg = JSON.parse(readFileSync(join(pluginDir, 'package.json'), 'utf8'));",
+    "if (pluginPkg.version === '0.10.6') { console.error('TARGET_DRIFT_DETECTED_ON_0_10_6'); process.exit(1); }",
+    "",
+  ].join('\n');
+  mkdirSync(join(cwd, 'paseo-plugin/scripts'), { recursive: true });
+  writeFileSync(join(cwd, 'paseo-plugin/scripts/check-docs.mjs'), gateScript);
+  git('add', '.');
+  git('commit', '-qm', 'Version-sensitive negative gate');
+  const before = git('rev-parse', 'HEAD');
+  const beforeMain = git('rev-parse', 'refs/heads/main');
+
+  const bad = run('patch');
+  assert.notEqual(bad.status, 0, 'version-sensitive failure on target tree 0.10.6 must block release');
+  assert.match(bad.stderr, /TARGET_DRIFT_DETECTED_ON_0_10_6/);
+  assert.equal(git('rev-parse', 'HEAD'), before);
+  assert.equal(git('rev-parse', 'refs/heads/main'), beforeMain);
+  assert.equal(git('tag', '--list'), '');
+  assert.equal(git('status', '--porcelain'), '');
+  assert.equal(read('package.json').version, '0.10.5');
+});

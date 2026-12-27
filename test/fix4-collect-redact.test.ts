@@ -60,8 +60,9 @@ test("shared contract masks glpat-, github_pat_, xapp-, Basic and URL-embedded p
   assert.equal(out.includes("xapp-1-A0000000000"), false);
   assert.equal(out.includes("dXNlcjpwYXNzd29yZDEyMw=="), false);
   assert.equal(out.includes("superSecretUrlPass"), false);
-  // URL shape keeps scheme and username for display; only the password is masked.
-  assert.ok(out.includes("https://alice:<REDACTED:SECRET_"));
+  // R142 default-deny contract: masks the complete URL userinfo head (no plaintext username retained)
+  // while keeping scheme and host/path intact.
+  assert.ok(out.includes("https://<REDACTED:SECRET_"));
   assert.ok(out.includes("@example.com/repo.git"));
   assert.ok(out.includes("<REDACTED:SECRET_1>"));
 });
