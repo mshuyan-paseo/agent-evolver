@@ -321,46 +321,773 @@ function childOutput(
     });
   });
 }
-// R142 (AE-242A4-01/03): the promoted r15 shared master is the ONLY authority for
-// URL userinfo, JSON-carried credentials, VCS/TAB passwords and the 800-char final cap.
-// The former repo-local transport isolator, URL pre-stripper and sentinel restore table are
-// deliberately deleted: they hid password bytes from the master and refilled them after the cap.
+const URL_TOKEN_TERMINATOR = /[\s"<>\u2026]/;
+// Already-redacted URL tokens must pass through untouched so cleanDetail stays idempotent.
+// 240-G-r3必修-1: this is an anchored whole-token shape, never an unanchored "contains a
+// placeholder somewhere" exemption: raw userinfo/control gaps are always sanitized even when a
+// path, query or fragment contains a placeholder (for example `.../[REDACTED]`).
+const REDACTED_URL_MARK_SOURCE = String.raw`(?:\[邮箱已隐藏\]|\[REDACTED(?::[^\]\s]+)?\]|\[redacted\]|<(?:email|redacted|HOME|PATH|HOST_PATH|INTERNAL_HOST|IP|REDACTED:[^>\s]+)>|\[来源地址\])`;
+const TRUSTED_REDACTED_URL_TOKEN = new RegExp(
+  String.raw`^[A-Za-z][A-Za-z0-9+.-]*:[\/\\]*${REDACTED_URL_MARK_SOURCE}(?:@[A-Za-z0-9._~%\-\[\]:]+)?(?:[\/?#][^\s"<>\u2026]*)?$`,
+);
+const isTrustedRedactedUrlToken = (raw: string): boolean =>
+  !/[\t\r\n]/.test(raw) && TRUSTED_REDACTED_URL_TOKEN.test(raw);
+const URL_SCHEME_CONTROL_GAP = String.raw`[\t\r\n]*`;
+const urlSchemeWithControlGaps = (word: string): string =>
+  [...word].map((letter) => letter + URL_SCHEME_CONTROL_GAP).join("");
+const EMBEDDED_URL_START = new RegExp(
+  String.raw`(?<![A-Za-z0-9+._-])(?:(?:${urlSchemeWithControlGaps("http")}s?${URL_SCHEME_CONTROL_GAP}:|${urlSchemeWithControlGaps("ws")}s?${URL_SCHEME_CONTROL_GAP}:|${urlSchemeWithControlGaps("ftp")}:|${urlSchemeWithControlGaps("file")}:)[\/\\\t\r\n]*|(?:${urlSchemeWithControlGaps("ssh")}:|${urlSchemeWithControlGaps("git")}:)\/\/)`,
+  "gi",
+);
+
+// 240-G-r3修复引入R1: only continue across CR/LF while the break is genuinely inside an unclosed
+// userinfo/credential structure. A completed host (dot-labelled, bracketed IPv6), an already
+// closed userinfo (`@` in the prefix), or a numeric `:port` prefix never continues; nor does a
+// next line that starts with `@` (ordinary mention/e-mail continuation).
+function closedHostOrPortPrefix(authoritySoFar: string): boolean {
+  const compact = authoritySoFar.replace(/[\t\r\n]/g, "");
+  if (!compact) return false;
+  if (compact.includes("@") || compact.includes("]") || compact.includes(".")) return true;
+  const colon = compact.lastIndexOf(":");
+  if (colon < 0) return false;
+  const suffix = compact.slice(colon + 1);
+  return suffix.length > 0 && /^\d+$/.test(suffix);
+}
+
+function unclosedUserinfoPasswordPrefix(authoritySoFar: string): boolean {
+  const compact = authoritySoFar.replace(/[\t\r\n]/g, "");
+  if (!compact || compact.includes("@") || compact.includes("]") || compact.includes(".")) return false;
+  const colon = compact.lastIndexOf(":");
+  if (colon < 0) return false;
+  const suffix = compact.slice(colon + 1);
+  return suffix.length === 0 || !/^\d+$/.test(suffix);
+}
+
+function lineBreakContinuesUserinfo(value: string, pos: number, special: boolean, authoritySoFar: string): boolean {
+  let i = pos;
+  while (i < value.length && (value[i] === "\t" || value[i] === "\r" || value[i] === "\n")) i += 1;
+  // Never treat a next line beginning with @ as part of this URL (e.g. `https://host\n@alice`).
+  if (i >= value.length || value[i] === "@") return false;
+  let colonIndex = -1;
+  for (; i < value.length; i += 1) {
+    const ch = value[i]!;
+    if (ch === "\t" || ch === "\r" || ch === "\n") continue;
+    if (ch === "@") {
+      if (colonIndex >= 0) {
+        // `:80@example.com` / `:443@alice` style mention continuation is not userinfo.
+        const afterColon = value.slice(colonIndex + 1, i).replace(/[\t\r\n]/g, "");
+        if (afterColon.length > 0 && /^\d+$/.test(afterColon)) return false;
+        return !closedHostOrPortPrefix(authoritySoFar);
+      }
+      // Continuation has no colon: only a prefix already inside `user:partial-password` may join.
+      return unclosedUserinfoPasswordPrefix(authoritySoFar);
+    }
+    if (ch === "/" || ch === "?" || ch === "#" || (special && ch === "\\") || URL_TOKEN_TERMINATOR.test(ch)) return false;
+    if (ch === ":" && colonIndex < 0) colonIndex = i;
+  }
+  return false;
+}
+
+function scanUrlTokenEnd(value: string, start: number, special: boolean): number {
+  let i = start;
+  while (i < value.length) {
+    const ch = value[i]!;
+    if (ch === "\t") { i += 1; continue; }
+    if (ch === "\r" || ch === "\n") {
+      if (lineBreakContinuesUserinfo(value, i, special, value.slice(start, i))) { i += 1; continue; }
+      break;
+    }
+    if (ch === "/" || (special && ch === "\\") || ch === "?" || ch === "#") break;
+    if (URL_TOKEN_TERMINATOR.test(ch)) break;
+    i += 1;
+  }
+  while (i < value.length && !URL_TOKEN_TERMINATOR.test(value[i]!)) i += 1;
+  return i;
+}
+
+// 240-G-r4修复引入1: only fixed, well-known non-credential VCS transport usernames may be
+// preserved. Arbitrary usernames, service-account names or token-shaped values (`ghp_…`) are
+// never treated as ordinary transport shape.
+const TRANSPORT_USERNAMES = new Set(["git", "hg"]);
+const TRANSPORT_PROTOCOLS = /^(?:ssh|git|git\+ssh|ssh\+git):$/i;
+
+/** Raw authority userinfo for a whitelisted transport username, allowing an explicit empty
+ * password colon (`git:@`) only so it can be redacted to a stable placeholder instead of restored. */
+function transportRawUserinfo(raw: string): string | null {
+  const schemeEnd = raw.indexOf("://");
+  if (schemeEnd < 0) return null;
+  let authorityEnd = schemeEnd + 3;
+  while (authorityEnd < raw.length && !/[/?#]/.test(raw[authorityEnd]!)) authorityEnd += 1;
+  const rawAuthority = raw.slice(schemeEnd + 3, authorityEnd);
+  const at = rawAuthority.indexOf("@");
+  if (at <= 0 || rawAuthority.indexOf("@", at + 1) !== -1) return null;
+  const userinfo = rawAuthority.slice(0, at);
+  return /^(?:git|hg):?$/i.test(userinfo) ? userinfo : null;
+}
+
+const isTransportUsernameOnlyUrl = (url: URL, rawAddress?: string): boolean =>
+  TRANSPORT_PROTOCOLS.test(url.protocol) && TRANSPORT_USERNAMES.has(url.username.toLowerCase()) &&
+  !url.password && !url.search && !url.hash &&
+  (rawAddress === undefined || transportRawUserinfo(rawAddress) !== null);
+
+function sanitizeMatchedUrlToken(raw: string, preceding: string): string {
+  const suffix = trailingUrlSuffix(raw, preceding);
+  const address = raw.slice(0, raw.length - suffix.length);
+  try {
+    const url = new URL(address);
+    if ((!url.username && !url.password && !url.search && !url.hash) || isTransportUsernameOnlyUrl(url, address)) return raw;
+    url.username = url.password = url.search = url.hash = "";
+    return url.href + suffix;
+  } catch {
+    if (isTrustedRedactedUrlToken(address)) return raw;
+    // r15 emits angle private-network placeholders for ws/wss/ftp too. WHATWG cannot parse the
+    // placeholder host; keep the already-redacted token for AE's fragment strip/normalizer.
+    if (/^(?:wss?|ftp):\/\/(?:\[REDACTED\]@|<redacted>@)(?:<INTERNAL_HOST>|<IP>)/i.test(address)) return raw;
+    return "[来源地址]" + suffix;
+  }
+}
+
+/** Trailing punctuation belongs to the sentence, except a `]` closing a redaction placeholder. */
+function trailingUrlSuffix(raw: string, preceding: string): string {
+  const closingQuote = preceding === "'" ? raw.lastIndexOf("'") : -1;
+  if (closingQuote >= 0 && /^[,;:.)\]]*$/.test(raw.slice(closingQuote + 1))) return raw.slice(closingQuote);
+  const protectedPlaceholder = /(?:\[(?:邮箱已隐藏|REDACTED(?::[^\]\s]+)?|redacted|来源地址)\]|<(?:email|redacted|HOME|PATH|HOST_PATH|INTERNAL_HOST|IP|REDACTED:[^>\s]+)>)(?=[,;:.)\]]*$)/.exec(raw);
+  const protectedEnd = protectedPlaceholder ? protectedPlaceholder.index + protectedPlaceholder[0].length : -1;
+  let suffixStart = raw.length;
+  while (suffixStart > 0) {
+    const ch = raw[suffixStart - 1]!;
+    if (!",;:.)]".includes(ch)) break;
+    if (ch === "]" && suffixStart === protectedEnd) break;
+    suffixStart -= 1;
+  }
+  return raw.slice(suffixStart);
+}
+
+function sanitizeEmbeddedUrls(value: string): string {
+  let out = "";
+  let last = 0;
+  EMBEDDED_URL_START.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = EMBEDDED_URL_START.exec(value))) {
+    const start = match.index;
+    if (start < last) continue;
+    const prefix = match[0];
+    const special = /^(?:https?|wss?|ftp|file):/i.test(prefix.replace(/[\t\r\n]/g, ""));
+    const end = scanUrlTokenEnd(value, start + prefix.length, special);
+    const raw = value.slice(start, end);
+    EMBEDDED_URL_START.lastIndex = end;
+    out += value.slice(last, start);
+    const legacyCanonical = /^(?:https?|ssh|git|file):\/\/$/i.test(prefix) && !/[\t\r\n]/.test(raw);
+    out += legacyCanonical || isTrustedRedactedUrlToken(raw)
+      ? raw : sanitizeMatchedUrlToken(raw, start > 0 ? value[start - 1]! : "");
+    last = end;
+  }
+  out += value.slice(last);
+  return out;
+}
+
+// 240-G-qwen r2 必修-2/B/C/D/E + 修复引入F2: the transport URL pipeline no longer shields a username
+// slice and guesses whether the shared master left the body unchanged. Every ssh/git/git+ssh/ssh+git
+// token is explicitly parsed (scheme / userinfo class / host / port / path / query / fragment), its
+// deterministic idempotent terminal is computed UP FRONT, and the raw token is swapped for an inert
+// pure-ASCII sentinel so the shared master only redacts the surrounding prose (never swallowing the
+// tail after [路径已隐藏]). The terminal is restored in place afterwards. Private hosts hide
+// host+port+path+query+fragment; public hosts strip non-whitelist userinfo and independently redact
+// path secrets. Terminals are re-detected on the second pass and preserved byte-for-byte.
+type TransportUserinfoClass = "whitelist" | "emptyColon" | "alias" | "password" | "none";
+interface ParsedTransport {
+  scheme: string; cat: TransportUserinfoClass; username: string;
+  host: string; port: string; path: string; query: string; fragment: string;
+  isPrivate: boolean; placeholder: string;
+}
+
+function isPrivateIpv4Octets(a: number, b: number, c: number, d: number): boolean {
+  void c;
+  void d;
+  return (
+    a === 0 ||                                // 0.0.0.0/8 unspecified / this network
+    a === 10 ||                               // 10.0.0.0/8 RFC 1918
+    (a === 100 && b >= 64 && b <= 127) ||     // 100.64.0.0/10 RFC 6598 shared/CGNAT
+    a === 127 ||                              // 127.0.0.0/8 loopback
+    (a === 169 && b === 254) ||               // 169.254.0.0/16 link-local / cloud metadata
+    (a === 172 && b >= 16 && b <= 31) ||      // 172.16.0.0/12 RFC 1918
+    (a === 192 && b === 168)                  // 192.168.0.0/16 RFC 1918
+  );
+}
+
+/** Parse standard 4-octet or WHATWG/inet_aton non-canonical IPv4 (shorthand/octal/hex/single-int). */
+function parseTransportIpv4(stripped: string): [number, number, number, number] | null {
+  const parts = stripped.split(".");
+  if (parts.length < 1 || parts.length > 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (part.length === 0) return null;
+    let val: number;
+    if (/^0[xX][0-9A-Fa-f]+$/.test(part)) {
+      val = Number.parseInt(part.slice(2), 16);
+    } else if (/^0[0-7]+$/.test(part)) {
+      val = Number.parseInt(part, 8);
+    } else if (/^(?:0|[1-9][0-9]*)$/.test(part)) {
+      val = Number.parseInt(part, 10);
+    } else {
+      return null;
+    }
+    if (!Number.isSafeInteger(val) || val < 0) return null;
+    nums.push(val);
+  }
+  const lastIdx = nums.length - 1;
+  for (let i = 0; i < lastIdx; i += 1) {
+    if (nums[i]! > 255) return null;
+  }
+  const maxLast = 256 ** (5 - nums.length);
+  if (nums[lastIdx]! >= maxLast) return null;
+  let ipv4 = nums[lastIdx]!;
+  for (let i = 0; i < lastIdx; i += 1) {
+    ipv4 += nums[i]! * (256 ** (3 - i));
+  }
+  return [(ipv4 >>> 24) & 0xff, (ipv4 >>> 16) & 0xff, (ipv4 >>> 8) & 0xff, ipv4 & 0xff];
+}
+
+function parseIpv6HextetSide(side: string, allowIpv4Tail: boolean): number[] | null {
+  if (side === "") return [];
+  const pieces = side.split(":");
+  const out: number[] = [];
+  for (let i = 0; i < pieces.length; i += 1) {
+    const piece = pieces[i]!;
+    if (piece.length === 0) return null;
+    if (allowIpv4Tail && i === pieces.length - 1 && piece.includes(".")) {
+      const octets = piece.split(".");
+      if (octets.length !== 4) return null;
+      const vals: number[] = [];
+      for (const octet of octets) {
+        if (!/^(?:0|[1-9][0-9]{0,2})$/.test(octet)) return null;
+        const n = Number(octet);
+        if (n > 255) return null;
+        vals.push(n);
+      }
+      out.push((vals[0]! << 8) | vals[1]!);
+      out.push((vals[2]! << 8) | vals[3]!);
+    } else {
+      if (!/^[0-9A-Fa-f]{1,4}$/.test(piece)) return null;
+      out.push(Number.parseInt(piece, 16));
+    }
+  }
+  return out;
+}
+
+/** Deterministic RFC 4291 8-hextet IPv6 expansion (supports `::`, leading zeros, dotted/hex IPv4-mapped). */
+function parseIpv6Hextets(raw: string): Uint16Array | null {
+  if (raw.length === 0) return null;
+  const split = raw.split("::");
+  if (split.length > 2) return null;
+  const out = new Uint16Array(8);
+  if (split.length === 2) {
+    const left = parseIpv6HextetSide(split[0]!, false);
+    const right = parseIpv6HextetSide(split[1]!, true);
+    if (left === null || right === null || left.length + right.length >= 8) return null;
+    for (let i = 0; i < left.length; i += 1) out[i] = left[i]!;
+    const rightOffset = 8 - right.length;
+    for (let i = 0; i < right.length; i += 1) out[rightOffset + i] = right[i]!;
+    return out;
+  }
+  const full = parseIpv6HextetSide(raw, true);
+  if (full === null || full.length !== 8) return null;
+  for (let i = 0; i < 8; i += 1) out[i] = full[i]!;
+  return out;
+}
+
+function isPrivateIpv6Hextets(h: Uint16Array): boolean {
+  const zero0to4 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
+  // Unspecified :: and loopback ::1 (any compressed/expanded/zero-padded representation).
+  if (zero0to4 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true;
+  // IPv4-mapped ::ffff:0:0/96 (both dotted ::ffff:10.0.0.1 and hex ::ffff:a00:1 / 0:0:0:0:0:ffff:a00:1).
+  if (zero0to4 && h[5] === 0xffff) {
+    return isPrivateIpv4Octets(h[6]! >>> 8, h[6]! & 0xff, h[7]! >>> 8, h[7]! & 0xff);
+  }
+  // IPv4-translated ::ffff:0:0:0/96 and deprecated IPv4-compatible ::a.b.c.d.
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && ((h[4] === 0xffff && h[5] === 0) || (h[4] === 0 && h[5] === 0))) {
+    return isPrivateIpv4Octets(h[6]! >>> 8, h[6]! & 0xff, h[7]! >>> 8, h[7]! & 0xff);
+  }
+  if ((h[0]! & 0xfe00) === 0xfc00) return true; // ULA fc00::/7
+  if ((h[0]! & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
+  if ((h[0]! & 0xffc0) === 0xfec0) return true; // deprecated site-local fec0::/10
+  return false;
+}
+
+/**
+ * 240-G-neon r3/r4 必修3: normalized transport host classifier. Strips any trailing colon/port
+ * suffix (empty, non-numeric or multi-colon) from non-bracket hosts, safely percent-decodes ASCII
+ * escapes (e.g. `%2E` trailing/interior dots, `%67` host letters; malformed `%` fails closed),
+ * strips trailing FQDN dots, expands bracketed IPv6 into 8 16-bit hextets (dotted & hex
+ * IPv4-mapped, expanded loopback, unspecified, ULA, link-local, deprecated site-local), parses
+ * standard and WHATWG/inet_aton IPv4, and fails closed on malformed/placeholder hosts.
+ */
+function classifyTransportHost(host: string): { isPrivate: boolean; placeholder: string } {
+  if (host.startsWith("[")) {
+    const close = host.lastIndexOf("]");
+    const inner = close > 0 ? host.slice(1, close) : host.slice(1);
+    const ipv6 = inner.split("%")[0]!; // strip RFC 6874 zone-id (%25eth0 / %eth0)
+    const hextets = parseIpv6Hextets(ipv6);
+    if (hextets === null) return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
+    const priv = isPrivateIpv6Hextets(hextets);
+    return { isPrivate: priv, placeholder: priv ? "<INTERNAL_HOST>" : "" };
+  }
+  if (host.includes("<") || host.includes(">")) {
+    return { isPrivate: true, placeholder: host.startsWith("<IP>") ? "<IP>" : "<INTERNAL_HOST>" };
+  }
+  const firstColon = host.indexOf(":");
+  let candidate = firstColon >= 0 ? host.slice(0, firstColon) : host;
+  if (candidate.includes("%")) {
+    try {
+      candidate = decodeURIComponent(candidate);
+    } catch {
+      return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
+    }
+    const decodedColon = candidate.indexOf(":");
+    if (decodedColon >= 0) candidate = candidate.slice(0, decodedColon);
+  }
+  const stripped = candidate.replace(/\.+$/, "");
+  if (!stripped) return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
+  const ipv4 = parseTransportIpv4(stripped);
+  if (ipv4 !== null) {
+    if (isPrivateIpv4Octets(ipv4[0], ipv4[1], ipv4[2], ipv4[3])) {
+      return { isPrivate: true, placeholder: "<IP>" };
+    }
+    if (!stripped.includes(".")) return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
+    return { isPrivate: false, placeholder: "" };
+  }
+  // All-numeric / hex-like dotted host that failed IPv4 parsing (e.g. invalid octal 0178.0.0.1 or
+  // 5-part 1.2.3.4.5) cannot be a public DNS TLD; fail closed as private IP.
+  const dotParts = stripped.split(".");
+  if (dotParts.every((p) => /^(?:0[xX][0-9A-Fa-f]*|[0-9]+)$/.test(p))) {
+    return { isPrivate: true, placeholder: "<IP>" };
+  }
+  const lower = stripped.toLowerCase();
+  if (lower === "localhost") return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
+  if (/\.(?:internal|local|localhost|corp|lan)$/.test(lower)) return { isPrivate: true, placeholder: "<INTERNAL_HOST>" };
+  if (!stripped.includes(".")) return { isPrivate: true, placeholder: "<INTERNAL_HOST>" }; // dotless internal short host
+  return { isPrivate: false, placeholder: "" };
+}
+
+function parseTransportToken(address: string): ParsedTransport {
+  const schemeEnd = address.indexOf("://");
+  const scheme = address.slice(0, schemeEnd);
+  const rest = address.slice(schemeEnd + 3);
+  let authEnd = 0;
+  while (authEnd < rest.length && !/[/?#]/.test(rest[authEnd]!)) authEnd += 1;
+  const authority = rest.slice(0, authEnd);
+  let path = rest.slice(authEnd);
+  let query = "";
+  let fragment = "";
+  const h = path.indexOf("#");
+  if (h >= 0) { fragment = path.slice(h); path = path.slice(0, h); }
+  const q = path.indexOf("?");
+  if (q >= 0) { query = path.slice(q); path = path.slice(0, q); }
+  const lastAt = authority.lastIndexOf("@");
+  const userinfo = lastAt >= 0 ? authority.slice(0, lastAt) : null;
+  const hostport = lastAt >= 0 ? authority.slice(lastAt + 1) : authority;
+  let host = hostport;
+  let port = "";
+  if (hostport.startsWith("[")) {
+    const close = hostport.indexOf("]");
+    if (close >= 0) {
+      host = hostport.slice(0, close + 1);
+      const after = hostport.slice(close + 1);
+      if (/^:\d+$/.test(after)) port = after;
+    }
+  } else {
+    const colon = hostport.lastIndexOf(":");
+    if (colon >= 0 && /^\d+$/.test(hostport.slice(colon + 1))) {
+      host = hostport.slice(0, colon);
+      port = hostport.slice(colon);
+    }
+  }
+  let cat: TransportUserinfoClass;
+  let username = "";
+  if (userinfo === null || userinfo.length === 0) {
+    cat = "none";
+  } else {
+    const colon = userinfo.indexOf(":");
+    if (colon < 0) {
+      username = userinfo;
+      cat = /^(?:git|hg)$/i.test(userinfo) ? "whitelist" : "alias";
+    } else {
+      username = userinfo.slice(0, colon);
+      cat = userinfo.slice(colon + 1).length === 0 ? "emptyColon" : "password";
+    }
+  }
+  const { isPrivate, placeholder } = classifyTransportHost(host);
+  return { scheme, cat, username, host, port, path, query, fragment, isPrivate, placeholder };
+}
+
+/** Independently redact secrets (tokens/e-mails) inside a PUBLIC transport path, segment by segment,
+ * so an embedded e-mail/token is masked without the shared e-mail stage folding the host+path prefix
+ * into a single address local-part. Placeholders are atomic, so the result is idempotent. */
+function redactPublicTransportPath(path: string): string {
+  if (!path) return "";
+  return path.split("/").map((segment) => redactPrivateText(segment, {
+    mode: "all", homeDirs: [], redactEmails: true, emailPlaceholder: EMAIL_PLACEHOLDER,
+    network: TRANSPORT_NETWORK_POLICY,
+  })).join("/");
+}
+
+function transportTerminal(p: ParsedTransport): string {
+  if (p.isPrivate) {
+    const at = p.cat === "whitelist" || p.cat === "alias" || p.cat === "password" ? "[REDACTED]@" : "";
+    const hasContent = p.path.length > 0 || p.query.length > 0 || p.fragment.length > 0;
+    return `${p.scheme}://${at}${p.placeholder}${hasContent ? "[路径已隐藏]" : ""}`;
+  }
+  const keptUser = p.cat === "whitelist" ? `${p.username}@` : "";
+  return `${p.scheme}://${keptUser}${p.host}${p.port}${redactPublicTransportPath(p.path)}`;
+}
+
+/** Trailing sentence punctuation for a transport token, but never the `]` that closes a bracketed
+ * IPv6 host (which is structural, not sentence punctuation, when no path follows). */
+function transportTrailingSuffix(token: string): string {
+  const schemeEnd = token.indexOf("://");
+  let authEnd = schemeEnd + 3;
+  while (authEnd < token.length && !/[/?#]/.test(token[authEnd]!)) authEnd += 1;
+  const authority = token.slice(schemeEnd + 3, authEnd);
+  const lastAt = authority.lastIndexOf("@");
+  const hostport = lastAt >= 0 ? authority.slice(lastAt + 1) : authority;
+  const hasBracketHost = hostport.startsWith("[");
+  let end = token.length;
+  while (end > 0) {
+    const ch = token[end - 1]!;
+    if (!",;:.)]".includes(ch)) break;
+    if (ch === "]" && (hasBracketHost || /\[[^\[\]\s]+\]$/.test(token.slice(0, end)))) break;
+    end -= 1;
+  }
+  return token.slice(end);
+}
+
+/** True when the authority is a complete credential-less host (dotted name / IPv4 / bracketed IPv6 /
+ * localhost / already-redacted network placeholder), not a bare unclosed username such as
+ * `CANARYUSER` whose password may sit on the next line. */
+function isCompleteHostAuthority(authority: string): boolean {
+  if (authority.includes("@")) return false;
+  let host = authority;
+  const colon = authority.lastIndexOf(":");
+  if (colon >= 0 && /^\d{1,5}$/.test(authority.slice(colon + 1))) {
+    const port = Number(authority.slice(colon + 1));
+    if (port >= 1 && port <= 65535) host = authority.slice(0, colon);
+  }
+  const stripped = host.endsWith(".") ? host.slice(0, -1) : host;
+  if (stripped === "<INTERNAL_HOST>" || stripped === "<IP>") return true;
+  if (host.startsWith("[")) return true;
+  if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(stripped)) return true;
+  if (stripped.toLowerCase() === "localhost") return true;
+  return /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/.test(stripped);
+}
+
+// 240-G-neon r4 可选1: Unicode invisible format/zero-width characters that JS `/\s/u` does not
+// classify as whitespace (e.g. U+200B ZWSP, U+180E MVS); strip them when testing whether a
+// line-ending special-scheme URL authority is complete so R98 cannot merge across `\n` to `@mention`.
+const INVISIBLE_LINE_END_FORMAT_RE = /[\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]+$/;
+
+/** Pick a 1-char non-WHATWG-ignored whitespace boundary not present in `text` to stop R98's
+ * WHATWG LF-stripper from merging a credential-less authority-only URL line with the next line's
+ * `@mention`/e-mail, WITHOUT ever bypassing R98 redaction for the URL itself (240-G-neon r3 必修1). */
+function chooseLineBoundaryGuard(text: string): string {
+  for (const ch of ["\f", "\v", "\u2028", "\u2029"]) {
+    if (!text.includes(ch)) return ch;
+  }
+  let idx = 0;
+  while (text.includes(` \uE102${idx}`)) idx += 1;
+  return ` \uE102${idx}`;
+}
+
+
+// R142 r8 (家-pc 独立终审 #2/#3/#4): ONE-WAY layered AE policy.
+//   command/spawn + known-source labels -> boundary guard / safe transport annotations
+//   -> promoted r15 credential+network master on original bytes (NO maxLength here)
+//   -> AE post-policy: private hosts/paths, public terminals, canonical URLs, URL fragments
+//   -> absolute final 800-char cap. There is no credential sentinel/restore table and nothing
+//      can expand or rewrite the terminal after the cap.
+const POST_TRANSPORT_TOKEN_RE = /(?<![A-Za-z0-9+._-])(?:git\+ssh|ssh\+git|ssh|git):\/\/(?:<INTERNAL_HOST>|<IP>|[^\s"'<>\u2026])+/gi;
+const LEGIT_TRANSPORT_TERMINAL = /^(?:git\+ssh|ssh\+git|ssh|git):\/\/(?:\[REDACTED\]@)?(?:<INTERNAL_HOST>|<IP>)(?:\[路径已隐藏\])?$/i;
+const LEGIT_TRANSPORT_TOKEN_FULL = /^(?:git\+ssh|ssh\+git|ssh|git):\/\/(?:\[REDACTED\]@)?(?:<INTERNAL_HOST>|<IP>)(?:\[路径已隐藏\])?[,;:.)\]]*$/i;
+
+function capCleanDetailFinal(text: string): string {
+  if (text.length <= 800) return text.trim();
+  let end = 799; // append counted ellipsis inside 800
+  const prefix = text.slice(0, end);
+  // Only back off when the 799-char boundary actually slices through a redaction placeholder
+  // (never back off to an ordinary JSON array `[` at index 0).
+  const torn = /(?:\[[^\]\s]{0,24}|<[^>\s]{0,24})$/.exec(prefix);
+  if (torn && /^(?:\[(?:R|r|邮|路|来)|<(?:I|H|P|e|r|R))/.test(torn[0])) {
+    end = torn.index;
+  }
+  return (text.slice(0, end) + "…").trim();
+}
 
 export function cleanDetail(value: string, sources: (string | undefined)[] = []): string {
+  // ---- 1. Error-detail semantics + configured remote literal labels (no credential parsing) ----
   const variants = new Set<string>();
   for (const source of sources) {
-    if (!source || source.length < 3) continue;
-    // Filesystem sources are handled whole-span by the master's homeDirs/path policy below;
-    // only configured remote URL literals use the legacy literal label.
-    if (!REMOTE_URL.test(source)) continue;
+    if (!source || source.length < 3 || !REMOTE_URL.test(source)) continue;
     variants.add(source);
     try {
       const withoutAuth = new URL(source);
       withoutAuth.username = withoutAuth.password = withoutAuth.search = withoutAuth.hash = "";
       variants.add(withoutAuth.href);
-    } catch { /* The literal source is still redacted. */ }
+    } catch { /* literal source still redacted */ }
   }
   const pattern = [...variants].sort((a, b) => b.length - a.length).map((source) => source.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&")).join("|");
   const known = pattern ? new RegExp(pattern, IS_WINDOWS ? "gi" : "g") : null;
-  // Error-detail semantics only: the spawning command line is never surfaced. Every other byte is
-  // passed verbatim to the promoted master: no repo-local URL/TAB/JSON pre-parser or restore table.
-  let out = value.split(/\r?\n/).map((line) => (/command failed:|\bspawn(?:sync)?(?:\s+|\s*\()/i.test(line) ? "子进程执行失败" : line)).join("\n");
-  if (known) out = out.replace(known, "[来源地址]");
-  // Legacy SCP-remote label only. Do not consume URL authority userinfo followed by `:port`
-  // (the negative lookbehind excludes `scheme://user@host:port`); those bytes belong to r15.
-  out = out.replace(/(?<![\/\w.+%:-])[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi, "[来源地址]");
+  // Presentation boundary for legacy quoted-query diagnostics: canonicalize ONLY the specific
+  // credentialed http(s)/ws(s)/ftp URL token carrying an apostrophe in its query so r15 does not
+  // eat the surrounding prose's closing single quote; NEVER skip redactPrivateText for the text.
+  const presentationValue = value.replace(
+    /(?:https?|wss?|ftp):\/\/[^\s/'"]+:[^\s/'"]+@[^\s'",]+\?(?:(?!(?:https?|wss?|ftp):\/\/)[^\s<>])*?(?=\s|$|[),.;:](?:\s|$)|,(?:https?|wss?|ftp):\/\/|'(?:[,;:.)\]]*(?:\s|$)))/gi,
+    (tok: string, offset: number, full: string) => sanitizeMatchedUrlToken(tok, offset > 0 ? full[offset - 1]! : ""),
+  );
+  let base = presentationValue.split(/\r?\n/).map((line) => (/command failed:|\bspawn(?:sync)?(?:\s+|\s*\()/i.test(line) ? "子进程执行失败" : line)).join("\n");
+  if (known) base = base.replace(known, "[来源地址]");
+  // Cross-line transport passwords: r15 recognises HTTPS userinfo across LF but not the VCS
+  // schemes. Join only an unclosed credential split (no @ before the break; next line ends @),
+  // never the ordinary newline @mention/whitelist shapes; r15 then sanitizes the full form raw.
+  base = base.replace(/((?:git\+ssh|ssh\+git|ssh|git):\/\/[^\s@]+)\n(?=[^\s@]+@)/gi, "$1");
+  // AE legacy label for standalone SCP/e-mail:port forms, before r15 can reclassify them as mail.
+  base = base.replace(/(?<![\/\w.+%:-])[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi, "[来源地址]");
+  // r15's path recognizer misreads the empty port in IPv4 `10.0.0.1:/path` as a drive prefix and
+  // eats the last host digit. A transient inert char after the colon (absent from input) keeps
+  // r15 processing the full credential/network and is removed immediately after its pass.
+  const portGuard = String.fromCharCode((() => { for (let c = 0xe210; c <= 0xf8ff; c += 1) if (!base.includes(String.fromCharCode(c))) return c; return 0xe210; })());
+  base = base.replace(/(\b(?:\d{1,3}\.){3}\d{1,3}):\/(?!\/)/g, "$1:" + portGuard + "/");
+  // r15 handles ordinary %2E host escapes, but `%67itlab.internal` is misread as `%<HOST><PATH>`.
+  // Normalize only percent-encoded bytes inside the transport authority host before r15; raw
+  // userinfo is untouched and still flows through the master. AE's validated classifier then
+  // decides public/private exactly as in e47.
+  base = base.replace(/(?:git\+ssh|ssh\+git|ssh|git):\/\/[^\s"'<>]+/gi, (token) => {
+    const sep = token.indexOf("://");
+    const start = sep + 3;
+    let end = start;
+    while (end < token.length && !/[/?\uE100\uE101]/.test(token[end]!)) end += 1;
+    const authority = token.slice(start, end);
+    const at = Math.max(authority.lastIndexOf("@"), -1);
+    if (at < 0) return token;
+    let hostStart = start;
+    if (authority.startsWith("[")) {
+      const close = authority.indexOf("]");
+      if (close < 0) return token;
+    } else {
+      const hostSegment = authority.slice(at + 1);
+      const colon = hostSegment.indexOf(":");
+      const hostOnly = colon >= 0 ? hostSegment.slice(0, colon) : hostSegment;
+      if (!hostOnly.includes("%")) return token;
+      const decoded = hostOnly.replace(/%([0-9A-Fa-f]{2})/g, (_m, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+      const suffix = token.slice(start + at + 1 + hostOnly.length);
+      return token.slice(0, start + at + 1) + decoded + suffix;
+    }
+    void hostStart;
+    return token;
+  });
+  // Legacy presentation for a port-bearing URL followed by invisible format chars before a
+  // newline @mention: canonicalize to the source label before r15 can fold the next line.
+  base = base.replace(/(?<![A-Za-z0-9+._-])https?:\/\/[^\s"'<>/?#@]+:\d+[\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]+(?=\n@)/gi, "[来源地址]");
+  // r15's full funnel handles authority schemes, but its file:// path recognizer swallows
+  // authority-bearing `file://user:pass@host/...` (and re-run `file://[REDACTED]@host/...`).
+  // Route authority-bearing file URLs through an absent mixed-case HTTP alias so r15 sanitizes
+  // credentials/network on the original bytes and stays strictly idempotent; plain `file:///path`
+  // without `@host` stays on r15's path redactor untouched.
+  let fileSchemeGuard: string | null = null;
+  const FILE_AUTH_RE = /\bfile:\/\/(?=[^\n]*@[A-Za-z0-9.<>\[\]_:-]+(?:[/?#\[]|\s|$))/gi;
+  if (FILE_AUTH_RE.test(base)) {
+    FILE_AUTH_RE.lastIndex = 0;
+    fileSchemeGuard = ["HTTP", "HtTp", "HTtp", "hTtp", "HttP", "httP"].find((candidate) => !base.includes(candidate + "://")) ?? "HTTP";
+    base = base.replace(FILE_AUTH_RE, fileSchemeGuard + "://");
+  }
+  const rawForMarkers = base;
+
+  // ---- 2a. Restore narrow non-secret transport preservation: fixed git@/hg@ and explicit
+  // empty-password git:@/hg:@ only (never arbitrary usernames/tokens or git:pass@). r15 sees a
+  // unique absent `<REDACTED:AEKEEP...>@` tag (never a generic `<redacted>@` that could collide
+  // with input text), and original bytes are restored right after. ----
+  const annotations: string[] = [];
+  const usedCodes = new Set<number>([...base].map((ch) => ch.charCodeAt(0)));
+  const pickCode = (from: number): number => { for (let c = from; c <= 0xf8ff; c += 1) if (!usedCodes.has(c)) { usedCodes.add(c); return c; } throw new Error("no free annotation code"); };
+  const annStart = String.fromCharCode(pickCode(0xe200));
+  const annEnd = String.fromCharCode(pickCode(0xe201));
+  const annotate = (prefix: string): string => { const token = annStart + annotations.length.toString(36) + annEnd; annotations.push(prefix); return token; };
+  let keepIdx = 0;
+  while (base.includes(`AEKEEP${keepIdx}_`)) keepIdx += 1;
+  const kp = `AEKEEP${keepIdx}_`;
+  const keepTags = {
+    empty: `<REDACTED:${kp}E>`,
+    git: `<REDACTED:${kp}g>`,
+    hg: `<REDACTED:${kp}h>`,
+    GIT: `<REDACTED:${kp}G>`,
+    HG: `<REDACTED:${kp}H>`,
+  };
+  const insertedKeepTags = new Set<keyof typeof keepTags>();
+  let stamped = base.replace(/(?<![A-Za-z0-9+._-])((?:git\+ssh|ssh\+git|ssh|git):\/\/)(git|hg)(:?)@(?=[A-Za-z0-9\[])/gi, (_match, prefix: string, user: string, colon: string) => {
+    if (colon) { insertedKeepTags.add("empty"); return prefix + keepTags.empty + "@"; }
+    if (user === "git") { insertedKeepTags.add("git"); return prefix + keepTags.git + "@"; }
+    if (user === "hg") { insertedKeepTags.add("hg"); return prefix + keepTags.hg + "@"; }
+    if (user.toUpperCase() === "HG") { insertedKeepTags.add("HG"); return prefix + keepTags.HG + "@"; }
+    insertedKeepTags.add("GIT"); return prefix + keepTags.GIT + "@";
+  });
+  // Already-final standalone AE private terminals are idempotent placeholders, not raw credentials.
+  // Require a clean token boundary so forged suffixes like `[路径已隐藏]/extra/private` still pass
+  // through r15 and post-policy redaction.
+  stamped = stamped.replace(
+    /(?:git\+ssh|ssh\+git|ssh|git):\/\/(?:\[REDACTED\]@)?(?:<INTERNAL_HOST>|<IP>)(?:\[路径已隐藏\])?(?=$|[\s"'<>\u2026,;:.)\]])/gi,
+    (match) => annotate(match),
+  );
+  // Final-token annotations are ONLY populated AFTER r15 has redacted the input (never pre-r15),
+  // preventing forged `ws://[REDACTED]@.../secret` inputs from bypassing redaction.
+  const finalAnnotations: string[] = [];
+  const protectEmittedPrivateNonTransport = (token: string): string => {
+    const suffix = transportTrailingSuffix(token);
+    const address = token.slice(0, token.length - suffix.length);
+    const sep = address.indexOf("://");
+    const scheme = address.slice(0, sep);
+    const rest = address.slice(sep + 3);
+    const hasRedacted = rest.startsWith("[REDACTED]@") || rest.startsWith("<redacted>@");
+    const afterAt = hasRedacted ? rest.slice(rest.indexOf("@") + 1) : rest;
+    const hostPlaceholder = afterAt.startsWith("<IP>") ? "<IP>" : "<INTERNAL_HOST>";
+    const tail = afterAt.slice(hostPlaceholder.length);
+    const normalized = `${scheme}://${hasRedacted ? "[REDACTED]@" : ""}${hostPlaceholder}${tail.length > 0 ? "[路径已隐藏]" : ""}`;
+    const placeholder = annStart + "f" + finalAnnotations.length.toString(36) + annEnd;
+    finalAnnotations.push(normalized + suffix);
+    return placeholder;
+  };
+
+  // Record already-clean public non-HTTP `[REDACTED]@` URLs (strictly no query/fragment and
+  // provably public host) WITHOUT ever hiding them from r15; Step 4b uses this set only to avoid
+  // stripping a preexisting clean `[REDACTED]@` token while still stripping freshly redacted URLs.
+  const preexistingTrustedNonHttp = new Set<string>();
+  for (const m of base.matchAll(/(?<![A-Za-z0-9+._-])(?:wss?|ftp|file):\/\/\[REDACTED\]@([^\s"'<>\u2026/?#]+)(?:\/[^\s"'<>\u2026?#]*)?(?=$|[\s"'<>\u2026,;:.)\]])/gi)) {
+    const token = m[0];
+    const hostpart = m[1]!;
+    if (!classifyTransportHost(hostpart).isPrivate) preexistingTrustedNonHttp.add(token);
+  }
+
+  // ---- 2b. Credential-less complete-host line end guard: stop r15 LF merging next-line @mention.
+  // The guard is an ordinary non-WHATWG-ignored whitespace char absent from input, removed later. ----
+  let boundaryGuard: string | null = null;
+  if (stamped.includes("\n")) {
+    const candidate = chooseLineBoundaryGuard(stamped);
+    let guarded = false;
+    stamped = stamped.replace(/(?<![A-Za-z0-9+._-])(?:https?|wss?|ftp|file):\/\/((?:<INTERNAL_HOST>|<IP>|[^\s"'<>\u2026/?#@])+)(?=\n)/gi, (match, authority: string) => {
+      if (!isCompleteHostAuthority(authority.replace(INVISIBLE_LINE_END_FORMAT_RE, ""))) return match;
+      guarded = true;
+      return match + candidate;
+    });
+    if (guarded) boundaryGuard = candidate;
+  }
+
+  // ---- 3. Promoted r15 on the original bytes: full credentials + declared network, NO cap ----
   const pathSources = sources.filter((source): source is string => Boolean(source && source.trim().length >= 3 && !REMOTE_URL.test(source) && !SCP_SOURCE.test(source)));
-  return redactPrivateText(out, {
+  const HOME_MARK = "\uE100";
+  const OTHER_MARK = "\uE101";
+  let out = redactPrivateText(stamped, {
     mode: "all",
     homeDirs: pathSources,
-    placeholder: "<PATH>",
-    homePlaceholder: pathSources.length > 0 ? "[来源地址]" : "<HOME>",
+    placeholder: OTHER_MARK,
+    homePlaceholder: HOME_MARK,
     redactEmails: true,
     emailPlaceholder: EMAIL_PLACEHOLDER,
     network: TRANSPORT_NETWORK_POLICY,
-    maxLength: 800,
-    truncationMarker: "…",
-  }).trim();
+  });
+  if (boundaryGuard !== null) out = out.split(boundaryGuard).join("");
+  if (insertedKeepTags.has("empty")) out = out.split(keepTags.empty + "@").join("git:@");
+  if (insertedKeepTags.has("git")) out = out.split(keepTags.git + "@").join("git@");
+  if (insertedKeepTags.has("hg")) out = out.split(keepTags.hg + "@").join("hg@");
+  if (insertedKeepTags.has("GIT")) out = out.split(keepTags.GIT + "@").join("GIT@");
+  if (insertedKeepTags.has("HG")) out = out.split(keepTags.HG + "@").join("HG@");
+  for (let i = 0; i < annotations.length; i += 1) out = out.split(annStart + i.toString(36) + annEnd).join(annotations[i]!);
+  out = out.split(portGuard).join("");
+  if (fileSchemeGuard !== null) out = out.split(fileSchemeGuard + "://").join("file://");
+  // Normalize r15-emitted private ws/wss/ftp/file URLs (hiding private paths/query/fragment)
+  // and keep them opaque through WHATWG canonicalization so they stay idempotent without
+  // ever exempting untrusted pre-r15 inputs.
+  out = out.replace(
+    /(?<![A-Za-z0-9+._-])(?:wss?|ftp|file):\/\/(?:\[REDACTED\]@|<redacted>@)?(?:<INTERNAL_HOST>|<IP>)[^\s"'\u2026]*/gi,
+    protectEmittedPrivateNonTransport,
+  );
+
+  // r15 used inert private-use path markers and also sanitized surrounding URLs/emails. Map each
+  // marker back to AE's legacy labels NOW, using the original span prefix rather than assuming
+  // the whole following literal is byte-unchanged by r15.
+  const flatPath = (text: string) => text.replace(/[\\/]+/g, "/").replace(/\/+$/, "").toLowerCase();
+  const normalizedSources = pathSources.map(flatPath).filter((source) => source.length >= 3);
+  let mapped = "";
+  let oi = 0;
+  let mi = 0;
+  while (mi < out.length) {
+    const mc = out[mi]!;
+    if (mc === HOME_MARK || mc === OTHER_MARK) {
+      let next = mi + 1;
+      while (next < out.length && out[next] !== HOME_MARK && out[next] !== OTHER_MARK) next += 1;
+      const literal = out.slice(mi + 1, next);
+      let candidate = -1;
+      let used = 0;
+      for (let len = Math.min(literal.length, 64); len >= 1; len -= 1) {
+        const found = rawForMarkers.indexOf(literal.slice(0, len), oi);
+        if (found >= 0) { candidate = found; used = len; break; }
+      }
+      if (candidate < 0) { candidate = rawForMarkers.length; used = 0; }
+      const spanFlat = flatPath(rawForMarkers.slice(oi, candidate));
+      const isConfiguredSource = normalizedSources.some((source) => spanFlat.includes(source));
+      mapped += isConfiguredSource ? "[来源地址]" : mc === HOME_MARK ? "<HOME>" : "<PATH>";
+      mapped += literal;
+      oi = candidate + used;
+      mi = next;
+    } else { mapped += mc; oi += 1; mi += 1; }
+  }
+  out = mapped;
+
+  // ---- 4a. AE post-policy: deterministic public/private transport terminals (validated e47 rules).
+  // r15 has already removed every credential; this pass only enforces AE private-host/path policy,
+  // safe public-whitelist presentation and forged-placeholder suffix stripping. O(n) scan. ----
+  out = out.replace(POST_TRANSPORT_TOKEN_RE, (token) => {
+    if (LEGIT_TRANSPORT_TOKEN_FULL.test(token)) return token;
+    const suffix = transportTrailingSuffix(token);
+    const address = token.slice(0, token.length - suffix.length);
+    if (LEGIT_TRANSPORT_TERMINAL.test(address)) return token;
+    let parsed: ParsedTransport;
+    try { parsed = parseTransportToken(address); } catch { return token; }
+    return transportTerminal(parsed) + suffix;
+  });
+
+  // ---- 4b. Canonicalize remaining non-transport URLs and remove query/fragment payloads. ----
+  const canonical = sanitizeEmbeddedUrls(out);
+  const preparedNormalized = canonical.split(/\r?\n/).map((line) => {
+    if (/command failed:|\bspawn(?:sync)?(?:\s+|\s*\()/i.test(line)) return "子进程执行失败";
+    return line.replace(/\b(?:https?|wss?|ftp|git\+ssh|ssh\+git|ssh|git|file):\/\/(?:(?!(?:https?|wss?|ftp|git\+ssh|ssh\+git|ssh|git|file):\/\/)[^\s"<>\u2026])+/gi, (address: string, offset: number) => {
+      const suffix = trailingUrlSuffix(address, line[offset - 1] ?? "");
+      const addressBase = address.slice(0, address.length - suffix.length);
+      try {
+        const url = new URL(addressBase);
+        if ((!url.username && !url.password && !url.search && !url.hash) ||
+            isTransportUsernameOnlyUrl(url, addressBase) ||
+            (!url.search && !url.hash && preexistingTrustedNonHttp.has(addressBase))) {
+          return address;
+        }
+        url.username = url.password = url.search = url.hash = "";
+        return url.href + suffix;
+      } catch {
+        if (/^file:\/\/\[REDACTED\]@/i.test(addressBase)) {
+          return addressBase.replace(/[?#].*$/, "") + suffix;
+        }
+        if (/\[邮箱已隐藏\]|\[REDACTED\]|\[redacted\]|<email>|<redacted>|\[来源地址\]|<INTERNAL_HOST>|<IP>/.test(address)) return address;
+        return "[来源地址]" + suffix;
+      }
+    });
+  }).join("\n");
+
+  // ---- 4c. Legacy labels were already mapped immediately after r15. Standalone SCP only. ----
+  let finalMapped = preparedNormalized;
+  // Standalone SCP remote label only; never consume URL authority with :port.
+  finalMapped = finalMapped.replace(/(?<![\/\w.+%:-])[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi, "[来源地址]");
+  // Belt-and-suspenders AE fragment strip on any canonical URL that survived (post-master only).
+  finalMapped = finalMapped.replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s#"'<>]*<[^<>\s]+>[^\s#"'<>]*|[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s#"'<>]+)#[^\s"']*/g, "$1");
+  for (let i = 0; i < finalAnnotations.length; i += 1) finalMapped = finalMapped.split(annStart + "f" + i.toString(36) + annEnd).join(finalAnnotations[i]!);
+
+  // ---- 5. ABSOLUTE FINAL: hard 800-char terminal cap; no replacement/expansion afterwards. ----
+  return capCleanDetailFinal(finalMapped);
 }
 
 /**

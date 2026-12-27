@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- **R142 / AE-242A4-01/02/03 未发版收口（版本保持 `0.14.4`）**：
-  - 统一消费正式晋升 r15 共享脱敏母版（SHA-256 `b3781963…`，1892 向量），根生成件由 `sync-shared-redaction` 重建同源；删除插件 `cleanDetail` 旧传输隔离/URL归一化/JSON特判/哨兵回填重复补丁。SSH/Git/Git+SSH/SSH+Git 纯 TAB 与带 `/ ? # 空格 TAB` 密码整段遮蔽，JSON `"@scope/pkg"`/`"@alice"` 保留，根 `redactRemoteText` 先让原始字节经过母版再做展示层 query 裁剪。
-  - 根 `scripts/release.mjs` 在独立目标树先应用全部版本/清单/锁/CHANGELOG edits，再运行双包全套门禁并校验目标树未被改写；新增版本敏感 selftest。清理活跃需求旧版本漂移并记录本节。
-  - 删除公网 SSH/Git 哨兵回填，长路径由 r15 最终一次授权、≤800 字且幂等。
+- **R142 / AE-242A4-01/02/03 r8 独立终审返工（未发版，版本保持 `0.14.4`）**：
+  - 统一消费正式晋升 r15 共享脱敏母版（287,019B / SHA-256 `b3781963ebe1a7f1499e0ac3f20822ee302c7f64422faff2eb8635321c5b7646`，固定 1892 向量 / `32d41b4f…6884264`）与同源根生成件；母版和向量逐字节不变。根 `redactSecretTokens` 与 `containsSecretToken` 改为**逐位点（per-span）无条件委托 r15 `redactCredentialText`**（零整串短路，同行共存 `ghp_`、多行文本、伪造 `[REDACTED]@` 前缀与 `file://` 等长混合大小写别名均经 r15 清洗），仅对 R100 显式文档化的单点语法负例（无密码纯用户名、合法空/数字端口、`host:port`+空白 `@mention`、跨行空格/闭合容器边界）按位点回退，保留 R100 非 URL 密钥编号与普通 URL 用户名兼容；所有敏感/凭据 URL `#fragment`（含 `#CANARYFRAG`）经根/插件出口去除。
+  - 根 `redactRemoteText` 原始字节先经 r15，再展示层剥 query；带凭据 `file://` 先交同源 r15 认证 wrapper。根 `scripts/release.mjs` 保持独立目标树先应用版本/清单/锁/CHANGELOG、再跑双包门禁并校验目标树只读。
+  - `paseo-plugin/server/core-lifecycle.ts` 为单向 AE 分层：命令/spawn/已知来源 → 仅对带单引号 query 的规范 URL 局部规范化（绝不跳过 `redactPrivateText`）→ 唯一不冲突 `<REDACTED:AEKEEP...>@` 标注非密钥固定 `git@`/`hg@`/`git:@` + 非 WHATWG 行末边界守卫（保留无凭据完整 host/port 后 `\n`/`\r\n`/不可见字符 + 次行 `@alice`）+ 权威 `file://...@host` 别名 → r15 在原始字节上无条件完成凭据+声明网络脱敏（首遍不截断；不做预 r15 伪造 `[REDACTED]@` 豁免）→ AE 后置规范公网白名单/剥离非白名单 userinfo、私网主机/端口/路径/query/fragment 隐藏与幂等占位符、WHATWG canonical URL → 绝对最后 ≤800 字截断（仅回退被切开的脱敏占位符，不因 JSON 数组首字符 `[` 清空内容）。
+  - 12 份历史测试严格恢复 `e47bf0d` 原断言与标题绑定，仅 D144/R3 两处授权母版 fixture 数量硬编码由 560 升至 1892（严格超集，不改其他断言、不跳过/削弱）；新增 r8 根 24 阻断组×10 协议、共存/多行/假前缀逐位点委托与插件绕过闭合回归。`CHANGELOG.md` 为唯一 Unreleased 记录；此条不出现在 `v0.14.4` 已发布历史。
 
 ## v0.14.4（2026-12-26）
 

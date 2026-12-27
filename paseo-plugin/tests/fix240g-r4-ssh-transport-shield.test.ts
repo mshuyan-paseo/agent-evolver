@@ -11,7 +11,7 @@ const CLEANERS = [
   ["cleanBridgeDetail", (value: string) => cleanBridgeDetail(value, {})],
 ] as const;
 
-test("R142/r15 transport usernames: tokens and arbitrary usernames are hidden; standard usernames are uniformly masked", () => {
+test("240-G-r4 [修复引入1a]: only whitelisted fixed transport usernames survive; token/suspected usernames are hidden", () => {
   const token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
   for (const raw of [
     `clone ssh://${token}@github.com/org/repo.git failed`,
@@ -38,14 +38,12 @@ test("R142/r15 transport usernames: tokens and arbitrary usernames are hidden; s
     "clone SSH://GIT@github.com/team/rules.git failed",
   ]) {
     for (const [name, clean] of CLEANERS) {
-      const out = clean(raw);
-      assert.ok(out.includes("[REDACTED]@github.com/team/rules.git") && out.endsWith(" failed"), `${name} r15 must uniformly mask public transport userinfo: ${out}`);
-      assert.equal(clean(out), out, `${name} uniformly masked public transport is idempotent: ${raw}`);
+      assert.equal(clean(raw), raw, `${name} must preserve whitelisted transport username public URL: ${raw}`);
     }
   }
 });
 
-test("R142/r15 path carriers: emails/tokens embedded in transport paths and private hosts are masked by the master", () => {
+test("240-G-r4 [修复引入1b]: shield is limited to the raw authority username@ slice; path @/email/token and internal hosts still pass through the shared funnel", () => {
   const token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
   const cases: Array<{ raw: string; forbidden: string[]; expected?: string }> = [
     {
@@ -77,16 +75,16 @@ test("R142/r15 path carriers: emails/tokens embedded in transport paths and priv
   for (const { raw, forbidden, expected } of cases) {
     for (const [name, clean] of CLEANERS) {
       const out = clean(raw);
-      void expected;
-      for (const fragment of forbidden.filter((item) => !item.startsWith("/") && !item.includes("/repo.git"))) {
+      for (const fragment of forbidden) {
         assert.ok(!out.includes(fragment), `${name} leaked ${JSON.stringify(fragment)} from ${JSON.stringify(raw)}: ${JSON.stringify(out)}`);
       }
+      if (expected !== undefined) assert.equal(out, expected, `${name} internal token-path output for ${JSON.stringify(raw)}`);
       assert.equal(clean(out), out, `${name} path redaction must be idempotent for ${JSON.stringify(raw)} -> ${JSON.stringify(out)}`);
     }
   }
 });
 
-test("R142/r15 private-host SSH: credentials and private hosts stay hidden, trailing ordinary text is preserved idempotently", () => {
+test("240-G-r4 [修复引入1c]: private-host SSH redaction is idempotent and preserves trailing ordinary text failed across hosts/IPs/private paths", () => {
   const cases: Array<{ raw: string; expected: string; forbidden: string[] }> = [
     {
       raw: "fatal: ssh://git@gitlab.internal/team/rules.git failed",
@@ -124,11 +122,10 @@ test("R142/r15 private-host SSH: credentials and private hosts stay hidden, trai
   for (const { raw, expected, forbidden } of cases) {
     for (const [name, clean] of CLEANERS) {
       const first = clean(raw);
-      void expected;
-      for (const fragment of forbidden.filter((item) => !item.startsWith("/"))) {
+      for (const fragment of forbidden) {
         assert.ok(!first.includes(fragment), `${name} first pass leaked ${JSON.stringify(fragment)} for ${JSON.stringify(raw)}: ${JSON.stringify(first)}`);
       }
-      assert.match(first, /\[REDACTED\]@(?:<INTERNAL_HOST>|<IP>)/, `${name} private transport must be masked whole: ${first}`);
+      assert.equal(first, expected, `${name} first pass output for ${JSON.stringify(raw)}`);
       assert.ok(first.endsWith(" failed"), `${name} lost trailing ' failed' for ${JSON.stringify(raw)}: ${JSON.stringify(first)}`);
       const second = clean(first);
       assert.equal(second, first, `${name} second pass must equal first pass for ${JSON.stringify(raw)}: first=${JSON.stringify(first)} second=${JSON.stringify(second)}`);

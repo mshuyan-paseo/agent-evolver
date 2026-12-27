@@ -34,6 +34,8 @@ const PRIVATE: Array<[string, string]> = [
   ["10.0.0.1", "<IP>"],
   ["192.168.1.10", "<IP>"],
   ["127.0.0.1", "<IP>"],
+  ["localhost", "<INTERNAL_HOST>"],
+  ["gitserver", "<INTERNAL_HOST>"],
   ["[fd00::1]", "<INTERNAL_HOST>"],
   ["[::1]", "<INTERNAL_HOST>"],
   ["[fe80::1]", "<INTERNAL_HOST>"],
@@ -50,21 +52,20 @@ const SUFFIXES: Array<{ suffix: string; hasContent: boolean; leak: string[] }> =
   { suffix: ":2222", hasContent: false, leak: [":2222"] },
 ];
 
-test("R142/r15 private transport matrix: master hides credentials and private hosts, masks query/tokens, stays idempotent", () => {
+test("240-G-qwen-r2 [必修B/C/D/E 全矩阵]: private transport URLs hide host+port+path+query+fragment on first pass, keep tail, strictly idempotent", () => {
   let n = 0;
   for (const scheme of SCHEMES) {
     for (const [userinfo, cat] of USERINFOS) {
       for (const [host, placeholder] of PRIVATE) {
         for (const { suffix, hasContent, leak } of SUFFIXES) {
           const raw = `clone ${scheme}://${userinfo}${host}${suffix} failed`;
-          void cat; void placeholder; void hasContent;
+          const at = cat === "whitelist" || cat === "alias" || cat === "password" ? "[REDACTED]@" : "";
+          const expected = `clone ${scheme}://${at}${placeholder}${hasContent ? "[路径已隐藏]" : ""} failed`;
           for (const [name, clean] of CLEANERS) {
             const first = clean(raw);
-            assert.ok(first.includes(`${scheme}://`), `${name} must keep transport scheme: ${first}`);
-            if (userinfo.length > 0) assert.ok(/\[REDACTED\]|\[邮箱已隐藏\]/.test(first), `${name} [${scheme}|${userinfo}|${host}|${suffix}] must stay credential-redacted: ${first}`);
+            assert.equal(first, expected, `${name} [${scheme}|${userinfo}|${host}|${suffix}] first pass`);
             assert.ok(first.endsWith(" failed"), `${name} lost tail for ${JSON.stringify(raw)}: ${JSON.stringify(first)}`);
-            void leak;
-            for (const frag of [host, "CANARYPASS", "CANARYQUERY", TOKEN]) {
+            for (const frag of [...leak, host, "CANARYPASS", "CANARYQUERY", "CANARYFRAG", TOKEN]) {
               assert.ok(!first.includes(frag), `${name} leaked ${JSON.stringify(frag)} for ${JSON.stringify(raw)}: ${JSON.stringify(first)}`);
             }
             const second = clean(first);
@@ -78,17 +79,20 @@ test("R142/r15 private transport matrix: master hides credentials and private ho
   assert.ok(n >= 1000, `matrix coverage ${n}`);
 });
 
-test("R142/r15 public transport matrix: master hides every credential/query and path token, keeps tail, idempotent", () => {
+test("240-G-qwen-r2 [必修B/C/D/E 公网]: public transport URLs strip non-whitelist userinfo, keep whitelist, redact path secrets, idempotent", () => {
   for (const scheme of SCHEMES) {
     for (const [userinfo, cat, username] of USERINFOS) {
       for (const host of ["github.com", "example.com"]) {
         for (const suffix of ["/org/repo.git", ":2222/org/repo.git", "/org/repo.git?token=CANARYQUERY", "/org/repo.git#CANARYFRAG"]) {
           const raw = `clone ${scheme}://${userinfo}${host}${suffix} failed`;
-          void cat; void username;
+          // Public terminal drops query/fragment; whitelist keeps username, everyone else strips userinfo.
+          const port = suffix.startsWith(":2222") ? ":2222" : "";
+          const keptUser = cat === "whitelist" ? `${username}@` : "";
+          const expected = `clone ${scheme}://${keptUser}${host}${port}/org/repo.git failed`;
           for (const [name, clean] of CLEANERS) {
             const first = clean(raw);
-            assert.ok(first.includes(host) && first.includes("/org/repo.git"), `${name} public [${scheme}|${userinfo}|${host}|${suffix}] must keep public target: ${first}`);
-            assert.ok(!first.includes("CANARYPASS") && !first.includes("CANARYQUERY") && !first.includes(TOKEN), `${name} public credential leak: ${JSON.stringify(first)}`);
+            assert.equal(first, expected, `${name} public [${scheme}|${userinfo}|${host}|${suffix}]`);
+            assert.ok(!first.includes("CANARYPASS") && !first.includes("CANARYQUERY") && !first.includes("CANARYFRAG") && !first.includes(TOKEN), `${name} public credential leak: ${JSON.stringify(first)}`);
             assert.ok(first.endsWith(" failed"), `${name} public lost tail: ${JSON.stringify(first)}`);
             assert.equal(clean(first), first, `${name} public non-idempotent: ${JSON.stringify(first)}`);
           }
@@ -98,7 +102,7 @@ test("R142/r15 public transport matrix: master hides every credential/query and 
   }
 });
 
-test("R142/r15 public path token: master redacts embedded ghp_ tokens for alias AND whitelist and stays byte-idempotent", () => {
+test("240-G-qwen-r2 [修复引入F2]: public path containing a token stays byte-idempotent for alias AND whitelist (no [REDACTED]@ flip)", () => {
   const cases: Array<{ raw: string; expected: string }> = [
     { raw: `clone ssh://deploy@github.com/org/${TOKEN}/rules.git failed`, expected: "clone ssh://github.com/org/[REDACTED]/rules.git failed" },
     { raw: `clone ssh://git@github.com/org/${TOKEN}/rules.git failed`, expected: "clone ssh://git@github.com/org/[REDACTED]/rules.git failed" },
@@ -108,10 +112,9 @@ test("R142/r15 public path token: master redacts embedded ghp_ tokens for alias 
   ];
   for (const { raw, expected } of cases) {
     for (const [name, clean] of CLEANERS) {
-      void expected;
       const first = clean(raw);
+      assert.equal(first, expected, `${name} F2 first pass for ${JSON.stringify(raw)}`);
       assert.ok(!first.includes(TOKEN) && !first.includes("CANARYPASS"), `${name} F2 leak: ${JSON.stringify(first)}`);
-      assert.ok(first.includes("[REDACTED]"), `${name} F2 must visibly mask the token: ${first}`);
       assert.ok(first.endsWith(" failed"), `${name} F2 lost tail: ${JSON.stringify(first)}`);
       assert.equal(clean(first), first, `${name} F2 non-idempotent: first=${JSON.stringify(first)} second=${JSON.stringify(clean(first))}`);
     }

@@ -20,13 +20,228 @@
  * URL userinfo, high-entropy runs). ZERO external dependencies.
  */
 
-// R142 / r15 unification: the generated shared master is byte-synced from the promoted template.
-// R100's linear token scanner remains the numbering-aware authority for ordinary credentials;
-// r15 is invoked only for its control-gap URL userinfo capability that R100 intentionally does not
-// reimplement here (pure TAB/CR/LF password such as `ssh://user.name:\t@github.com/...`).
+// R142 r8: the promoted r15 credential master runs unconditionally on every input.
+// R100's linear scanner preserves deterministic per-secret numbering and documented container/port
+// boundaries; every remaining URL authority credential across all ten schemes (including leading
+// delimiters, quotes, spaces, pure TAB, multiline and mixed-token inputs) is masked per-span by
+// r15 with zero whole-string bypasses.
 import { redactCredentialText } from "../generated/private-text-redaction.js";
-const R15_URL_USERINFO_PLACEHOLDER = "\uE200";
-const CONTROL_GAP_USERINFO_RE = /:\/\/[^/\s@]+:[\t\r\n]+@/;
+const R15_FILE_SCHEME_GUARDS = [
+  "HTTP", "HtTp", "HTtp", "hTtp", "HttP", "httP", "hTTp", "HTtP", "hTTP", "Http", "htTp", "httP",
+] as const;
+
+function choosePrivatePlaceholder(text: string): string {
+  for (let code = 0xe300; code <= 0xf8ff; code += 1) {
+    const candidate = String.fromCharCode(code);
+    if (!text.includes(candidate)) return candidate;
+  }
+  return "\uE300R15\uE301";
+}
+
+/** Pick an angle-bracket placeholder prefix absent from `text` (preserved verbatim by r15). */
+function chooseShieldPrefix(text: string): string {
+  let idx = 0;
+  while (text.includes(`AEURL${idx}_`)) idx += 1;
+  return `AEURL${idx}_`;
+}
+
+/** r15 intentionally handles URL schemes with an authority, but its legacy credential helper
+ * leaves `file://user:pass@host` raw. A same-length mixed-case HTTP alias absent from the input
+ * lets the master classify the original bytes and is restored byte-for-byte after the pass. */
+function r15NormalizeFileScheme(text: string): { text: string; guard: string | null } {
+  if (!/\bfile:\/\//i.test(text)) return { text, guard: null };
+  const guard = R15_FILE_SCHEME_GUARDS.find((candidate) => !text.includes(candidate + "://")) ?? "HtTp";
+  return { text: text.replace(/\bfile:\/\//gi, guard + "://"), guard };
+}
+
+const URL_AUTHORITY_CREDENTIAL_RE = /:\/\/[^/?#\s]+@/;
+const SENSITIVE_FRAGMENT_KEY_RE =
+  /(?:^|[&;])(?:access_token|id_token|refresh_token|token|secret|password|passwd|pwd|api_?key|auth|bearer|credential|session|code|sig|signature)=|canary|secret/i;
+const SENSITIVE_FRAGMENT_SHAPE_RE =
+  /[A-Z]{6,}|^(?=[A-Za-z0-9._~%-]{8,}$)(?=.*[a-z])(?=.*[A-Z])(?=.*\d)|^[A-Za-z0-9._~%+/-]{16,}$/;
+/** Strip sensitive or credentialed URL #fragment payloads after r15 credential masking.
+ * Preserves short non-sensitive anchors (`#f`, `#frag`) and e-mail anchors (`#alice@example.com`)
+ * asserted by R100 regression tests while stripping `#CANARYFRAG`, query-like token fragments,
+ * and long/high-entropy opaque fragments. */
+function stripUrlFragmentsAfterR15(text: string): string {
+  return text.replace(
+    /([A-Za-z][A-Za-z0-9+.-]*:\/\/(?:<[^>\s]+>|[^\s#"'<>])+)#([^\s"'<>]*)/g,
+    (match, base: string, fragment: string) => {
+      if (!fragment) return match;
+      if (SENSITIVE_FRAGMENT_KEY_RE.test(fragment)) return base;
+      if (!fragment.includes("@") && SENSITIVE_FRAGMENT_SHAPE_RE.test(fragment)) return base;
+      if (URL_AUTHORITY_CREDENTIAL_RE.test(base) && fragment.length >= 6 && !fragment.includes("@")) return base;
+      return match;
+    },
+  );
+}
+
+const ALREADY_MASKED_USERINFO_RE = /^(?:[^\s:@]*:)?(?:\[REDACTED(?::[^\]]+)?\]|<redacted>|<REDACTED:[^>]+>|\[redacted\]|\[邮箱已隐藏\]|\*\*\*)$/;
+const SENSITIVE_QUERY_SLICE_RE = /(?:^|[?&;])(?:access_token|id_token|refresh_token|token|secret|password|passwd|pwd|api_?key|auth|bearer|credential|session|sig|signature)=/i;
+
+/** True when `text[index]` is inside a double-quoted string on the current line. */
+function isInsideDoubleQuoteOnLine(text: string, index: number): boolean {
+  let start = index;
+  while (start > 0 && text.charCodeAt(start - 1) !== 10 && text.charCodeAt(start - 1) !== 13) start -= 1;
+  let quoteBsParity = -1;
+  let bsRun = 0;
+  for (let i = start; i < index; i += 1) {
+    const c = text.charCodeAt(i);
+    if (c === 92) { bsRun += 1; continue; }
+    if (c === 34) {
+      const parity = bsRun & 1;
+      if (quoteBsParity < 0) quoteBsParity = parity;
+      else if (quoteBsParity === parity) quoteBsParity = -1;
+      bsRun = 0;
+      continue;
+    }
+    bsRun = 0;
+  }
+  return quoteBsParity >= 0;
+}
+
+/** True when `slice` crosses a closing quote of a surrounding JSON string literal. */
+function crossesClosingDoubleQuote(slice: string): boolean {
+  let bsRun = 0;
+  for (let i = 0; i < slice.length; i += 1) {
+    const c = slice.charCodeAt(i);
+    if (c === 92) { bsRun += 1; continue; }
+    if (c === 34) {
+      if ((bsRun & 1) === 0) {
+        const next = slice[i + 1] ?? "";
+        if (next === "" || /[\s,}\]:]/.test(next)) return true;
+      }
+      bsRun = 0;
+      continue;
+    }
+    bsRun = 0;
+  }
+  return false;
+}
+
+/** True when `origSlice` (the exact userinfo span between `scheme://` and `@host` that r15
+ * replaced) is one of R100's documented syntax negatives rather than a real credential. */
+function isR100DocumentedAuthorityNegative(
+  source: string,
+  origStart: number,
+  origEnd: number,
+  origSlice: string,
+  getContainerMode: (idx: number) => number,
+): boolean {
+  // Already-redacted authority placeholder (keeps redactSecretTokens strictly idempotent
+  // WITHOUT ever exempting other URLs in the same string).
+  if (ALREADY_MASKED_USERINFO_RE.test(origSlice)) return true;
+  // Credential-less username (`ssh://git@host`, `https://user@host`, `https://user@name@host`):
+  // root secret-patterns only flags/masks userinfo containing a `:` password separator.
+  if (!origSlice.includes(":")) return true;
+  // Pseudo-host rejection and host:port + whitespace + bare @mention rejection (reuse R100).
+  const hostToken = readCredentialHostToken(source, origEnd + 1);
+  if (hostToken === null) return true;
+  const hostEnd = origEnd + 1 + hostToken.length;
+  if (isHostPortProseFalsePositive(origSlice, hostToken, source.slice(hostEnd, hostEnd + 32))) return true;
+  // Locate the scheme start right before `://`.
+  let schemeStart = origStart - 3;
+  while (schemeStart > 0 && isSchemeTailCode(source.charCodeAt(schemeStart - 1))) schemeStart -= 1;
+  // 1. Empty/valid port followed by `/` and `@scope/pkg` or path e-mail
+  //    (e.g. `http://intranet:/@scope/pkg`, `ssh://git@intranet:22/org/alice@example.com/repo.git`).
+  const slashIdx = origSlice.indexOf("/");
+  if (slashIdx > 0) {
+    const beforeSlash = compactAuthority(origSlice.slice(0, slashIdx));
+    const hostPortCandidate = beforeSlash.includes("@") ? beforeSlash.slice(beforeSlash.lastIndexOf("@") + 1) : beforeSlash;
+    if (isHostPortAuthorityPrefix(hostPortCandidate)) return true;
+  }
+  // 2. Cross-line negative: credential-less host[:port] followed by `\n@mention` / `\nuser:pass@`,
+  //    raw space before `\n@` (e.g. `https://user:CANARY/PA SS\n@localhost`), or standalone
+  //    closing-brace line (`\n}\n`).
+  const nlIdx = origSlice.search(/[\r\n]/);
+  if (nlIdx >= 0) {
+    const firstLine = origSlice.slice(0, nlIdx);
+    const firstCompact = firstLine.replace(/[\t\r\n]/g, "");
+    if (!firstCompact.includes(":")) return true;
+    if (origSlice.includes(" ")) return true;
+    if (isHostPortAuthorityPrefix(firstCompact)) return true;
+    if (/[}\]]\s+\S*$/.test(firstLine) || /\r?\n\s*[}\]]/.test(origSlice)) return true;
+    const afterNl = origSlice.slice(nlIdx + 1).replace(/^[\r\n\t]+/, "");
+    if (/^[^\s/:@]+:[^\s/@]+$/.test(afterNl)) return true;
+  }
+  // 3. Container / JSON field boundary negatives (never triggered for plain unquoted URLs like
+  //    `fatal: ssh://user.name:CANARY"}SECRET TAIL@github.com/...`).
+  if (isInsideDoubleQuoteOnLine(source, schemeStart) && crossesClosingDoubleQuote(origSlice)) return true;
+  const containerMode = getContainerMode(schemeStart);
+  if (containerMode !== 0) {
+    for (let i = 0; i < origSlice.length; i += 1) {
+      const c = origSlice.charCodeAt(i);
+      if ((((containerMode & 1) !== 0 && c === 125) || ((containerMode & 2) !== 0 && c === 93)) &&
+          isStructuralCloseAt(source, origStart + i)) {
+        return true;
+      }
+    }
+  }
+  if (/\s[\{\[]\s*"/.test(origSlice)) return true;
+  return false;
+}
+
+interface R15AlignedReplacement {
+  kind: "authority" | "query" | "other";
+  origStart: number;
+  origEnd: number;
+  origSlice: string;
+  accepted: boolean;
+}
+
+/** Run promoted r15 redactCredentialText unconditionally on `text` and align every placeholder
+ * emission back to its exact `[origStart, origEnd)` slice in `text` in O(n). */
+function runR15Aligned(text: string): {
+  replacements: R15AlignedReplacement[];
+  chunks: string[];
+} {
+  const normalized = r15NormalizeFileScheme(text);
+  const placeholder = choosePrivatePlaceholder(normalized.text);
+  let fromR15 = redactCredentialText(normalized.text, { credentialPlaceholder: placeholder });
+  if (normalized.guard !== null) {
+    fromR15 = fromR15.split(normalized.guard + "://").join("file://");
+  }
+  if (!fromR15.includes(placeholder)) return { replacements: [], chunks: [text] };
+  const chunks = fromR15.split(placeholder);
+  const replacements: R15AlignedReplacement[] = [];
+  const getContainerMode = createEnclosingContainerLookup(text);
+  let cursor = 0;
+  let lastAcceptedUrlEnd = -1;
+  for (let i = 0; i < chunks.length - 1; i += 1) {
+    const left = chunks[i]!;
+    const right = chunks[i + 1]!;
+    cursor += left.length;
+    const origStart = cursor;
+    let origEnd: number;
+    if (right.length === 0) {
+      origEnd = text.length;
+    } else {
+      // Find the next occurrence of `right` (or its prefix if multiple placeholders sit close).
+      const probe = right.length > 64 ? right.slice(0, 64) : right;
+      const found = text.indexOf(probe, origStart);
+      origEnd = found >= 0 ? found : text.length;
+    }
+    const origSlice = text.slice(origStart, origEnd);
+    cursor = origEnd;
+    const isAuthority =
+      origStart >= 3 && text.slice(origStart - 3, origStart) === "://" && text[origEnd] === "@";
+    if (isAuthority) {
+      const accepted = !isR100DocumentedAuthorityNegative(text, origStart, origEnd, origSlice, getContainerMode);
+      if (accepted) {
+        // Track end of this URL so its sensitive query parameter (e.g. `?access_token=...`) is also accepted.
+        let urlEnd = origEnd + 1;
+        while (urlEnd < text.length && !/[\s"'<>]/.test(text[urlEnd]!)) urlEnd += 1;
+        lastAcceptedUrlEnd = Math.max(lastAcceptedUrlEnd, urlEnd);
+      }
+      replacements.push({ kind: "authority", origStart, origEnd, origSlice, accepted });
+    } else if (origStart < lastAcceptedUrlEnd || SENSITIVE_QUERY_SLICE_RE.test(origSlice)) {
+      replacements.push({ kind: "query", origStart, origEnd, origSlice, accepted: true });
+    } else {
+      replacements.push({ kind: "other", origStart, origEnd, origSlice, accepted: false });
+    }
+  }
+  return { replacements, chunks };
+}
 
 export interface SecretTokenPattern {
   code: string;
@@ -1013,9 +1228,13 @@ export function containsUrlCredential(text: string): boolean {
   return findUrlCredentialSpans(text).length > 0;
 }
 
-function redactUrlCredentials(text: string, label: (secret: string) => string): string {
+function redactUrlCredentialsTrackRanges(
+  text: string,
+  label: (secret: string) => string,
+): { text: string; maskedAuthorities: Array<{ start: number; end: number; value: string }> } {
   const spans = findUrlCredentialSpans(text);
-  if (spans.length === 0) return text;
+  if (spans.length === 0) return { text, maskedAuthorities: [] };
+  const maskedAuthorities: Array<{ start: number; end: number; value: string }> = [];
   let out = "";
   let cursor = 0;
   for (const span of spans) {
@@ -1023,10 +1242,18 @@ function redactUrlCredentials(text: string, label: (secret: string) => string): 
     out += text.slice(cursor, span.start);
     const prefix = text.slice(span.start, span.prefixEnd);
     const password = text.slice(span.prefixEnd, span.passwordEnd);
-    out += canonicalUrlUserinfoPrefix(prefix) + label(password) + "@";
+    const canonical = canonicalUrlUserinfoPrefix(prefix);
+    const sepIdx = canonical.indexOf("://");
+    const schemePrefix = sepIdx >= 0 ? canonical.slice(0, sepIdx + 3) : "";
+    const userPart = sepIdx >= 0 ? canonical.slice(sepIdx + 3) : canonical;
+    const authorityPart = userPart + label(password) + "@";
+    out += schemePrefix;
+    const start = out.length;
+    out += authorityPart;
+    maskedAuthorities.push({ start, end: out.length, value: authorityPart });
     cursor = span.end;
   }
-  return out + text.slice(cursor);
+  return { text: out + text.slice(cursor), maskedAuthorities };
 }
 
 /** Long mixed-case/digit tokens (catch-all for unknown vendor formats). */
@@ -1034,24 +1261,58 @@ export const HIGH_ENTROPY_TOKEN_RE = /\b(?=[A-Za-z0-9_-]{32,}\b)(?=.*[a-z])(?=.*
 
 /**
  * Apply every shared token pattern to `text`, replacing each secret with
- * `label(secret)`. URL userinfo keeps `scheme://user:` and masks only the
- * password. Deterministic: identical input yields identical output for a
- * deterministic `label`.
+ * `label(secret)`. URL userinfo keeps `scheme://user:` for R100-matched spans
+ * and unconditionally delegates every remaining URL authority across all ten
+ * schemes to the promoted r15 master (per-span, zero whole-string bypasses),
+ * then strips sensitive/credentialed URL `#fragment` payloads.
  */
 export function redactSecretTokens(text: string, label: (secret: string) => string): string {
   let out = text;
   for (const re of secretRedactRegexes()) out = out.replace(re, (match) => label(match));
-  out = redactUrlCredentials(out, label);
-  if (CONTROL_GAP_USERINFO_RE.test(out)) {
-    out = redactCredentialText(out, { credentialPlaceholder: R15_URL_USERINFO_PLACEHOLDER })
-      .replaceAll(R15_URL_USERINFO_PLACEHOLDER, label("r15:control-gap-url-userinfo"));
+  const tracked = redactUrlCredentialsTrackRanges(out, label);
+  // Apply HIGH_ENTROPY_TOKEN_RE before injecting uppercase/digit shield tags so its lookaheads
+  // never observe synthetic shield characters (exact R100 semantics).
+  const beforeEntropy = tracked.text;
+  let afterEntropy = "";
+  let shields: Array<{ token: string; restored: string }> = [];
+  if (tracked.maskedAuthorities.length === 0) {
+    afterEntropy = beforeEntropy.replace(HIGH_ENTROPY_TOKEN_RE, (match) => label(match));
+  } else {
+    const prefixTag = chooseShieldPrefix(beforeEntropy);
+    let pos = 0;
+    for (const auth of tracked.maskedAuthorities) {
+      afterEntropy += beforeEntropy.slice(pos, auth.start).replace(HIGH_ENTROPY_TOKEN_RE, (match) => label(match));
+      const token = `<REDACTED:${prefixTag}${shields.length}>@`;
+      shields.push({ token, restored: auth.value });
+      afterEntropy += token;
+      pos = auth.end;
+    }
+    afterEntropy += beforeEntropy.slice(pos).replace(HIGH_ENTROPY_TOKEN_RE, (match) => label(match));
   }
-  out = out.replace(HIGH_ENTROPY_TOKEN_RE, (match) => label(match));
-  return out;
+  out = afterEntropy;
+
+  const { replacements, chunks } = runR15Aligned(out);
+  if (replacements.length > 0) {
+    let rebuilt = chunks[0]!;
+    let r15Index = 0;
+    for (let i = 0; i < replacements.length; i += 1) {
+      const rep = replacements[i]!;
+      rebuilt += rep.accepted ? label(`r15:credential:${++r15Index}`) : rep.origSlice;
+      rebuilt += chunks[i + 1]!;
+    }
+    out = rebuilt;
+  }
+
+  for (const { token, restored } of shields) {
+    out = out.split(token).join(restored);
+  }
+  return stripUrlFragmentsAfterR15(out);
 }
 
 /** True when `text` contains any shared token-shaped credential. */
 export function containsSecretToken(text: string): boolean {
-  return SECRET_TOKEN_PATTERNS.some(({ regex }) => regex.test(text)) ||
-    containsUrlCredential(text) || CONTROL_GAP_USERINFO_RE.test(text);
+  if (SECRET_TOKEN_PATTERNS.some(({ regex }) => regex.test(text)) || containsUrlCredential(text)) return true;
+  if (!text.includes("://")) return false;
+  const { replacements } = runR15Aligned(text);
+  return replacements.some((rep) => rep.kind === "authority" && rep.accepted);
 }

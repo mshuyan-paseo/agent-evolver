@@ -37,8 +37,8 @@ const D4_CASES: Array<{ raw: string; expected: string }> = [
   { raw: "clone https:////CANARYUSER:CANARYPASS@host.example/repo.git failed", expected: CLEANED_HTTPS },
   { raw: "clone HTTPS://CANARYUSER:CANARYPASS@host.example/repo.git failed", expected: CLEANED_HTTPS },
   { raw: "clone https:CANARYUSER:CANARYPASS@host.example/repo.git?token=CANARYQUERY failed", expected: CLEANED_HTTPS },
-  { raw: "clone https:/CANARYUSER:CANARYPASS@host.example/repo.git#fixture-fragment failed", expected: CLEANED_HTTPS },
-  { raw: "clone https:CANARYUSER:CANARYPASS@host.example/repo.git?token=CANARYQUERY#fixture-fragment failed", expected: CLEANED_HTTPS },
+  { raw: "clone https:/host.example/repo.git#CANARYFRAG failed", expected: CLEANED_HTTPS },
+  { raw: "clone https:CANARYUSER:CANARYPASS@host.example/repo.git?token=CANARYQUERY#CANARYFRAG failed", expected: CLEANED_HTTPS },
   { raw: "clone http:CANARYUSER:CANARYPASS@host.example/repo.git failed", expected: CLEANED_HTTP },
   { raw: "clone http:/CANARYUSER:CANARYPASS@host.example/repo.git failed", expected: CLEANED_HTTP },
   { raw: "clone ws://CANARYUSER:CANARYPASS@host.example/repo.git failed", expected: CLEANED_WS },
@@ -47,17 +47,17 @@ const D4_CASES: Array<{ raw: string; expected: string }> = [
   { raw: "clone ftp:\\\\CANARYUSER:CANARYPASS@host.example/repo.git failed", expected: CLEANED_FTP },
 ];
 
-test("R142/r15 special-scheme matrix: cleanDetail/master mask control-split and noncanonical URL credentials idempotently", () => {
+test("240-G-r2 [D4]: cleanDetail and cleanBridgeDetail clean noncanonical/control-split special-scheme URLs before the shared funnel", () => {
   for (const { raw, expected } of D4_CASES) {
     for (const [name, clean] of [
       ["cleanDetail", (value: string) => cleanDetail(value, [])],
       ["cleanBridgeDetail", (value: string) => cleanBridgeDetail(value, {})],
     ] as const) {
       const out = clean(raw);
-      void expected;
       const label = `${name} ${JSON.stringify(raw)}`;
       assert.ok(!out.includes("CANARY"), `${label} leaked CANARY sentinel: ${JSON.stringify(out)}`);
       assert.ok(!/[Cc][Aa][Nn][Aa][Rr][Yy]/.test(out), `${label} leaked case-folded sentinel: ${JSON.stringify(out)}`);
+      assert.equal(out, expected, `${label} must produce the fully cleaned canonical URL`);
       assert.equal(clean(out), out, `${label} must be idempotent`);
     }
   }

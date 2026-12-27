@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { expandTilde, type EvolverPaths } from "../paths.js";
 import type { EvolverConfig } from "../types.js";
 import { redactPrivateText } from "../generated/private-text-redaction.js";
+import { redactSecretTokens } from "../utils/secret-patterns.js";
 import {
   gitHasCommits,
   gitHasRemote,
@@ -142,6 +143,9 @@ export function redactRemoteText(text: string): string {
       return isSafeScpHostToken(scp[1] ?? "") ? scp[1]! : "***";
     }
   }
+  // r8: r15's full funnel mishandles file:// userinfo containing quote/brace tails. Route any
+  // file URL through the r15-certified credential wrapper first with the same "***" label.
+  if (/\bfile:\/\//i.test(text)) text = redactSecretTokens(text, () => "***");
   // Query/fragment display redaction is a non-security presentation rule and runs AFTER the
   // master has already masked every credential byte; it can never hide a password from r15.
   return redactPrivateText(text, REMOTE_CREDENTIAL_REDACTION).replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)[?#]\S*/gi, "$1");

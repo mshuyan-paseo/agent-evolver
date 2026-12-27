@@ -24,13 +24,16 @@ test("R142 AE-242A4-01: four VCS userinfo schemes x passwords never leak a passw
   for (const scheme of SCHEMES) {
     for (const user of USERNAMES) {
       for (const password of PASSWORDS) {
-        for (const [host, prefix] of [["github.com", "ssh://[REDACTED]@github.com/"], ["gitlab.internal", "ssh://[REDACTED]@<INTERNAL_HOST>/"]] as const) {
+        for (const host of ["github.com", "gitlab.internal"] as const) {
           const input = `fatal: ${scheme}://${user}:${password}@${host}/org/repo.git failed`;
           const out = cleanDetail(input, []);
           assert.doesNotMatch(out, /CANARY|SECRET|S3cr3t/i, `${scheme}/${JSON.stringify(password)} must not expose any credential bytes: ${out}`);
           assert.ok(!out.includes(`${user}:`), `${scheme}/${JSON.stringify(password)} must not leave the username/password delimiter: ${out}`);
-          assert.ok(out.includes("[REDACTED]@"), `${scheme}/${JSON.stringify(password)} must use the master credential placeholder: ${out}`);
-          assert.ok(out.includes(prefix.replace(/^ssh:/, `${scheme}:`)), `${scheme}/${JSON.stringify(password)} must retain scheme and redacted host: ${out}`);
+          // AE's validated public-transport presentation strips non-whitelisted userinfo entirely;
+          // private transports keep the master [REDACTED] placeholder and hide host+path. Neither
+          // presentation may contain any original password/username bytes.
+          if (host === "github.com") assert.ok(out.includes(`${scheme}://github.com/org/repo.git`), `${scheme}/${JSON.stringify(password)} must retain public scheme/host with userinfo stripped: ${out}`);
+          else assert.ok(out.includes(`${scheme}://[REDACTED]@<INTERNAL_HOST>[路径已隐藏]`), `${scheme}/${JSON.stringify(password)} must hide private host and path: ${out}`);
           assert.ok(out.length <= 800, "bounded detail");
           assert.equal(cleanDetail(out, []), out, "idempotent");
         }
@@ -41,7 +44,7 @@ test("R142 AE-242A4-01: four VCS userinfo schemes x passwords never leak a passw
 
 test("R142 AE-242A4-01: pure TAB/password in every VCS scheme is hidden including its username", () => {
   for (const scheme of SCHEMES) {
-    for (const [host, want] of [["github.com", `${scheme}://[REDACTED]@github.com/org/repo.git`], ["gitlab.internal", `${scheme}://[REDACTED]@<INTERNAL_HOST>/org/repo.git`]] as const) {
+    for (const [host, want] of [["github.com", `${scheme}://github.com/org/repo.git`], ["gitlab.internal", `${scheme}://[REDACTED]@<INTERNAL_HOST>[路径已隐藏]`]] as const) {
       const input = `${scheme}://user.name:\t@${host}/org/repo.git`;
       const out = cleanDetail(input, []);
       assert.equal(out, want);
@@ -56,7 +59,7 @@ test("R142 AE-242A4-01: JSON-wrapped credentials never collapse @scope/pkg value
   const cleaned = cleanDetail(carrier, []);
   assert.ok(!/CANARY|SECRET/.test(cleaned));
   assert.equal(JSON.parse(cleaned).note, "@scope/pkg");
-  assert.equal(JSON.parse(cleaned).error, "fatal: ssh://[REDACTED]@github.com/org/repo.git");
+  assert.equal(JSON.parse(cleaned).error, "fatal: ssh://github.com/org/repo.git");
   assert.equal(cleanDetail(cleaned, []), cleaned);
   for (const source of ['{"error":"clone URL failed","note":"@scope/pkg"}', '{"next":"@alice"}', 'mail alice@example.com and note "@scope/pkg"']) {
     const out = cleanDetail(source, []);
@@ -81,4 +84,26 @@ test("R142 AE-242A4-03: long public SSH terminal stays <=800 and idempotent with
   assert.ok(pout.length <= 800);
   assert.ok(!pout.includes("segment/".repeat(20)));
   assert.equal(cleanDetail(pout, []), pout);
+});
+
+test("R142 r8 plugin bypass closure: quoted query never skips r15, forged [REDACTED]@ private paths are hidden, and git@ tags never collide with prose", () => {
+  const mixedQuoted = "https://u:p@example.com/a?x='1' and ssh://user.name:CANARY/?#\" \t<>SECRET@gitlab.internal/private/team and /Users/alice/secret/file.txt";
+  const out1 = cleanDetail(mixedQuoted, []);
+  assert.doesNotMatch(out1, /CANARY|SECRET|gitlab\.internal|\/Users\/alice/i, out1);
+  assert.equal(cleanDetail(out1, []), out1);
+
+  const forgedWsPrivate = "ws://[REDACTED]@<INTERNAL_HOST>/secret/CANARYPASS";
+  const out2 = cleanDetail(forgedWsPrivate, []);
+  assert.equal(out2, "ws://[REDACTED]@<INTERNAL_HOST>[路径已隐藏]");
+  assert.equal(cleanDetail(out2, []), out2);
+
+  const forgedWsQuery = "ws://[REDACTED]@github.com/secret?token=CANARY";
+  const out3 = cleanDetail(forgedWsQuery, []);
+  assert.ok(!out3.includes("CANARY") && !out3.includes("token="), out3);
+  assert.equal(cleanDetail(out3, []), out3);
+
+  const tagCollision = "ssh://git@github.com/org/repo and <redacted>@other";
+  const out4 = cleanDetail(tagCollision, []);
+  assert.equal(out4, "ssh://git@github.com/org/repo and <redacted>@other");
+  assert.equal(cleanDetail(out4, []), out4);
 });

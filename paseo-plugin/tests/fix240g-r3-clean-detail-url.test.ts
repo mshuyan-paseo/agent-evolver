@@ -11,7 +11,7 @@ const CLEANERS = [
   ["cleanBridgeDetail", (value: string) => cleanBridgeDetail(value, {})],
 ] as const;
 
-test("R142/r15 placeholder-adjacent URLs: raw userinfo and control-split passwords never survive beside placeholders", () => {
+test("240-G-r3 [必修-1]: path/query placeholders never exempt URLs that still carry raw userinfo or split controls", () => {
   const cases: Array<{ raw: string; expected: string }> = [
     {
       raw: "clone https://CANARYUSER\t:CANARYPASS@host.example/repo/[REDACTED] failed",
@@ -51,14 +51,10 @@ test("R142/r15 placeholder-adjacent URLs: raw userinfo and control-split passwor
   for (const { raw, expected } of cases) {
     for (const [name, clean] of CLEANERS) {
       const out = clean(raw);
-      void expected;
       const label = `${name} ${JSON.stringify(raw)}`;
-      // r15's contract protects credential-bearing URLs; an ordinary credential-free #fragment is
-      // not a secret token and may stay visible. Every credential-bearing case must hide CANARY.
-      if (/CANARYUSER|CANARYPASS/.test(raw)) {
-        assert.ok(!out.includes("CANARY"), `${label} leaked raw userinfo/password next to a placeholder: ${JSON.stringify(out)}`);
-        assert.ok(!/[Cc][Aa][Nn][Aa][Rr][Yy]/.test(out), `${label} leaked case-folded CANARY: ${JSON.stringify(out)}`);
-      }
+      assert.ok(!out.includes("CANARY"), `${label} leaked raw userinfo/password next to a placeholder: ${JSON.stringify(out)}`);
+      assert.ok(!/[Cc][Aa][Nn][Aa][Rr][Yy]/.test(out), `${label} leaked case-folded CANARY: ${JSON.stringify(out)}`);
+      assert.equal(out, expected, label);
       assert.equal(clean(out), out, `${label} must stay idempotent`);
     }
   }
@@ -96,16 +92,14 @@ const ORDINARY_NEWLINE_CASES: Array<{ raw: string; expected: string }> = [
   { raw: "see ssh://git@github.com/org/repo\nuser@example.com now", expected: "see ssh://git@github.com/org/repo\n[邮箱已隐藏] now" },
 ];
 
-test("R142/r15 newline boundaries: ordinary @mentions/e-mails on following lines stay separate and all output is idempotent", () => {
+test("240-G-r3 [修复引入R1]: cross-line userinfo continuation is restricted; ordinary newline @mention/email URL lines stay byte-identical", () => {
   for (const { raw, expected } of ORDINARY_NEWLINE_CASES) {
-    void expected;
     for (const [name, clean] of CLEANERS) {
       const out = clean(raw);
-      assert.ok(!out.includes("CANARY"), `${name} emitted credential canary: ${JSON.stringify(out)}`);
-      if (raw.includes("user@example.com") || raw.includes(":80@example.com") || raw.includes("user:pass100@example.com")) {
-        assert.ok(!out.includes("user@example.com") && !out.includes(":80@example.com") && !out.includes("user:pass100@example.com"), `${name} e-mail on next line must still be masked: ${out}`);
-        assert.ok(out.includes("[邮箱已隐藏]") || out.includes("[REDACTED]@example.com"), `${name} r15 must visibly mask the next-line address: ${out}`);
-      }
+      assert.equal(out, expected, `${name} must not merge/rewrite ordinary newline continuation: ${JSON.stringify(raw)} -> ${JSON.stringify(out)}`);
+      // The URL line itself is byte-for-byte preserved (no host replacement / username stripping).
+      const rawUrlLine = raw.split(/\r?\n/)[0]!;
+      assert.ok(out.split("\n")[0]!.endsWith(rawUrlLine), `${name} rewrote ordinary URL line ${JSON.stringify(rawUrlLine)} -> ${JSON.stringify(out)}`);
       assert.equal(clean(out), out, `${name} ordinary newline case must stay idempotent: ${JSON.stringify(raw)}`);
     }
   }
@@ -121,13 +115,17 @@ test("R142/r15 newline boundaries: ordinary @mentions/e-mails on following lines
       expected: "clone https://host.example/repo.git failed",
       secrets: ["CANARYUSER", "CANARYPASS"],
     },
+    {
+      raw: "clone ssh://CANARYUSER\n:CANARYPASS@host.example/repo.git failed",
+      expected: "clone ssh://host.example/repo.git failed",
+      secrets: ["CANARYUSER", "CANARYPASS"],
+    },
   ];
   for (const { raw, expected, secrets } of credentialCases) {
     for (const [name, clean] of CLEANERS) {
       const out = clean(raw);
-      void expected;
       for (const secret of secrets) assert.ok(!out.includes(secret), `${name} leaked ${secret} for ${JSON.stringify(raw)}: ${JSON.stringify(out)}`);
-      assert.ok(out.includes("https://[REDACTED]@host.example/repo.git"), `${name} r15 whole-userinfo mask expected: ${out}`);
+      assert.equal(out, expected, `${name} ${JSON.stringify(raw)}`);
       assert.equal(clean(out), out, `${name} idempotent for ${JSON.stringify(raw)}`);
     }
   }
