@@ -831,6 +831,13 @@
   - `../test/r142-r11-root-redaction-closure.test.ts` :: `R142 r11 REV10-03 forged suffix after placeholder is NOT closed: [REDACTED]CANARY remains reported, masked with zero residue and stable`
   - `../test/r142-r11-root-redaction-closure.test.ts` :: `R142 r11 expanded invariant matrix: all six AUTHORITY_EXCEPTION_TABLE entries still preserve every keep example and mask every counterexample`
   - `../test/r142-r11-root-redaction-closure.test.ts` :: `R142 r11 root display funnel: redactRemoteText consumes the unified contract for generic schemes, empty usernames and closed masked authorities with *** label, zero residue and idempotence`
+  - `../test/r142-r12-root-redaction-closure.test.ts` :: `R142 r12 REV11-01 scheme fidelity: mixed generic scheme:// lines never copy, inflate or pollute across passes or the display funnel`
+  - `../test/r142-r12-root-redaction-closure.test.ts` :: `R142 r12 REV11-02 closed authority integrity: adjacent masked authorities keep every byte with zero private-use codepoints`
+  - `../test/r142-r12-root-redaction-closure.test.ts` :: `R142 r12 REV11-03 sensitive query closure: 16 keys x 10 schemes x raw/masked authorities mask the whole query idempotently with r8 contains caliber`
+  - `../test/r142-r12-root-redaction-closure.test.ts` :: `R142 r12 REV11-04 email-style username idempotence: alice@example.com:<mask>@host never loses its username on later passes`
+  - `../test/r142-r12-root-redaction-closure.test.ts` :: `R142 r12 REV11-05 first-closed-@ truncation: 3 delimiter password classes x 7 schemes keep the original host and path email`
+  - `../test/r142-r12-root-redaction-closure.test.ts` :: `R142 r12 architecture pins: zero private-use codepoints and zero scheme normalization in the source, six-entry exception table intact`
+  - `../test/r142-r12-root-redaction-closure.test.ts` :: `R142 r12 3000-URL linear performance: masked, raw and generic-slash lines stay stable and linear`
 
 ### REQ-28：R118（240-F5 独立终审）工具库路径边界、零泄露硬门禁、Windows 8.3 Git 路径与并发/恢复状态机一轮根治
 - 状态：`active`

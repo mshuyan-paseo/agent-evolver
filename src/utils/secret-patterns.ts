@@ -20,144 +20,202 @@
  * URL userinfo, high-entropy runs). ZERO external dependencies.
  */
 
-// R142 r8–r11: r15 master runs per span with zero whole-string bypass; r10 masks single-line userinfo
-// by default (only AUTHORITY_EXCEPTION_TABLE preserves); r11 adds generic scheme normalization and
-// closed masked-authority guards so every RFC 3986 scheme:// and empty-username userinfo is covered.
-import { redactCredentialText } from "../generated/private-text-redaction.js";
-const R15_NATIVE_SCHEMES = new Set([
-  "http", "https", "ws", "wss", "ftp", "ssh", "git", "git+ssh", "ssh+git",
-  "postgres", "postgresql", "mysql", "redis", "rediss", "mongodb", "mongodb+srv", "amqp", "amqps",
-]);
-const R15_HTTP_ALIASES = Array.from({ length: 16 }, (_, mask) =>
-  ["h", "t", "t", "p"].map((ch, i) => ((mask >> i) & 1 ? ch.toUpperCase() : ch)).join(""));
-const R15_SCHEME_PREFIX_RE = /\b([A-Za-z][A-Za-z0-9+.-]*):\/\//g;
-const R15_EMPTY_USERNAME_RE = /\b([A-Za-z][A-Za-z0-9+.-]*):\/\/:/g;
-const R15_SCHEME_START_RE = /\b[A-Za-z][A-Za-z0-9+.-]*:\/\//g;
-const MASKED_AUTHORITY_PREFIX_RE = /(?:[^\s:@/]*:)?(?:\[REDACTED(?::[^\]]+)?\]|<redacted>|<REDACTED:[^>]+>|\[redacted\]|\[邮箱已隐藏\]|\*\*\*)@/y;
-const MASKED_AUTHORITY_CLOSERS = new Set([47, 63, 35, 44, 59, 41, 93, 125]); // / ? # , ; ) ] }
+// R142 r12: zero-replacement, zero-private-use-area architecture. Single-line authorities are
+// decided by a pure-index scanner over the original string (no scheme normalization, no PUA
+// dummy/guard sentinels, no restore passes); sensitive ?query parameters are masked by an
+// independent linear pass. The r8 legacy control-gap/cross-line scanner (findUrlCredentialSpans)
+// is unchanged: it keeps the original r8 cross-line behavior and runs before the single-line
+// scanner, whose closed/produced spans never overlap its output.
+const R12_SCHEME_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\//g;
+const R12_MASKED_PLACEHOLDER_RE = /(?:\[REDACTED(?::[^\]]+)?\]|<redacted>|<REDACTED:[^>]+>|\[redacted\]|\[邮箱已隐藏\]|\*\*\*)/y;
+const R12_AUTHORITY_CLOSERS = new Set([47, 63, 35, 44, 59, 41, 93, 125]); // / ? # , ; ) ] }
 
-function choosePrivatePlaceholder(text: string): string {
-  for (let code = 0xe300; code <= 0xf8ff; code += 1) {
-    const candidate = String.fromCharCode(code);
-    if (!text.includes(candidate)) return candidate;
-  }
-  return "\uE300R15\uE301";
-}
-
-/** Pick an angle-bracket placeholder prefix absent from `text` (preserved verbatim by r15). */
-function chooseShieldPrefix(text: string): string {
-  let idx = 0;
-  while (text.includes(`AEURL${idx}_`)) idx += 1;
-  return `AEURL${idx}_`;
-}
-
-/** R142 r11 unified generic scheme coverage. The frozen r15 master natively classifies the HTTP/
- * transport set above (left untouched); every other RFC 3986 `scheme://` (including file/ldaps/s3/
- * custom) is normalized to an HTTP alias variant absent from the input, with exact original scheme
- * bytes recorded per occurrence and restored in order after the pass. Every empty-username
- * `scheme://:<password>@host` gets one absent private-use username dummy so the master emits its
- * normal userinfo placeholder; the dummy is removed and mapped back to the original `:<password>`.
- * Strictly single-pass O(n), no backtracking. */
-function r15NormalizeSchemes(text: string): { text: string; guard: string; originalSchemes: string[]; dummy: string | null } {
-  const guard = R15_HTTP_ALIASES.find((candidate) => !text.includes(candidate + "://")) ?? R15_HTTP_ALIASES[0]!;
-  const originalSchemes: string[] = [];
-  let normalized = text.replace(R15_SCHEME_PREFIX_RE, (_m, scheme: string) => {
-    if (R15_NATIVE_SCHEMES.has(scheme.toLowerCase()) && scheme !== guard) return scheme + "://";
-    originalSchemes.push(scheme);
-    return guard + "://";
-  });
-  let dummy: string | null = null;
-  if (normalized.includes("://:")) {
-    dummy = choosePrivatePlaceholder(normalized);
-    normalized = normalized.replace(R15_EMPTY_USERNAME_RE, (_m, scheme: string) => scheme + "://" + dummy + ":");
-  }
-  return { text: normalized, guard, originalSchemes, dummy };
-}
-
-function restoreNormalizedSchemes(text: string, guard: string, originalSchemes: string[], dummy: string | null): string {
-  const restored = dummy === null ? text : text.split(dummy).join("");
-  const needle = guard + "://";
-  let idx = 0;
-  let pos = 0;
-  let out = "";
-  while (true) {
-    const found = restored.indexOf(needle, pos);
-    if (found < 0) return out + restored.slice(pos);
-    out += restored.slice(pos, found) + (originalSchemes[idx++] ?? guard) + "://";
-    pos = found + needle.length;
-  }
-}
-
-interface ClosedAuthorityGuards {
-  protectedText: string;
-  guards: Map<string, string>;
-  count: number;
-}
-
-/** R142 r11 closed masked-authority boundary. A `scheme://userinfo@valid-host` whose userinfo is
- * already exactly a redaction placeholder (optional `user:` prefix) and whose host is followed by
- * `/ ? # , ; ) ] }`, whitespace/EOL (or a valid numeric port then one of those) is closed: replace
- * the whole prefix with an inert private-use char before r15 so the master can never re-consume
- * its `@host`, path e-mail or an adjacent URL. A forged suffix such as `[REDACTED]CANARY@host`
- * does not match and is still redacted. O(n) scan, single-char map restore is O(n). */
-function guardClosedMaskedAuthorities(text: string): ClosedAuthorityGuards {
-  if (!text.includes("://")) return { protectedText: text, guards: new Map(), count: 0 };
-  const guards = new Map<string, string>();
-  const usedPrivate = new Uint8Array(0x1900); // 0xE000..0xF8FF: O(n) once, never text.includes per occurrence
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code >= 0xe000 && code <= 0xf8ff) usedPrivate[code - 0xe000] = 1;
-  }
-  let nextFree = 0xe000;
-  let out = "";
-  let last = 0;
-  let count = 0;
-  R15_SCHEME_START_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = R15_SCHEME_START_RE.exec(text))) {
-    const schemeStart = match.index;
-    const authorityStart = R15_SCHEME_START_RE.lastIndex;
-    MASKED_AUTHORITY_PREFIX_RE.lastIndex = authorityStart;
-    if (!MASKED_AUTHORITY_PREFIX_RE.test(text)) continue;
-    const hostStart = MASKED_AUTHORITY_PREFIX_RE.lastIndex;
-    const hostToken = readCredentialHostToken(text, hostStart);
-    if (hostToken === null) continue;
-    let tokenEnd = hostStart + hostToken.length;
-    if (text.charCodeAt(tokenEnd) === 58) { // optional valid numeric port belongs to the closed authority
-      let portEnd = tokenEnd + 1;
-      while (portEnd < text.length && isDigitCode(text.charCodeAt(portEnd))) portEnd += 1;
-      if (portEnd === tokenEnd + 1 || !isValidWhatwgPort(text.slice(tokenEnd + 1, portEnd))) continue;
-      tokenEnd = portEnd;
+/** R142 r12 closed already-masked authority boundary (REV11-02 / REV11-04 / REV10-03). Returns the
+ * end index after `@<valid-host>` (+ optional valid numeric port) when `uStart` begins a CLOSED
+ * masked authority: `<placeholder>@host`, `user:<placeholder>@host`, email-style username
+ * `alice@example.com:<placeholder>@host`, or empty-username `:<placeholder>@host`, with the host
+ * followed by `/ ? # , ; ) ] }`, whitespace/EOL (or a valid port then one of those). A forged
+ * suffix such as `[REDACTED]CANARY@host` never matches: the placeholder must end exactly at `@`.
+ * Pure index inspection — zero string rewriting, zero private-use characters. */
+function r12ClosedMaskedAuthorityEnd(text: string, uStart: number, lineEnd: number): number {
+  if (uStart >= lineEnd) return -1;
+  let phStart = uStart;
+  R12_MASKED_PLACEHOLDER_RE.lastIndex = uStart;
+  let match = R12_MASKED_PLACEHOLDER_RE.exec(text);
+  if (match === null) {
+    // Optional username before the placeholder separator colon. Usernames may contain `@`
+    // (email-style) and any non-whitespace non-`/` character except `:` itself.
+    let i = uStart;
+    while (i < lineEnd) {
+      const code = text.charCodeAt(i);
+      if (code === 58) break; // ':'
+      if (code === 47 || code === 63 || code === 35 || isR15WhitespaceAt(text, i)) return -1;
+      i += 1;
     }
-    if (tokenEnd < text.length) {
-      const ch = text[tokenEnd]!;
-      if (!MASKED_AUTHORITY_CLOSERS.has(text.charCodeAt(tokenEnd)) && !/\s/.test(ch)) continue;
-    }
-    while (nextFree <= 0xf8ff && usedPrivate[nextFree - 0xe000] === 1) nextFree += 1;
-    if (nextFree > 0xf8ff) break; // adversarial private-use exhaustion: leave the rest to normal scanning
-    const token = String.fromCharCode(nextFree);
-    usedPrivate[nextFree - 0xe000] = 1;
-    nextFree += 1;
-    out += text.slice(last, schemeStart) + token;
-    guards.set(token, text.slice(schemeStart, tokenEnd));
-    last = tokenEnd;
-    count += 1;
-    R15_SCHEME_START_RE.lastIndex = tokenEnd;
+    if (i >= lineEnd || text.charCodeAt(i) !== 58 || i + 1 >= lineEnd) return -1;
+    phStart = i + 1;
+    R12_MASKED_PLACEHOLDER_RE.lastIndex = phStart;
+    match = R12_MASKED_PLACEHOLDER_RE.exec(text);
+    if (match === null) return -1;
   }
-  if (count === 0) return { protectedText: text, guards, count: 0 };
-  out += text.slice(last);
-  return { protectedText: out, guards, count };
+  const phEnd = phStart + match[0].length;
+  if (phEnd >= lineEnd || text.charCodeAt(phEnd) !== 64) return -1; // '@'
+  const hostToken = readCredentialHostToken(text, phEnd + 1);
+  if (hostToken === null) return -1;
+  let end = phEnd + 1 + hostToken.length;
+  if (end < lineEnd && text.charCodeAt(end) === 58) { // optional valid numeric port
+    let portEnd = end + 1;
+    while (portEnd < lineEnd && isDigitCode(text.charCodeAt(portEnd))) portEnd += 1;
+    if (!isValidWhatwgPort(text.slice(end + 1, portEnd))) return -1;
+    end = portEnd;
+  }
+  if (end < lineEnd) {
+    const code = text.charCodeAt(end);
+    if (!R12_AUTHORITY_CLOSERS.has(code) && !isR15WhitespaceAt(text, end)) return -1;
+  }
+  return end;
 }
 
-function restoreClosedAuthorityGuards(text: string, guards: Map<string, string>): string {
-  if (guards.size === 0) return text;
-  let out = "";
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i]!;
-    const original = guards.get(ch);
-    out += original === undefined ? ch : original;
+interface R12AuthoritySpan {
+  kind: "closed" | "mask";
+  schemeStart: number;
+  uStart: number;
+  replaceStart: number;
+  replaceEnd: number;
+  authorityEnd: number;
+}
+
+/** R142 r12 pure-index single-line authority scanner (REV11-05 / REV10-01 / REV10-02). Walks every
+ * physical line (never across `\r`/`\n`) for any RFC 3986 `scheme://`, preserving the original
+ * scheme bytes/casing. Closed masked authorities are skipped byte-for-byte; otherwise the FIRST
+ * `@<valid-host>` whose userinfo slice carries a password colon, ends at a clear boundary and is
+ * not preserved by the six-entry AUTHORITY_EXCEPTION_TABLE truncates the mask exactly there —
+ * path e-mails and later URLs on the same line are never swallowed. Only `[replaceStart,
+ * replaceEnd)` index ranges are reported; nothing is copied, normalized or restored. */
+function r12ScanSingleLineAuthorities(text: string, excluded: ReadonlyArray<{ start: number; end: number }>): R12AuthoritySpan[] {
+  const spans: R12AuthoritySpan[] = [];
+  const n = text.length;
+  const getContainerMode = createEnclosingContainerLookup(text);
+  const isInsideDoubleQuote = createInsideDoubleQuoteLookup(text);
+  let exclPtr = 0;
+  let lineStart = 0;
+  while (lineStart < n) {
+    let lineEnd = lineStart;
+    while (lineEnd < n && text.charCodeAt(lineEnd) !== 10 && text.charCodeAt(lineEnd) !== 13) lineEnd += 1;
+    R12_SCHEME_RE.lastIndex = lineStart;
+    let cursor = lineStart;
+    let scheme: RegExpExecArray | null;
+    while ((scheme = R12_SCHEME_RE.exec(text)) !== null && scheme.index < lineEnd) {
+      const schemeStart = scheme.index;
+      const uStart = R12_SCHEME_RE.lastIndex;
+      if (uStart > lineEnd) break;
+      if (schemeStart < cursor) continue;
+      if (schemeStart > lineStart && isPrevDisallowedCode(text.charCodeAt(schemeStart - 1))) continue;
+      while (exclPtr < excluded.length && excluded[exclPtr]!.end <= schemeStart) exclPtr += 1;
+      const excl = excluded[exclPtr];
+      if (excl && schemeStart >= excl.start && schemeStart < excl.end) { // legacy-produced masked authority: keep byte-for-byte
+        cursor = excl.end;
+        R12_SCHEME_RE.lastIndex = Math.max(R12_SCHEME_RE.lastIndex, excl.end);
+        continue;
+      }
+      const closedEnd = r12ClosedMaskedAuthorityEnd(text, uStart, lineEnd);
+      if (closedEnd >= 0) {
+        spans.push({ kind: "closed", schemeStart, uStart, replaceStart: uStart, replaceEnd: uStart, authorityEnd: closedEnd });
+        cursor = closedEnd;
+        R12_SCHEME_RE.lastIndex = Math.max(R12_SCHEME_RE.lastIndex, closedEnd);
+        continue;
+      }
+      let decision: R12AuthoritySpan | null = null;
+      let at = uStart;
+      while (at < lineEnd) {
+        const code = text.charCodeAt(at);
+        if (code === 64) { // '@' candidate: try to close the authority here
+          at += 1;
+          if (at >= lineEnd || !canStartCredentialHostCode(text.charCodeAt(at))) continue;
+          const hostToken = readCredentialHostToken(text, at);
+          if (hostToken === null) continue;
+          const origSlice = text.slice(uStart, at - 1);
+          // An already-exact masked userinfo (any username shape, including email-style) is terminal
+          // for this scheme: never re-mask it and never let a later path/query @ steal the host.
+          if (ALREADY_MASKED_USERINFO_RE.test(origSlice)) break;
+          const colonIdx = origSlice.indexOf(":");
+          if (colonIdx < 0 || origSlice.length === colonIdx + 1) continue; // no password
+          // `user@host:port` authority: an @ before the colon closes a credential-less username@host
+          // when the colon is a port separator (empty or numeric port, then a URL delimiter). An
+          // email-style username whose colon leads real password characters stays a credential.
+          const atBeforeColon = origSlice.lastIndexOf("@", colonIdx - 1);
+          if (atBeforeColon >= 0) {
+            const hostPart = origSlice.slice(atBeforeColon + 1, colonIdx);
+            const afterColon = origSlice.slice(colonIdx + 1);
+            const portEnd = afterColon.search(/[/?#]/);
+            const portStr = portEnd < 0 ? afterColon : afterColon.slice(0, portEnd);
+            if ((portStr.length === 0 || /^\d+$/.test(portStr)) && isValidWhatwgPort(portStr) && readCredentialHostToken(hostPart, 0) !== null) continue;
+          }
+          const delimIdx = origSlice.search(/[/?#]/);
+          if (delimIdx >= 0 && delimIdx < colonIdx) continue; // URL delimiter before the password colon
+          if (delimIdx >= 0) {
+            // A complete `host:port` authority (including `[IPv6]:port`) before the first URL
+            // delimiter means the colon is a port separator, never a username:password split.
+            const beforeDelim = origSlice.slice(0, delimIdx);
+            const hostPort = beforeDelim.includes("@") ? beforeDelim.slice(beforeDelim.lastIndexOf("@") + 1) : beforeDelim;
+            const hostPrefix = readCredentialHostToken(hostPort, 0);
+            if (hostPrefix !== null) {
+              const rest = hostPort.slice(hostPrefix.length);
+              if (rest.length > 1 && rest.charCodeAt(0) === 58 && isValidWhatwgPort(rest.slice(1))) continue;
+            }
+          }
+          const hostEnd = at + hostToken.length;
+          let authorityEnd = hostEnd;
+          if (authorityEnd < lineEnd && text.charCodeAt(authorityEnd) === 58) { // optional port
+            let portEnd = authorityEnd + 1;
+            while (portEnd < lineEnd && isDigitCode(text.charCodeAt(portEnd))) portEnd += 1;
+            const portStr = text.slice(authorityEnd + 1, portEnd);
+            const emptyPortClosed = portStr.length === 0 &&
+              (portEnd >= lineEnd || R12_AUTHORITY_CLOSERS.has(text.charCodeAt(portEnd)) || isR15WhitespaceAt(text, portEnd));
+            if ((portStr.length > 0 && isValidWhatwgPort(portStr)) || emptyPortClosed) {
+              authorityEnd = portEnd;
+            } else {
+              // Invalid port (`:abc`, `:65536`, overflow): fail-closed like r8/r15 — the credential
+              // still masks; consume the invalid suffix up to the next clear authority boundary.
+              let suffixEnd = portEnd;
+              while (suffixEnd < lineEnd && !R12_AUTHORITY_CLOSERS.has(text.charCodeAt(suffixEnd)) && !isR15WhitespaceAt(text, suffixEnd)) suffixEnd += 1;
+              authorityEnd = suffixEnd;
+            }
+          }
+          if (authorityEnd < lineEnd) {
+            const boundary = text.charCodeAt(authorityEnd);
+            if (!R12_AUTHORITY_CLOSERS.has(boundary) && !isR15WhitespaceAt(text, authorityEnd)) continue;
+          }
+          if (excluded.some((r) => uStart < r.end && r.start < at - 1)) continue; // never overlap legacy output
+          const ctx: AuthorityExceptionContext = {
+            source: text, origStart: uStart, origEnd: at - 1, origSlice, hostToken, hostEnd,
+            schemeStart, containerMode: () => getContainerMode(schemeStart),
+            insideDoubleQuote: () => isInsideDoubleQuote(schemeStart),
+          };
+          if (AUTHORITY_EXCEPTION_TABLE.some((rule) => rule.preserves(ctx))) continue;
+          decision = {
+            kind: "mask", schemeStart, uStart,
+            replaceStart: uStart + (origSlice.charCodeAt(0) === 58 ? 1 : 0), // empty username keeps ':'
+            replaceEnd: at - 1, authorityEnd,
+          };
+          break;
+        }
+        if (isAlphaCode(code) && isFreshUrlSchemeAt(text, at)) break; // a fresh URL starts a new authority
+        at += 1;
+      }
+      if (decision !== null) {
+        spans.push(decision);
+        cursor = decision.authorityEnd;
+        R12_SCHEME_RE.lastIndex = Math.max(R12_SCHEME_RE.lastIndex, decision.authorityEnd);
+      } else {
+        cursor = Math.max(cursor, uStart);
+      }
+    }
+    if (lineEnd >= n) break;
+    lineStart = lineEnd + 1;
+    if (text.charCodeAt(lineEnd) === 13 && lineStart < n && text.charCodeAt(lineStart) === 10) lineStart += 1;
   }
-  return out;
+  return spans;
 }
 
 const URL_AUTHORITY_CREDENTIAL_RE = /:\/\/[^/?#\s]+@/;
@@ -204,6 +262,7 @@ function stripUrlFragmentsAfterR15(text: string): string {
       while (fragEnd < n) {
         const code = text.charCodeAt(fragEnd);
         if (code === 34 || code === 39 || code === 60 || code === 62 || isR15WhitespaceAt(text, fragEnd)) break;
+        if ((code === 125 || code === 93) && isStructuralCloseAt(text, fragEnd)) break; // keep container/JSON braces
         fragEnd += 1;
       }
       const fragment = text.slice(end + 1, fragEnd);
@@ -226,7 +285,7 @@ function stripUrlFragmentsAfterR15(text: string): string {
 }
 
 const ALREADY_MASKED_PASSWORD_RE = /^(?:\[REDACTED(?::[^\]]+)?\]|<redacted>|<REDACTED:[^>]+>|\[redacted\]|\[邮箱已隐藏\]|\*\*\*)$/;
-const ALREADY_MASKED_USERINFO_RE = /^(?:[^\s:@]*:)?(?:\[REDACTED(?::[^\]]+)?\]|<redacted>|<REDACTED:[^>]+>|\[redacted\]|\[邮箱已隐藏\]|\*\*\*)$/;
+const ALREADY_MASKED_USERINFO_RE = /^(?:[^\s:/]*:)?(?:\[REDACTED(?::[^\]]+)?\]|<redacted>|<REDACTED:[^>]+>|\[redacted\]|\[邮箱已隐藏\]|\*\*\*)$/;
 const SENSITIVE_QUERY_SLICE_RE = /(?:^|[?&;])(?:access_token|id_token|refresh_token|token|secret|password|passwd|pwd|api_?key|auth|bearer|credential|session|sig|signature)=/i;
 
 /** True when `text[index]` is inside a double-quoted string on the current line. */
@@ -269,7 +328,7 @@ function crossesClosingDoubleQuote(slice: string): boolean {
   return false;
 }
 
-export interface AuthorityExceptionContext { source: string; origStart: number; origEnd: number; origSlice: string; hostToken: string | null; hostEnd: number; schemeStart: number; containerMode: () => number; }
+export interface AuthorityExceptionContext { source: string; origStart: number; origEnd: number; origSlice: string; hostToken: string | null; hostEnd: number; schemeStart: number; containerMode: () => number; insideDoubleQuote?: () => boolean; }
 /** keepExamples＝应保留正例（必须逐字节保留且两个入口均不报出）；maskExamples＝应遮住反例（仍须遮住、报出并幂等）。 */
 export interface AuthorityExceptionRule { id: string; summary: string; keepExamples: readonly string[]; maskExamples: readonly string[]; preserves: (ctx: AuthorityExceptionContext) => boolean; }
 
@@ -302,7 +361,8 @@ export const AUTHORITY_EXCEPTION_TABLE: readonly AuthorityExceptionRule[] = [
 
 /** r8 JSON quote / unquoted container close / structural-open boundary, unchanged (不放宽). */
 function isR8ContainerBoundary(c: AuthorityExceptionContext): boolean {
-  if (isInsideDoubleQuoteOnLine(c.source, c.schemeStart) && crossesClosingDoubleQuote(c.origSlice)) return true;
+  const inQuote = c.insideDoubleQuote ? c.insideDoubleQuote() : isInsideDoubleQuoteOnLine(c.source, c.schemeStart);
+  if (inQuote && crossesClosingDoubleQuote(c.origSlice)) return true;
   const mode = c.containerMode();
   if (mode !== 0) for (let i = 0; i < c.origSlice.length; i += 1) {
     const code = c.origSlice.charCodeAt(i);
@@ -311,89 +371,89 @@ function isR8ContainerBoundary(c: AuthorityExceptionContext): boolean {
   return /\s[\{\[]\s*"/.test(c.origSlice);
 }
 
-/** r8 legacy cross-line behavior for raw CR/LF fragments (outside r10's single-line scope). */
-function legacyR8CrossLinePreserved(ctx: AuthorityExceptionContext): boolean {
-  const slashIdx = ctx.origSlice.indexOf("/");
-  if (slashIdx > 0 && isHostPortAuthorityPrefix(authorityHostPortCandidate(ctx.origSlice, slashIdx))) return true;
-  const nlIdx = ctx.origSlice.search(/[\r\n]/);
-  if (nlIdx < 0) return false;
-  const firstLine = ctx.origSlice.slice(0, nlIdx), firstCompact = firstLine.replace(/[\t\r\n]/g, "");
-  if (!firstCompact.includes(":") || ctx.origSlice.includes(" ") || isHostPortAuthorityPrefix(firstCompact)) return true;
-  if (/[}\]]\s+\S*$/.test(firstLine) || /\r?\n\s*[}\]]/.test(ctx.origSlice)) return true;
-  return /^[^\s/:@]+:[^\s/@]+$/.test(ctx.origSlice.slice(nlIdx + 1).replace(/^[\r\n\t]+/, ""));
-}
-
-/** True when r15 replaced a `scheme://<this>@host` userinfo span r10 must NOT mask: single-line defaults to masked; only the table or r8 raw-CR/LF behavior may preserve. */
-function isR100DocumentedAuthorityNegative(source: string, origStart: number, origEnd: number, origSlice: string, getContainerMode: (idx: number) => number): boolean {
-  const hostToken = readCredentialHostToken(source, origEnd + 1);
-  let schemeStart = origStart - 3;
-  while (schemeStart > 0 && isSchemeTailCode(source.charCodeAt(schemeStart - 1))) schemeStart -= 1;
-  const ctx: AuthorityExceptionContext = { source, origStart, origEnd, origSlice, hostToken, hostEnd: origEnd + 1 + (hostToken === null ? 0 : hostToken.length), schemeStart, containerMode: () => getContainerMode(schemeStart) };
-  if (/[\r\n]/.test(origSlice) && legacyR8CrossLinePreserved(ctx)) return true;
-  return AUTHORITY_EXCEPTION_TABLE.some((rule) => rule.preserves(ctx));
-}
-
-interface R15AlignedReplacement {
-  kind: "authority" | "query" | "other";
-  origStart: number;
-  origEnd: number;
-  origSlice: string;
-  accepted: boolean;
-}
-
-/** Run promoted r15 redactCredentialText unconditionally on `text` and align every placeholder
- * emission back to its exact `[origStart, origEnd)` slice in `text` in O(n). */
-function runR15Aligned(text: string): {
-  replacements: R15AlignedReplacement[];
-  chunks: string[];
-} {
-  const guarded = guardClosedMaskedAuthorities(text);
-  const source = guarded.protectedText;
-  const normalized = r15NormalizeSchemes(source);
-  const placeholder = choosePrivatePlaceholder(normalized.text);
-  let fromR15 = redactCredentialText(normalized.text, { credentialPlaceholder: placeholder });
-  fromR15 = restoreNormalizedSchemes(fromR15, normalized.guard, normalized.originalSchemes, normalized.dummy);
-  if (!fromR15.includes(placeholder)) return { replacements: [], chunks: [text] };
-  const rawChunks = fromR15.split(placeholder);
-  const replacements: R15AlignedReplacement[] = [];
-  const getContainerMode = createEnclosingContainerLookup(source);
+/** R142 r12: incremental O(n) forward-only equivalent of isInsideDoubleQuoteOnLine for
+ * monotonically ascending scheme indices (same line-reset/backslash-parity semantics), so the
+ * six-entry exception table never rescans the line prefix per candidate on 3000-URL lines. */
+function createInsideDoubleQuoteLookup(text: string): (index: number) => boolean {
   let cursor = 0;
-  let lastAcceptedUrlEnd = -1;
-  for (let i = 0; i < rawChunks.length - 1; i += 1) {
-    const left = rawChunks[i]!;
-    const right = rawChunks[i + 1]!;
-    cursor += left.length;
-    const origStart = cursor;
-    let origEnd: number;
-    if (right.length === 0) {
-      origEnd = source.length;
-    } else {
-      // Find the next occurrence of `right` (or its prefix if multiple placeholders sit close).
-      const probe = right.length > 64 ? right.slice(0, 64) : right;
-      const found = source.indexOf(probe, origStart);
-      origEnd = found >= 0 ? found : source.length;
-    }
-    const origSlice = source.slice(origStart, origEnd);
-    cursor = origEnd;
-    const isAuthority =
-      origStart >= 3 && source.slice(origStart - 3, origStart) === "://" && source[origEnd] === "@";
-    if (isAuthority) {
-      const accepted = !isR100DocumentedAuthorityNegative(source, origStart, origEnd, origSlice, getContainerMode);
-      if (accepted) {
-        // Track end of this URL so its sensitive query parameter (e.g. `?access_token=...`) is also accepted.
-        let urlEnd = origEnd + 1;
-        while (urlEnd < source.length && !/[\s"'<>]/.test(source[urlEnd]!)) urlEnd += 1;
-        lastAcceptedUrlEnd = Math.max(lastAcceptedUrlEnd, urlEnd);
+  let quoteBsParity = -1;
+  let bsRun = 0;
+  return (index: number): boolean => {
+    while (cursor < index) {
+      const c = text.charCodeAt(cursor);
+      if (c === 10 || c === 13) { quoteBsParity = -1; bsRun = 0; cursor += 1; continue; }
+      if (c === 92) { bsRun += 1; cursor += 1; continue; }
+      if (c === 34) {
+        const parity = bsRun & 1;
+        if (quoteBsParity < 0) quoteBsParity = parity;
+        else if (quoteBsParity === parity) quoteBsParity = -1;
+        bsRun = 0;
+        cursor += 1;
+        continue;
       }
-      replacements.push({ kind: "authority", origStart, origEnd, origSlice, accepted });
-    } else if (origStart < lastAcceptedUrlEnd || SENSITIVE_QUERY_SLICE_RE.test(origSlice)) {
-      replacements.push({ kind: "query", origStart, origEnd, origSlice, accepted: true });
-    } else {
-      replacements.push({ kind: "other", origStart, origEnd, origSlice, accepted: false });
+      bsRun = 0;
+      cursor += 1;
     }
+    return quoteBsParity >= 0;
+  };
+}
+
+/** True iff some suffix of text[colon-16, colon) matches `[A-Za-z][A-Za-z0-9+.-]{0,15}` (ASCII). */
+function r12HasSchemeBeforeColon(text: string, colon: number): boolean {
+  let start = colon;
+  let steps = 0;
+  let hasLetter = false;
+  while (start > 0 && steps < 16) {
+    const code = text.charCodeAt(start - 1);
+    const isLetter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+    const isSchemeChar = isLetter || (code >= 48 && code <= 57) || code === 43 || code === 45 || code === 46;
+    if (!isSchemeChar) break;
+    if (isLetter) hasLetter = true;
+    start -= 1;
+    steps += 1;
   }
-  const chunks = guarded.count === 0 ? rawChunks : rawChunks.map((chunk) => restoreClosedAuthorityGuards(chunk, guarded.guards));
-  return { replacements, chunks };
+  return hasLetter;
+}
+
+/** R142 r12 independent single-pass linear sensitive ?query redaction (REV11-03). Runs after
+ * authority masking and alongside stripUrlFragmentsAfterR15; it does NOT depend on whether the
+ * URL authority is raw, freshly masked or already masked. Every `scheme://base?query` whose query
+ * carries a sensitive key (the r8/r10 SENSITIVE_QUERY_SLICE_RE set: access_token, id_token,
+ * refresh_token, token, secret, password, passwd, pwd, api_key/apikey, auth, bearer, credential,
+ * session, sig, signature) has its whole query run replaced in the r15 output format
+ * `?token=CANARY_QUERY` -> `?[REDACTED]`. One monotonic forward scan, O(n), no backtracking. */
+function r12RedactSensitiveQueriesLinear(text: string, label: (secret: string) => string): string {
+  if (!text.includes("://") || !text.includes("?")) return text;
+  const n = text.length;
+  let out = "";
+  let last = 0;
+  let search = 0;
+  while (search < n) {
+    const colon = text.indexOf("://", search);
+    if (colon < 0) break;
+    if (!r12HasSchemeBeforeColon(text, colon)) { search = colon + 1; continue; }
+    let j = colon + 3;
+    while (j < n) {
+      const code = text.charCodeAt(j);
+      if (code === 63 || isR15WhitespaceAt(text, j)) break;
+      j += 1;
+    }
+    if (j >= n || text.charCodeAt(j) !== 63) { search = j; continue; }
+    if (j === colon + 3) { search = colon + 1; continue; } // `scheme://?q` has no base
+    let e = j + 1;
+    while (e < n) {
+      const code = text.charCodeAt(e);
+      if (code === 35 || code === 34 || code === 39 || code === 60 || code === 62 || isR15WhitespaceAt(text, e)) break;
+      if ((code === 125 || code === 93) && isStructuralCloseAt(text, e)) break; // keep container/JSON braces
+      e += 1;
+    }
+    if (SENSITIVE_QUERY_SLICE_RE.test("?" + text.slice(j + 1, e))) {
+      out += text.slice(last, j + 1) + label(text.slice(j + 1, e));
+      last = e;
+    }
+    search = e;
+  }
+  return last === 0 ? text : out + text.slice(last);
 }
 
 export interface SecretTokenPattern {
@@ -1414,65 +1474,57 @@ function redactUrlCredentialsTrackRanges(
 export const HIGH_ENTROPY_TOKEN_RE = /\b(?=[A-Za-z0-9_-]{32,}\b)(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z0-9_-]{32,}\b/g;
 
 /**
- * Apply every shared token pattern to `text`, replacing each secret with
- * `label(secret)`. URL userinfo keeps `scheme://user:` for R100-matched spans
- * and unconditionally delegates every remaining URL authority across all ten
- * schemes to the promoted r15 master (per-span, zero whole-string bypasses),
- * then strips sensitive/credentialed URL `#fragment` payloads.
+ * Apply every shared token pattern to `text`, replacing each secret with `label(secret)`.
+ * R142 r12 pipeline (zero replacement/restoration, zero private-use characters):
+ *   1. token-shaped credentials (PEM/provider/Bearer/Basic),
+ *   2. the unchanged r8 legacy URL userinfo scanner (control gaps, cross-line continuation,
+ *      JSON escaped quotes) keeps `scheme://user:` and masks only the password,
+ *   3. HIGH_ENTROPY catch-all outside every legacy-masked authority range (pure index exclusion),
+ *   4. the pure-index single-line authority scanner (closed masked authorities stay byte-intact;
+ *      the first closed `@<valid-host>` truncates the mask, original scheme bytes preserved),
+ *   5. the independent linear sensitive ?query pass, then sensitive/credentialed #fragment strip.
+ * `containsSecretToken` shares exactly the same scanner and six-entry exception table.
  */
 export function redactSecretTokens(text: string, label: (secret: string) => string): string {
   let out = text;
   for (const re of secretRedactRegexes()) out = out.replace(re, (match) => label(match));
   const tracked = redactUrlCredentialsTrackRanges(out, label);
-  // Apply HIGH_ENTROPY_TOKEN_RE before injecting uppercase/digit shield tags so its lookaheads
-  // never observe synthetic shield characters (exact R100 semantics).
-  const beforeEntropy = tracked.text;
-  let afterEntropy = "";
-  let shields: Array<{ token: string; restored: string }> = [];
+  out = tracked.text;
+  // HIGH_ENTROPY_TOKEN_RE runs on the original bytes outside every masked authority range; its
+  // lookaheads never observe synthetic characters (exact R100 semantics, no shield tags).
   if (tracked.maskedAuthorities.length === 0) {
-    afterEntropy = beforeEntropy.replace(HIGH_ENTROPY_TOKEN_RE, (match) => label(match));
+    out = out.replace(HIGH_ENTROPY_TOKEN_RE, (match) => label(match));
   } else {
-    const prefixTag = chooseShieldPrefix(beforeEntropy);
-    let pos = 0;
+    let rebuilt = "";
+    let cursor = 0;
     for (const auth of tracked.maskedAuthorities) {
-      afterEntropy += beforeEntropy.slice(pos, auth.start).replace(HIGH_ENTROPY_TOKEN_RE, (match) => label(match));
-      const token = `<REDACTED:${prefixTag}${shields.length}>@`;
-      shields.push({ token, restored: auth.value });
-      afterEntropy += token;
-      pos = auth.end;
+      rebuilt += out.slice(cursor, auth.start).replace(HIGH_ENTROPY_TOKEN_RE, (match) => label(match));
+      rebuilt += out.slice(auth.start, auth.end);
+      cursor = auth.end;
     }
-    afterEntropy += beforeEntropy.slice(pos).replace(HIGH_ENTROPY_TOKEN_RE, (match) => label(match));
+    out = rebuilt + out.slice(cursor).replace(HIGH_ENTROPY_TOKEN_RE, (match) => label(match));
   }
-  out = afterEntropy;
-
-  const { replacements, chunks } = runR15Aligned(out);
-  if (replacements.length > 0) {
-    let rebuilt = chunks[0]!;
-    let r15Index = 0;
-    for (let i = 0; i < replacements.length; i += 1) {
-      const rep = replacements[i]!;
-      if (rep.accepted) {
-        const masked = label(`r15:credential:${++r15Index}`);
-        // Empty-username userinfo keeps its literal separator colon: `scheme://:[REDACTED]@host`.
-        rebuilt += rep.kind === "authority" && rep.origSlice.length > 1 && rep.origSlice.charCodeAt(0) === 58 ? ":" + masked : masked;
-      } else {
-        rebuilt += rep.origSlice;
-      }
-      rebuilt += chunks[i + 1]!;
-    }
-    out = rebuilt;
+  const spans = r12ScanSingleLineAuthorities(out, tracked.maskedAuthorities);
+  let rebuilt = "";
+  let cursor = 0;
+  let maskedAny = false;
+  for (const span of spans) {
+    if (span.kind !== "mask") continue;
+    maskedAny = true;
+    rebuilt += out.slice(cursor, span.replaceStart);
+    rebuilt += label(out.slice(span.replaceStart, span.replaceEnd));
+    cursor = span.replaceEnd;
   }
-
-  for (const { token, restored } of shields) {
-    out = out.split(token).join(restored);
-  }
+  if (maskedAny) out = rebuilt + out.slice(cursor);
+  out = r12RedactSensitiveQueriesLinear(out, label);
   return stripUrlFragmentsAfterR15(out);
 }
 
-/** True when `text` contains any shared token-shaped credential. */
+/** True when `text` contains any shared token-shaped credential. Shares the pure-index
+ * single-line scanner and the six-entry AUTHORITY_EXCEPTION_TABLE with redactSecretTokens;
+ * sensitive query parameters alone keep the r8/r10 caliber (not reported without a credential). */
 export function containsSecretToken(text: string): boolean {
   if (SECRET_TOKEN_PATTERNS.some(({ regex }) => regex.test(text)) || containsUrlCredential(text)) return true;
   if (!text.includes("://")) return false;
-  const { replacements } = runR15Aligned(text);
-  return replacements.some((rep) => rep.kind === "authority" && rep.accepted);
+  return r12ScanSingleLineAuthorities(text, []).some((span) => span.kind === "mask");
 }
