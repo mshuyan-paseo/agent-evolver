@@ -113,3 +113,93 @@ test("R142 [AE-242A4-03]: public SSH/Git long-path restoration respects strict 8
     assert.equal(cleanDetail(i1, []), i1, `pad=${pad} internal not idempotent`);
   }
 });
+
+test("R142 [复审 R142-03/04/06/07]: ws/ftp/noncanonical 3-part passwords, placeholder-injected transport passwords, private placeholder hosts and cap boundary idempotence", () => {
+  // R142-03: ws/wss/ftp & noncanonical special schemes with 3-part whitespace/quote/angle passwords
+  const r3Cases: Array<{ raw: string; forbidden: string[] }> = [
+    { raw: "send failed ws://alice:CANARYP SECRET_MID SS@example.com/ws", forbidden: ["CANARYP", "SECRET_MID", "SS@"] },
+    { raw: "send failed wss://alice:CANARYP SECRET_MID SS@example.com/ws", forbidden: ["CANARYP", "SECRET_MID", "SS@"] },
+    { raw: "send failed ftp://alice:CANARYP SECRET_MID SS@example.com/ws", forbidden: ["CANARYP", "SECRET_MID", "SS@"] },
+    { raw: "send failed ws://alice:CANARY_A\u00a0CANARY_B\u00a0CANARY_C@example.com/ws", forbidden: ["CANARY_A", "CANARY_B", "CANARY_C"] },
+    { raw: "send failed ws://alice:CANARY_A\u3000CANARY_B\u3000CANARY_C@example.com/ws", forbidden: ["CANARY_A", "CANARY_B", "CANARY_C"] },
+    { raw: 'send failed ws://alice:ZQ7A"ZQ7B"ZQ7C@example.com/ws failed', forbidden: ["ZQ7A", "ZQ7B", "ZQ7C"] },
+    { raw: "send failed ws://alice:ZQ7A<ZQ7B>ZQ7C@example.com/ws failed", forbidden: ["ZQ7A", "ZQ7B", "ZQ7C"] },
+    { raw: "send failed https:/alice:ZQ7A ZQ7B ZQ7C@example.com/ws", forbidden: ["ZQ7A", "ZQ7B", "ZQ7C"] },
+    { raw: "send failed https:\\\\alice:ZQ7A ZQ7B ZQ7C@example.com/ws", forbidden: ["ZQ7A", "ZQ7B", "ZQ7C"] },
+    { raw: "send failed https:///alice:ZQ7A ZQ7B ZQ7C@example.com/ws", forbidden: ["ZQ7A", "ZQ7B", "ZQ7C"] },
+    { raw: "send failed redis:///alice:ZQ7A ZQ7B ZQ7C@example.com/ws", forbidden: ["ZQ7A", "ZQ7B", "ZQ7C"] },
+    { raw: 'https://example.com/api?token="ZQ7QUOTED_SECRET"&page=2', forbidden: ["ZQ7QUOTED_SECRET"] },
+    { raw: 'fatal: https://user.name:ZQ7A"}}ZQ7C failed', forbidden: ["ZQ7A", "ZQ7C"] },
+    { raw: 'fatal: ssh://user.name:ZQ7A"}}ZQ7C failed', forbidden: ["ZQ7A", "ZQ7C"] },
+  ];
+  for (const { raw, forbidden } of r3Cases) {
+    const out1 = cleanDetail(raw, []);
+    const out2 = cleanDetail(out1, []);
+    for (const tok of forbidden) {
+      assert.ok(!out1.includes(tok), `R142-03 leaked ${tok} for ${JSON.stringify(raw)} -> ${JSON.stringify(out1)}`);
+    }
+    assert.equal(out2, out1, `R142-03 not idempotent for ${JSON.stringify(raw)}: ${JSON.stringify(out1)} vs ${JSON.stringify(out2)}`);
+  }
+
+  // R142-04: transport passwords containing literal <INTERNAL_HOST> or <IP> must NEVER skip pre-masking
+  const r4Cases = [
+    "fatal: ssh://user.name:ZQ7A<INTERNAL_HOST> ZQ7B_MID ZQ7C@github.com/org/repo.git failed",
+    "fatal: ssh://user.name:ZQ7A<IP> ZQ7B_MID ZQ7C@github.com/org/repo.git failed",
+    "fatal: git+ssh://user.name:ZQ7A<INTERNAL_HOST> ZQ7B_MID ZQ7C@10.1.2.3/org/repo.git failed",
+    "fatal: ssh://user.name:ZQ7A<INTERNAL_HOST>\u00a0ZQ7B_MID\u00a0ZQ7C@gitlab.internal/org/repo.git failed",
+  ];
+  for (const raw of r4Cases) {
+    for (const [label, fn] of [
+      ["cleanDetail", (s: string) => cleanDetail(s, [])],
+      ["cleanBridgeDetail", (s: string) => cleanBridgeDetail(s, {})],
+    ] as const) {
+      const out1 = fn(raw);
+      const out2 = fn(out1);
+      assert.ok(!out1.includes("ZQ7A") && !out1.includes("ZQ7B_MID") && !out1.includes("ZQ7C"), `R142-04 ${label} leaked for ${raw} -> ${out1}`);
+      assert.equal(out2, out1, `R142-04 ${label} not idempotent: ${out1} vs ${out2}`);
+    }
+  }
+
+  // R142-06: non-transport scheme + private host placeholder (<IP> / <INTERNAL_HOST>) must stay idempotent
+  const r6Cases = [
+    "fatal: rediss://user.name:ZQ7PASS@10.1.2.3 failed",
+    "fatal: amqp://user:ZQ7PASS@gitlab.internal failed",
+    "fatal: redis://user:ZQ7PASS@10.1.2.3:6379 failed",
+    "fatal: mongodb://user:ZQ7PASS@10.0.0.7 failed",
+    "fatal: postgresql://user:ZQ7PASS@gitlab.internal failed",
+    "fatal: mysql://user:ZQ7PASS@192.168.1.9 failed",
+    "fatal: ftps://user:ZQ7PASS@10.1.2.3 failed",
+  ];
+  for (const raw of r6Cases) {
+    const out1 = cleanDetail(raw, []);
+    const out2 = cleanDetail(out1, []);
+    assert.ok(!out1.includes("ZQ7PASS"), `R142-06 leaked for ${raw} -> ${out1}`);
+    assert.equal(out2, out1, `R142-06 lost @ on pass 2 for ${raw}: ${out1} vs ${out2}`);
+  }
+
+  // R142-07: 800-char cap landing inside public transport host or private terminal must stay idempotent
+  const r7Cases = [
+    "汉".repeat(766) + " fatal: ssh://git@github-example.com/org/ghp_1234567890abcdef1234567890abcdef1234/repo.git tail",
+    "汉".repeat(775) + " fatal: ssh://deploy@gitlab.internal/secret/team/repo.git tail",
+    "a汉😀".repeat(191) + " fatal: ssh://git@github-example.com/org/ghp_1234567890abcdef1234567890abcdef1234/repo.git tail",
+    "a汉😀".repeat(192) + " fatal: ssh://git@github-example.com/org/ghp_1234567890abcdef1234567890abcdef1234/repo.git tail",
+    "alpha ".repeat(128).slice(0, 766) + " fatal: ssh://git@github-example.com/org/ghp_1234567890abcdef1234567890abcdef1234/repo.git tail",
+  ];
+  for (const raw of r7Cases) {
+    for (const [label, fn] of [
+      ["cleanDetail", (s: string) => cleanDetail(s, [])],
+      ["cleanBridgeDetail", (s: string) => cleanBridgeDetail(s, {})],
+    ] as const) {
+      const out1 = fn(raw);
+      const out2 = fn(out1);
+      assert.ok(out1.length <= 800, `R142-07 ${label} exceeded 800: ${out1.length}`);
+      // Verify no lone UTF-16 surrogates (ES2022-compatible equivalent of String.prototype.isWellFormed).
+      assert.ok(
+        !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(out1),
+        `R142-07 ${label} malformed surrogate`,
+      );
+      assert.ok(!out1.includes("ghp_1234567890") && !out1.includes("gitlab.internal"), `R142-07 ${label} leaked`);
+      assert.equal(out2, out1, `R142-07 ${label} cap non-idempotent: ${JSON.stringify(out1.slice(-60))} vs ${JSON.stringify(out2.slice(-60))}`);
+    }
+  }
+});

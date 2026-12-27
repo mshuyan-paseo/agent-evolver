@@ -805,8 +805,10 @@
   - `../test/fix242-r142-default-deny-url-policy.test.ts` :: `R142 [第12轮 5类回归守卫]: prose colons/dots, normal host:port URLs, JSON boundaries, 5-label idempotence and contains===changed stay intact`
   - `../test/fix242-r142-default-deny-url-policy.test.ts` :: `R142 [report-242-A4 真实复现串]: AE-242A4-01 and SH-242A4-01 repros are fully masked across runtime, regex, collector and lint`
   - `../test/fix242-r142-default-deny-url-policy.test.ts` :: `R142 [100KB 病态线性性能]: 100KB floods of @, :, scheme://, delimiters and JSON stay strictly linear (<150ms)`
+  - `../test/fix242-r142-default-deny-url-policy.test.ts` :: `R142 [复审 R142-01/02/05/06 + S1/S3]: extra slashes, bare quote-brace tails, nested/quoted/expanded query params, placeholder hosts and colon paths`
   - `tests/fix242-ae-r142-transport-and-cap.test.ts` :: `R142 [AE-242A4-01]: transport URL passwords with delimiters and dotted usernames never leak prefixes in cleanDetail or cleanBridgeDetail`
   - `tests/fix242-ae-r142-transport-and-cap.test.ts` :: `R142 [AE-242A4-03]: public SSH/Git long-path restoration respects strict 800-char cap with atomic placeholder preservation and idempotence`
+  - `tests/fix242-ae-r142-transport-and-cap.test.ts` :: `R142 [复审 R142-03/04/06/07]: ws/ftp/noncanonical 3-part passwords, placeholder-injected transport passwords, private placeholder hosts and cap boundary idempotence`
 
 ### REQ-28：R118（240-F5 独立终审）工具库路径边界、零泄露硬门禁、Windows 8.3 Git 路径与并发/恢复状态机一轮根治
 - 状态：`active`

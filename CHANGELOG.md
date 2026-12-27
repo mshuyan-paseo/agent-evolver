@@ -7,6 +7,7 @@
   - **AE-242A4-02（发布目标树门禁与文档现时态清理）**：根 `scripts/release.mjs` 对齐 R141 共享模板，先在 `.git/evolver-release-target-*` 物化完整目标版本树再运行全部强制门禁，附 `scripts/release-selftest.mjs` 2 条目标树版本校验回归；清理 `paseo-plugin/REQUIREMENTS.md` active REQ-27/28 与 `CHANGELOG.md` 过期 `0.14.3` 漂移表述，恢复干净树 `check-ae-consistency` `warnings=[]` 与 `r118-audit-gates.test.ts` 全绿。
   - **AE-242A4-03（公网 SSH/Git 长路径回填 800 字硬上限）**：`paseo-plugin/server/core-lifecycle.ts` 的 `cleanDetail` 在恢复 `nlGuard` 与传输 terminal 后重新执行占位符原子感知的严格 800 字 `…` 截断，严格先脱敏后截断且不把 `[REDACTED]`、`<INTERNAL_HOST>`、`[路径已隐藏]`、`[邮箱已隐藏]` 截断成半截。
   - **R141 已审批共享脱敏母版同步**：按 LF 规范化逐字节同步 `paseo-plugin/shared/private-text-redaction.ts`（`b3781963…`）与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`（`32d41b4f…`，1892 条向量），并通过 `scripts/sync-shared-redaction.mjs` 重新生成 `src/generated/private-text-redaction.ts`。
+  - **跨机独立终审 7 项必修（`R142-01`~`R142-07`）+ `S1`/`S3` 一轮清零**：关闭 `scheme://` 后多余 `/`/`\`/空白未闭合与闭合凭据漏遮、裸文本 `"}}`/`"]`/`,` 引号尾文密码漏遮、插件 `ws/wss/ftp` 与非规范 special scheme 三段密码中段漏遮（`scanUrlCredentials` 前置至 `sanitizeEmbeddedUrls` 之前）、`maskTransportPasswordSpans` 占位符字面量绕过、嵌套 URL 后 `&token=` 与双引号 query 值漏遮及扩展敏感 query 键表（`sessionid`/`authorization`/`access_key`/`oauth_code`/非纯数字 `code`），修复 `<IP>`/`<INTERNAL_HOST>` 占位主机与 800 字截断落入 URL authority 的幂等回归，并收敛无冒号 authority 合法 URL 路径/查询冒号误伤（S1）。
 
 ## v0.14.4（2026-12-26）
 

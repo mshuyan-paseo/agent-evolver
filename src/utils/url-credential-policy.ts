@@ -34,6 +34,7 @@ export interface UrlPolicyScanResult {
 
 const MARKER_SRC = String.raw`(?:\[REDACTED(?::[^\]]+)?\]|<redacted>|<REDACTED:[^>]+>|\[redacted\]|\[邮箱已隐藏\]|\*\*\*)`;
 const MARKER_RE = new RegExp(MARKER_SRC, "y");
+const PLACEHOLDER_HOST_RE = /(?:<IP>|<INTERNAL_HOST>)/y;
 const ALREADY_USERINFO_RE = new RegExp(String.raw`^(?:[^\s:/]*:)?${MARKER_SRC}$`);
 const SENSITIVE_ENDS = [
   "token",
@@ -45,6 +46,12 @@ const SENSITIVE_ENDS = [
   "signature",
   "credential",
   "session",
+  "sessionid",
+  "authorization",
+  "accesskey",
+  "accesskeyid",
+  "oauthcode",
+  "authcode",
 ];
 const SENSITIVE_EXACT = new Set(["auth", "sig", "bearer"]);
 const BRACKET_OR_QUOTE = new Set("()[]{}'\"".split(""));
@@ -147,6 +154,34 @@ function markerAt(text: string, i: number, end: number): string | null {
   MARKER_RE.lastIndex = i;
   const m = MARKER_RE.exec(text);
   return m !== null && MARKER_RE.lastIndex <= end ? m[0] : null;
+}
+
+/** Matches `<IP>` or `<INTERNAL_HOST>` placeholder hosts produced by plugin network redaction. */
+function placeholderHostAt(text: string, i: number, end: number): string | null {
+  PLACEHOLDER_HOST_RE.lastIndex = i;
+  const m = PLACEHOLDER_HOST_RE.exec(text);
+  return m !== null && PLACEHOLDER_HOST_RE.lastIndex <= end ? m[0] : null;
+}
+
+/**
+ * Bounded O(1) check whether index `s` lies inside an open double-quoted string on the same
+ * physical line (e.g. JSON `"url":"https://..."` or `"error":"fatal: https://..."`).
+ */
+function isInsideDoubleQuotedString(text: string, s: number): boolean {
+  if (s <= 0) return false;
+  if (text.charCodeAt(s - 1) === 34 && countPrecedingBackslashes(text, s - 1, Math.max(0, s - 32)) % 2 === 0) {
+    return true;
+  }
+  const floor = Math.max(0, s - 256);
+  let lineStart = s;
+  while (lineStart > floor && !isLineBreak(text.charCodeAt(lineStart - 1))) lineStart -= 1;
+  let inDoubleQuote = false;
+  for (let i = lineStart; i < s; i += 1) {
+    if (text.charCodeAt(i) === 34 && countPrecedingBackslashes(text, i, lineStart) % 2 === 0) {
+      inDoubleQuote = !inDoubleQuote;
+    }
+  }
+  return inDoubleQuote;
 }
 
 /** Returns index right after canonical `scheme://` starting at `pos`, else -1. */
@@ -321,9 +356,20 @@ export function isSensitiveKey(rawKey: string): boolean {
   return false;
 }
 
+function isShortNumericStatusCode(rawValue: string): boolean {
+  let inner = rawValue;
+  if (
+    inner.length >= 2 &&
+    ((inner[0] === '"' && inner[inner.length - 1] === '"') || (inner[0] === "'" && inner[inner.length - 1] === "'"))
+  ) {
+    inner = inner.slice(1, -1);
+  }
+  return /^\d{1,5}$/.test(inner);
+}
+
 /**
  * Finds `[vs, ve)` value spans of sensitive query/fragment parameters (`[?&;#]key=val`)
- * inside `[start, end)`.
+ * inside `[start, end)`, including double-quoted parameter values (`?token="SECRET"`).
  */
 function findSensitiveParamValues(
   text: string,
@@ -359,13 +405,29 @@ function findSensitiveParamValues(
     if (eq > keyStart && eq < end && text.charCodeAt(eq) === 61) {
       const key = text.slice(keyStart, eq);
       let ve = eq + 1;
-      while (ve < end) {
-        const vc = text[ve]!;
-        if (vc === "&" || vc === ";" || vc === "#" || isFragmentTerminator(text.charCodeAt(ve))) break;
-        ve += 1;
+      if (ve < end && text.charCodeAt(ve) === 34) {
+        // Double-quoted query value (e.g. `?token="SECRET"&page=2`): step to matching closing `"`.
+        let qEnd = ve + 1;
+        while (qEnd < end && !isSpaceCode(text.charCodeAt(qEnd))) {
+          if (text.charCodeAt(qEnd) === 34 && countPrecedingBackslashes(text, qEnd, ve) % 2 === 0) {
+            qEnd += 1;
+            break;
+          }
+          qEnd += 1;
+        }
+        ve = qEnd;
+      } else {
+        while (ve < end) {
+          const vc = text[ve]!;
+          if (vc === "&" || vc === ";" || vc === "#" || isFragmentTerminator(text.charCodeAt(ve))) break;
+          ve += 1;
+        }
       }
-      if (isSensitiveKey(key) && ve > eq + 1) {
-        ranges.push([eq + 1, ve]);
+      if (ve > eq + 1) {
+        const val = text.slice(eq + 1, ve);
+        const sensitive =
+          isSensitiveKey(key) || (key.toLowerCase() === "code" && !isShortNumericStatusCode(val));
+        if (sensitive) ranges.push([eq + 1, ve]);
       }
       i = ve;
       continue;
@@ -496,6 +558,18 @@ function whitelisted(text: string, uStart: number, end: number): boolean {
     if (sep === "/" || sep === "?" || sep === "#") {
       const firstColon = text.indexOf(":", auth.end);
       if (firstColon < 0 || firstColon > lastAt) return true;
+      // S1: when the authority itself has NO colon and is an unambiguous domain/IP/localhost
+      // (e.g. `https://example.com/org:team/alice@example.com` or `?time=12:30&email=alice@...`),
+      // colons strictly inside the path/query (without an embedded `://`) are not userinfo.
+      if (!auth.hasPort) {
+        const hostStr = text.slice(uStart, auth.end);
+        if (
+          (hostStr.includes(".") || hostStr.startsWith("[") || hostStr.toLowerCase() === "localhost") &&
+          !text.slice(auth.end, lastAt).includes("://")
+        ) {
+          return true;
+        }
+      }
     }
   }
   // (b) scheme://user@host[:port]... with a colon-free user and no suspicious later colon before @.
@@ -516,10 +590,37 @@ function whitelisted(text: string, uStart: number, end: number): boolean {
       }
     }
   }
-  // (c) already-masked userinfo form: marker@host or user:marker@host (email-style user allowed).
+  // (c) already-masked userinfo form: marker@host or user:marker@host (email-style user allowed),
+  // including plugin network placeholder hosts `<IP>` and `<INTERNAL_HOST>` (R142-06).
   const checkAlreadyAt = (at: number): boolean => {
     if (at < uStart || at >= end || text.charCodeAt(at) !== 64) return false;
     if (!ALREADY_USERINFO_RE.test(text.slice(uStart, at))) return false;
+    const ph = placeholderHostAt(text, at + 1, end);
+    if (ph !== null) {
+      let after = at + 1 + ph.length;
+      if (after < end && text.charCodeAt(after) === 58) {
+        let p = after + 1;
+        while (p < end && isDigit(text.charCodeAt(p))) p += 1;
+        if (p > after + 1 && isValidDecimalPort(text.slice(after + 1, p))) after = p;
+      }
+      if (at === lastAt) {
+        return (
+          after === end ||
+          text[after] === "/" ||
+          text[after] === "?" ||
+          text[after] === "#" ||
+          isOnlyTrailingPunct(text, after, end)
+        );
+      }
+      if (
+        after < end &&
+        (text[after] === "/" || text[after] === "?" || text[after] === "#")
+      ) {
+        const firstColon = text.indexOf(":", after);
+        if (firstColon < 0 || firstColon > lastAt) return true;
+      }
+      return false;
+    }
     const hostOnly = readHostToken(text, at + 1, end);
     if (hostOnly === null) return false;
     if (at === lastAt) return true;
@@ -553,7 +654,7 @@ function whitelisted(text: string, uStart: number, end: number): boolean {
  * (`<REDACTED:...>`, `[REDACTED]`, etc.) and serialized JSON escaped quotes (odd backslash runs
  * before `"`), and splitting at multi-URL separators only when the prefix already closes a URL.
  */
-function findFragmentEnd(text: string, uStart: number, n: number): number {
+function findFragmentEnd(text: string, uStart: number, n: number, urlQuoted: boolean): number {
   const authAtStart = parseAuthority(text, uStart, n);
   const cleanHostEnd = authAtStart !== null ? authAtStart.end : -1;
   const cleanHasPathSep =
@@ -575,13 +676,42 @@ function findFragmentEnd(text: string, uStart: number, n: number): number {
         e += m.length;
         continue;
       }
-      if (c === 60) break;
+      if (c === 60) {
+        // R142-06: preserve `<IP>` / `<INTERNAL_HOST>` right after already-masked `[REDACTED]@` or scheme://.
+        if (
+          e === uStart ||
+          (e > uStart && text.charCodeAt(e - 1) === 64 && ALREADY_USERINFO_RE.test(text.slice(uStart, e - 1)))
+        ) {
+          const ph = placeholderHostAt(text, e, n);
+          if (ph !== null) {
+            if (e > uStart) alreadyMaskedAtStart = true;
+            e += ph.length;
+            continue;
+          }
+        }
+        break;
+      }
     }
     if (c === 34) {
       // Serialized JSON escaped quote (`\"` with odd preceding backslashes) is interior content.
       if (countPrecedingBackslashes(text, e, uStart) % 2 === 1) {
         e += 1;
         continue;
+      }
+      // R142-05: double-quoted query value (`?token="SECRET"&page=2`) in unquoted text belongs to this URL.
+      if (!urlQuoted && e > uStart && text.charCodeAt(e - 1) === 61) {
+        let qEnd = e + 1;
+        while (qEnd < n && !isSpaceCode(text.charCodeAt(qEnd))) {
+          if (text.charCodeAt(qEnd) === 34 && countPrecedingBackslashes(text, qEnd, e) % 2 === 0) {
+            qEnd += 1;
+            break;
+          }
+          qEnd += 1;
+        }
+        if (qEnd > e + 1 && text.charCodeAt(qEnd - 1) === 34) {
+          e = qEnd;
+          continue;
+        }
       }
       break;
     }
@@ -639,21 +769,18 @@ function findFragmentEnd(text: string, uStart: number, n: number): number {
  * `{"url":"...","email":"..."}` or `{"url":"..."}`), never blocking raw password quotes
  * such as `"wss://u:p",TAIL@host` or `https://u:p"TAIL@host`.
  */
-function isJsonOrQuotedFieldBoundary(text: string, s: number, uStart: number, e: number, hasClosed: boolean): boolean {
-  if (e >= text.length || text.charCodeAt(e) !== 34) return false;
+function isJsonOrQuotedFieldBoundary(text: string, _s: number, uStart: number, e: number, _hasClosed: boolean, urlQuoted: boolean): boolean {
+  if (!urlQuoted || e >= text.length || text.charCodeAt(e) !== 34) return false;
   // Unescaped quote immediately preceded by even >0 backslashes in a JSON string (e.g. `\\"`).
   const bs = countPrecedingBackslashes(text, e, uStart);
   if (bs > 0 && bs % 2 === 0) return true;
-  if (s > 0 && text.charCodeAt(s - 1) === 34) {
-    if (hasClosed) return true;
-    const next = text[e + 1];
-    if (next === undefined || next === "}" || next === "]" || isSpaceCode(next.charCodeAt(0))) return true;
-    if (next === ",") {
-      let p = e + 2;
-      while (p < text.length && isSpaceCode(text.charCodeAt(p))) p += 1;
-      // JSON next property/element starts with `"`, `{`, `[`, or EOL; raw quote-comma-password does not.
-      if (p >= text.length || text[p] === '"' || text[p] === "{" || text[p] === "[") return true;
-    }
+  const next = text[e + 1];
+  if (next === undefined || next === "}" || next === "]" || isSpaceCode(next.charCodeAt(0))) return true;
+  if (next === ",") {
+    let p = e + 2;
+    while (p < text.length && isSpaceCode(text.charCodeAt(p))) p += 1;
+    // JSON next property/element starts with `"`, `{`, `[`, or EOL; raw quote-comma-password does not.
+    if (p >= text.length || text[p] === '"' || text[p] === "{" || text[p] === "[") return true;
   }
   return false;
 }
@@ -667,18 +794,18 @@ interface ContinuationMatch {
 
 /**
  * Checks whether an unescaped `"` at `pos` closes a JSON string field boundary
- * (`{"url":"...","email":"..."}` or `{"url":"..."}`), returning true when scanning must stop.
+ * (`{"url":"...","email":"..."}` or `{"url":"..."}`), returning true ONLY when the URL
+ * actually resides inside a double-quoted string (`urlQuoted === true`, R142-02).
  */
 function isJsonClosingQuoteAt(text: string, pos: number, urlQuoted: boolean): boolean {
-  if (pos >= text.length || text.charCodeAt(pos) !== 34) return false;
+  if (!urlQuoted || pos >= text.length || text.charCodeAt(pos) !== 34) return false;
   const next = text[pos + 1];
-  if (next === "}" || next === "]") return true;
+  if (next === undefined || next === "}" || next === "]" || isSpaceCode(next.charCodeAt(0))) return true;
   if (next === ",") {
     let p = pos + 2;
     while (p < text.length && isSpaceCode(text.charCodeAt(p))) p += 1;
     if (p >= text.length || text[p] === '"' || text[p] === "{" || text[p] === "[") return true;
   }
-  if (urlQuoted && (next === undefined || isSpaceCode(next.charCodeAt(0)))) return true;
   return false;
 }
 
@@ -984,10 +1111,37 @@ function findUrlStarts(text: string): UrlStartCandidate[] {
           const hasCtrlInScheme = compact.length !== i - start;
 
           if (!hasCtrlInScheme && i + 2 < n && text.charCodeAt(i + 1) === 47 && text.charCodeAt(i + 2) === 47) {
-            // Fast path: canonical `scheme://`
+            // Canonical `scheme://` with R142-01 handling for extra `/`, `\`, or whitespace right after `://`.
+            let uStart = i + 3;
+            if (special && lower !== "file") {
+              let p = uStart;
+              while (p < n && (text.charCodeAt(p) === 47 || text.charCodeAt(p) === 92 || isCtrlCode(text.charCodeAt(p)))) {
+                p += 1;
+              }
+              if (p === uStart && p < n && text.charCodeAt(p) === 32) {
+                // `https:// /alice:PASS`: space + extra slash(es) immediately before a colon-bearing credential.
+                let q = p;
+                while (q < n && (text.charCodeAt(q) === 32 || isCtrlCode(text.charCodeAt(q)))) q += 1;
+                if (q < n && (text.charCodeAt(q) === 47 || text.charCodeAt(q) === 92)) {
+                  while (q < n && (text.charCodeAt(q) === 47 || text.charCodeAt(q) === 92 || isCtrlCode(text.charCodeAt(q)))) q += 1;
+                  const probe = text.slice(q, Math.min(n, q + 128));
+                  if (/^[^/?#@:\s]+:[^\s]/.test(probe)) p = q;
+                }
+              }
+              uStart = p;
+            } else if (!special && uStart < n && (text.charCodeAt(uStart) === 47 || text.charCodeAt(uStart) === 92)) {
+              // Non-special extra slash(es) like `ssh:///alice:PASS` or `redis:///alice:A B@host`:
+              // advance past leading `/` only when a real credential (`user:pass` or `@`) follows.
+              let p = uStart;
+              while (p < n && (text.charCodeAt(p) === 47 || text.charCodeAt(p) === 92)) p += 1;
+              const probe = text.slice(p, Math.min(n, p + 128));
+              if (/^[^/?#@:\s]{2,}:[^\s]/.test(probe) || /^[^/?#@:\s]+:[^/?#\s]/.test(probe) || /^[^\s]*@/.test(probe)) {
+                uStart = p;
+              }
+            }
             out.push({
               start,
-              uStart: i + 3,
+              uStart,
               scheme: lower,
               canonicalPrefix: text.slice(start, i + 3),
               special,
@@ -1120,6 +1274,8 @@ function processFragment(
   cand: UrlStartCandidate,
   e: number,
   label: (secret: string) => string,
+  urlQuoted: boolean,
+  allowAmpStart: boolean,
 ): FragmentResult {
   const { start: s, uStart, canonicalPrefix, canonical } = cand;
   const original = text.slice(s, e);
@@ -1137,7 +1293,6 @@ function processFragment(
     if (ALREADY_USERINFO_RE.test(frag)) {
       return { output: original, changed: false, credential: false, query: false, end: e, span: null };
     }
-    const urlQuoted = s > 0 && text.charCodeAt(s - 1) === 34;
     // Sentence prose `https://example.com: note` (valid host + trailing `:` followed by whitespace/EOL,
     // with no password characters and no closing `@host`): preserve untouched.
     if (frag.endsWith(":") && frag.length > 1 && validHost(frag.slice(0, -1)) && endsAtBreak) {
@@ -1183,7 +1338,7 @@ function processFragment(
     // `https://example.com:443 @alice` and `https://example.com:8080, contact alice@example.com`.
     if (clean && auth !== null && auth.hasPort && auth.end === e && endsAtBreak && e < text.length) {
       const nextCode = text.charCodeAt(e);
-      if (!isJsonOrQuotedFieldBoundary(text, s, uStart, e, false)) {
+      if (!isJsonOrQuotedFieldBoundary(text, s, uStart, e, false, urlQuoted)) {
         const isRawQuote = nextCode === 34;
         const cont = findContinuationClosingAt(text, e, label, !isRawQuote, 1, urlQuoted);
         if (cont !== null) {
@@ -1206,7 +1361,7 @@ function processFragment(
       if (
         endsAtBreak &&
         e < text.length &&
-        !isJsonOrQuotedFieldBoundary(text, s, uStart, e, false) &&
+        !isJsonOrQuotedFieldBoundary(text, s, uStart, e, false, urlQuoted) &&
         !closesContainer
       ) {
         const cont = findContinuationClosingAt(text, e, label, false, 2, urlQuoted);
@@ -1222,23 +1377,29 @@ function processFragment(
           };
         }
       }
+      // R142-02: in bare unquoted text, a raw `"` glued inside a dangling password token
+      // (e.g. `https://user.name:ZQ7A"}}ZQ7C failed`) belongs to that same non-whitespace token.
+      let finalEnd = e;
+      if (!urlQuoted && finalEnd < text.length && text.charCodeAt(finalEnd) === 34) {
+        while (finalEnd < text.length && !isSpaceCode(text.charCodeAt(finalEnd))) finalEnd += 1;
+      }
       // Preserve closing container punctuation (e.g. `}` / `]` / `}]` / `],`) outside the masked dangling token.
-      let maskEnd = e;
-      if (closesContainer) {
+      let maskEnd = finalEnd;
+      if (closesContainer && finalEnd === e) {
         while (maskEnd > uStart && (text[maskEnd - 1] === "," || text[maskEnd - 1] === ";")) maskEnd -= 1;
         while (maskEnd > uStart && (text[maskEnd - 1] === "}" || text[maskEnd - 1] === "]")) maskEnd -= 1;
       }
       return {
-        output: canonicalPrefix + label(text.slice(uStart, maskEnd)) + text.slice(maskEnd, e),
+        output: canonicalPrefix + label(text.slice(uStart, maskEnd)) + text.slice(maskEnd, finalEnd),
         changed: true,
         credential: true,
         query: false,
-        end: e,
+        end: finalEnd,
         span: makeCredSpan(text, s, uStart, maskEnd, false),
       };
     }
 
-    const q = maskQuery(frag, label, false);
+    const q = maskQuery(frag, label, allowAmpStart);
     return {
       output: q.changed ? original.slice(0, uStart - s) + q.text : original,
       changed: q.changed,
@@ -1256,7 +1417,6 @@ function processFragment(
     const firstAt = text.indexOf("@", uStart);
     const authB = firstAt >= uStart && firstAt < e ? parseAuthority(text, firstAt + 1, e) : null;
     if (authB !== null && authB.end === e && !ALREADY_USERINFO_RE.test(text.slice(uStart, firstAt))) {
-      const urlQuoted = s > 0 && text.charCodeAt(s - 1) === 34;
       if (!authB.hasPort && e < text.length && isCtrlCode(text.charCodeAt(e))) {
         if (hasCtrlSplitColonPassword(text, uStart, e)) {
           const cont = findContinuationClosingAt(text, e, label, false, 2, urlQuoted);
@@ -1272,7 +1432,7 @@ function processFragment(
             };
           }
         }
-      } else if (authB.hasPort && endsAtBreak && e < text.length && !isJsonOrQuotedFieldBoundary(text, s, uStart, e, false)) {
+      } else if (authB.hasPort && endsAtBreak && e < text.length && !isJsonOrQuotedFieldBoundary(text, s, uStart, e, false, urlQuoted)) {
         const isRawQuote = text.charCodeAt(e) === 34;
         const cont = findContinuationClosingAt(text, e, label, !isRawQuote, 1, urlQuoted);
         if (cont !== null) {
@@ -1288,7 +1448,7 @@ function processFragment(
         }
       }
     }
-    const q = maskQuery(frag, label, false);
+    const q = maskQuery(frag, label, allowAmpStart);
     return {
       output: q.changed ? original.slice(0, uStart - s) + q.text : original,
       changed: q.changed,
@@ -1300,9 +1460,8 @@ function processFragment(
   }
 
   // Not proven clean: default hide.
-  const urlQuoted = s > 0 && text.charCodeAt(s - 1) === 34;
   const closedInFrag = hasClosedCredAt(text, uStart, e);
-  const closingQuote = isJsonOrQuotedFieldBoundary(text, s, uStart, e, closedInFrag);
+  const closingQuote = isJsonOrQuotedFieldBoundary(text, s, uStart, e, closedInFrag, urlQuoted);
   if (endsAtBreak && e < text.length && !closingQuote && !closesUnquotedEnclosingContainer(text, s, frag)) {
     const allowCont = !closedInFrag || !isLineBreak(text.charCodeAt(e)) || hasCtrlSplitColonPassword(text, uStart, e);
     if (allowCont) {
@@ -1360,10 +1519,12 @@ export function scanUrlCredentials(text: string, label: (secret: string) => stri
   let queryMasked = false;
   let seenUrlOnLine = false;
   let seenCredUrlOnLine = false;
+  let outerQueryOpen: boolean = false;
   const credentialSpans: UrlCredentialSpan[] = [];
 
   const emitGap = (to: number) => {
     if (to <= last) return;
+    outerQueryOpen = false;
     const gap = text.slice(last, to);
     let lb = -1;
     for (let g = 0; g < gap.length; g += 1) {
@@ -1420,9 +1581,11 @@ export function scanUrlCredentials(text: string, label: (secret: string) => stri
         continue;
       }
     }
-    const e = findFragmentEnd(text, cand.uStart, n);
     emitGap(cand.start);
-    const res = processFragment(text, cand, e, label);
+    const urlQuoted = isInsideDoubleQuotedString(text, cand.start);
+    const e = findFragmentEnd(text, cand.uStart, n, urlQuoted);
+    const allowAmpStart: boolean = outerQueryOpen && cand.start === last && last > 0 && text.charCodeAt(last - 1) === 61;
+    const res = processFragment(text, cand, e, label, urlQuoted, allowAmpStart);
     out += res.output;
     last = res.end;
     if (res.changed) changed = true;
@@ -1431,6 +1594,13 @@ export function scanUrlCredentials(text: string, label: (secret: string) => stri
     if (res.span !== null) credentialSpans.push(res.span);
     seenUrlOnLine = true;
     if (res.credential) seenCredUrlOnLine = true;
+    // R142-05: propagate outer query context when a URL splits at `=nestedScheme://` so trailing
+    // `&token=...` after the nested URL is still scanned as a query parameter.
+    const fragSlice = text.slice(cand.uStart, res.end);
+    outerQueryOpen =
+      res.end > cand.uStart &&
+      text.charCodeAt(res.end - 1) === 61 &&
+      (allowAmpStart || fragSlice.includes("?") || fragSlice.includes("#"));
   }
 
   emitGap(n);

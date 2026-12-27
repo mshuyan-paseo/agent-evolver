@@ -829,7 +829,6 @@ function maskTransportPasswordSpans(text: string): string {
     const schemeMatch = TRANSPORT_CRED_SCHEME_RE.exec(raw);
     if (!schemeMatch) continue;
     if (WHITELIST_EMPTY_COLON_SPAN_RE.test(raw)) continue;
-    if (raw.includes("<INTERNAL_HOST>") || raw.includes("<IP>")) continue;
     const userinfo = text.slice(span.start + schemeMatch[0].length, span.passwordEnd);
     // Only pre-mask real password-bearing / colon-bearing userinfo; bare username aliases without
     // a password colon (e.g. `deploy@10.1` shorthand IPv4 or `deploy@gitlab.internal:ssh/...`
@@ -890,24 +889,32 @@ function isolateTransportUrls(value: string): { text: string; restores: Array<{ 
 const ATOMIC_DETAIL_PLACEHOLDER_RE =
   /\[(?:REDACTED(?::[^\]\s]+)?|redacted|邮箱已隐藏|路径已隐藏|来源地址)\]|<(?:INTERNAL_HOST|IP|HOME|PATH|HOST_PATH|email|redacted|REDACTED:[^>\s]+)>/g;
 
+// R142-07: keep private transport terminals and URL scheme+authority heads atomic at the 800-char
+// boundary so truncation never slices `ssh://git@github-example.com` into a dotless private host
+// (`ssh://git@github-example.`) or splits `ssh://[REDACTED]@<INTERNAL_HOST>[路径已隐藏]` on pass 2.
+const ATOMIC_DETAIL_URL_HEAD_RE =
+  /(?<![A-Za-z0-9+._-])(?:(?:git\+ssh|ssh\+git|ssh|git):\/\/(?:\[REDACTED\]@)?(?:<INTERNAL_HOST>|<IP>)(?:\[路径已隐藏\])?|[a-z][a-z0-9+.-]*:\/\/(?:<INTERNAL_HOST>|<IP>|[^\s"'<>\u2026/?#])+)/gi;
+
 /**
- * AE-242A4-03: enforce the hard 800-char cap AFTER all redaction and transport-terminal
+ * AE-242A4-03 + R142-07: enforce the hard 800-char cap AFTER all redaction and transport-terminal
  * restoration so public SSH/Git long paths can never bypass the budget, while never splitting
- * an atomic redaction placeholder or UTF-16 surrogate pair.
+ * an atomic redaction placeholder, a URL authority/private terminal, or a UTF-16 surrogate pair.
  */
 function capDetailPreservingPlaceholders(text: string, maxLength = 800, marker = "…"): string {
   if (text.length <= maxLength) return text;
   if (maxLength <= marker.length) return marker.slice(0, maxLength);
   let cut = maxLength - marker.length;
-  ATOMIC_DETAIL_PLACEHOLDER_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = ATOMIC_DETAIL_PLACEHOLDER_RE.exec(text)) !== null) {
-    const start = match.index;
-    const end = start + match[0].length;
-    if (start >= cut) break;
-    if (cut < end) {
-      cut = start;
-      break;
+  for (const re of [ATOMIC_DETAIL_URL_HEAD_RE, ATOMIC_DETAIL_PLACEHOLDER_RE]) {
+    re.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(text)) !== null) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (start >= cut) break;
+      if (cut < end && start > 0) {
+        cut = start;
+        break;
+      }
     }
   }
   if (cut > 0) {
@@ -915,6 +922,16 @@ function capDetailPreservingPlaceholders(text: string, maxLength = 800, marker =
     if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
   }
   return text.slice(0, cut) + marker;
+}
+
+function chooseCredentialSentinel(text: string): string {
+  let id = 0;
+  let s = "xqredacted0x";
+  while (text.includes(s)) {
+    id += 1;
+    s = `xqredacted${id}x`;
+  }
+  return s;
 }
 
 export function cleanDetail(value: string, sources: (string | undefined)[] = []): string {
@@ -943,12 +960,17 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   // suffix) and generic credentials (Bearer/Basic, key/value assignments, token prefixes).
   // Remaining literal sources (SCP remotes / normalized URLs) keep the legacy [来源地址] label.
   const isolated = isolateTransportUrls(value);
-  // Run sanitizeEmbeddedUrls first for canonical/noncanonical special-scheme URL cleanup (ws/ftp/
-  // zero-width line-end guards), then apply scanUrlCredentials to close any remaining delimiter-
-  // bearing credentials (e.g. raw-space or `?` passwords such as `https://alice:PASS SS@host`)
-  // before per-line normalization and the shared redaction funnel.
-  const embeddedClean = scanUrlCredentials(sanitizeEmbeddedUrls(isolated.text), () => "[REDACTED]").text;
-  const prepared = embeddedClean.split(/\r?\n/).map((line) => {
+  // R142-03: run the single authoritative default-deny URL scanner BEFORE sanitizeEmbeddedUrls so
+  // multi-segment passwords containing spaces/NBSP/quotes/angles on ws/wss/ftp and noncanonical
+  // special schemes (`https:/`, `https:\\`, `https:///`, `redis:///`) are closed and masked whole
+  // before token-level URL cleanup can split on whitespace. Using a lowercase ASCII sentinel lets
+  // canonical special-scheme `new URL` cleanup strip newly-masked userinfo cleanly (preserving
+  // D4 canonical output) while any surviving sentinel (non-special/dangling/quoted query) becomes
+  // `[REDACTED]`.
+  const credSentinel = chooseCredentialSentinel(isolated.text);
+  const preScanned = scanUrlCredentials(isolated.text, () => credSentinel);
+  const embeddedClean = sanitizeEmbeddedUrls(preScanned.text);
+  let prepared = embeddedClean.split(/\r?\n/).map((line) => {
     if (/command failed:|\bspawn(?:sync)?(?:\s+|\s*\()/i.test(line)) return "子进程执行失败";
     // R3: the cap marker "…" terminates a URL token; credential-less addresses are kept
     // verbatim (no href normalization) so re-redacting a capped fragment is idempotent.
@@ -970,6 +992,9 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
       }
     });
   }).join("\n");
+  if (preScanned.changed) {
+    prepared = prepared.replaceAll(credSentinel, "[REDACTED]");
+  }
   // Shared path scanner first (whole spans, never a prefix-then-suffix leak). Markers let us
   // preserve the repo's legacy "[来源地址]" label for configured local sources while other
   // generic homes keep "<HOME>" and foreign absolute paths keep "<PATH>".

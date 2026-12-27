@@ -162,3 +162,91 @@ test("R142 [100KB 病态线性性能]: 100KB floods of @, :, scheme://, delimite
     }
   }
 });
+
+test("R142 [复审 R142-01/02/05/06 + S1/S3]: extra slashes, bare quote-brace tails, nested/quoted/expanded query params, placeholder hosts and colon paths", () => {
+  // R142-01: canonical scheme:// followed by extra / \ or whitespace (closed & unclosed)
+  const r1Cases: Array<{ raw: string; secrets: string[] }> = [
+    { raw: "https:///alice:ZQ7PASS", secrets: ["ZQ7PASS"] },
+    { raw: "https://\t/alice:ZQ7PASS", secrets: ["ZQ7PASS"] },
+    { raw: "https:// /alice:ZQ7PASS", secrets: ["ZQ7PASS"] },
+    { raw: "https://\\\\/alice:ZQ7PASS", secrets: ["ZQ7PASS"] },
+    { raw: "ssh:///alice:ZQ7PASS", secrets: ["ZQ7PASS"] },
+    { raw: "redis:///alice:ZQ7PASS", secrets: ["ZQ7PASS"] },
+    { raw: "send failed https:///alice:ZQ7A ZQ7B ZQ7C@example.com/ws failed", secrets: ["ZQ7A", "ZQ7B", "ZQ7C"] },
+    { raw: "send failed redis:///alice:ZQ7A ZQ7B ZQ7C@example.com/ws failed", secrets: ["ZQ7A", "ZQ7B", "ZQ7C"] },
+  ];
+  for (const { raw, secrets } of r1Cases) assertZeroLeakAndConsistent(raw, secrets);
+  // Benign file:/// local paths without credentials must stay untouched.
+  for (const benignFile of ["file:///path/to/file.txt", "file:///C:/Users/alice/notes.md", "https:///clean/path"]) {
+    const res = scanUrlCredentials(benignFile, () => "[REDACTED]");
+    assert.equal(res.changed, false, `must preserve benign ${JSON.stringify(benignFile)}, got ${JSON.stringify(res.text)}`);
+    assert.equal(res.text, benignFile);
+  }
+
+  // R142-02: bare text passwords with raw " followed by } / ] / ," / ,{ / ,[ (NOT inside a JSON string)
+  const r2Cases: Array<{ raw: string; secrets: string[] }> = [
+    { raw: 'fatal: https://user.name:ZQ7A"}}ZQ7C@example.com/org/repo.git failed', secrets: ["ZQ7A", "ZQ7C"] },
+    { raw: 'fatal: https://user.name:ZQ7A"]ZQ7C@10.1.2.3/org/repo.git failed', secrets: ["ZQ7A", "ZQ7C"] },
+    { raw: 'fatal: https://user.name:ZQ7A", "ZQ7C@example.com/org/repo.git failed', secrets: ["ZQ7A", "ZQ7C"] },
+    { raw: 'fatal: https://user.name:ZQ7A",{"ZQ7C@example.com/org/repo.git failed', secrets: ["ZQ7A", "ZQ7C"] },
+    { raw: 'fatal: https://user.name:ZQ7A",["ZQ7C@example.com/org/repo.git failed', secrets: ["ZQ7A", "ZQ7C"] },
+    { raw: 'fatal: https://user.name:ZQ7A"}}ZQ7C failed', secrets: ["ZQ7A", "ZQ7C"] },
+    { raw: '{"url":"ssh://user-name:ZQ7A@ZQ7B"ZQ7C@example.com","next":1}', secrets: ["ZQ7A", "ZQ7B", "ZQ7C"] },
+  ];
+  for (const { raw, secrets } of r2Cases) assertZeroLeakAndConsistent(raw, secrets);
+  // Real JSON strings MUST still respect closing quotes without crossing fields.
+  const jsonField = '{"error":"fatal: https://user:ZQ7A/part","email":"alice@example.com"}';
+  const jsonMasked = redactSecretTokens(jsonField, () => "<redacted>");
+  assert.equal(jsonMasked, '{"error":"fatal: https://<redacted>","email":"alice@example.com"}');
+  assert.doesNotThrow(() => JSON.parse(jsonMasked));
+
+  // R142-05: nested URL query params & double-quoted query values (scanner + lint)
+  const r5Cases: Array<{ raw: string; secrets: string[] }> = [
+    { raw: "https://example.com/redirect?next=https://b.example/x&token=ZQ7QUERY_SECRET", secrets: ["ZQ7QUERY_SECRET"] },
+    { raw: 'https://example.com/api?token="ZQ7QUOTED_SECRET"&page=2', secrets: ["ZQ7QUOTED_SECRET"] },
+    { raw: "https://example.com/api?token='ZQ7SINGLE_SECRET'&page=2", secrets: ["ZQ7SINGLE_SECRET"] },
+  ];
+  for (const { raw, secrets } of r5Cases) {
+    assertZeroLeakAndConsistent(raw, secrets);
+    const issues: Array<{ code: string }> = [];
+    scanPackLeakage([{ file: "SKILL.md", text: raw }], issues as never, { scope: "global" });
+    assert.ok(issues.some((i) => i.code === "LEAK_URL_PASSWORD"), `pack lint must flag ${JSON.stringify(raw)}`);
+  }
+
+  // S3: expanded sensitive query keys (sessionid/session_id, authorization, access_key/accesskeyid, x-api-key, oauth_code/auth_code, non-numeric code)
+  const s3Raw =
+    "https://example.com/api?sessionid=ZQ7SID&session_id=ZQ7SID2&authorization=ZQ7AZ&access_key=ZQ7AK&accesskeyid=ZQ7AKI&x-api-key=ZQ7XAK&oauth_code=ZQ7OC&auth_code=ZQ7AC&code=ZQ7CODE";
+  assertZeroLeakAndConsistent(s3Raw, ["ZQ7SID", "ZQ7SID2", "ZQ7AZ", "ZQ7AK", "ZQ7AKI", "ZQ7XAK", "ZQ7OC", "ZQ7AC", "ZQ7CODE"]);
+  // Numeric status/error codes (?code=200, ?code=404) must NOT be over-masked.
+  for (const statusUrl of ["https://example.com/api?code=200&page=1", "https://example.com/api?code=404"]) {
+    const res = scanUrlCredentials(statusUrl, () => "[REDACTED]");
+    assert.equal(res.changed, false, `must preserve numeric status code ${statusUrl}, got ${res.text}`);
+  }
+
+  // R142-06: already-redacted marker + <IP> / <INTERNAL_HOST> stays idempotent; raw password + <IP> still masked.
+  for (const stable of [
+    "fatal: rediss://[REDACTED]@<IP> failed",
+    "fatal: amqp://[REDACTED]@<INTERNAL_HOST> failed",
+    "fatal: redis://[REDACTED]@<IP>:6379 failed",
+    "fatal: postgresql://<REDACTED:SECRET_1>@<INTERNAL_HOST>:5432/db failed",
+  ]) {
+    const res = scanUrlCredentials(stable, () => "[REDACTED]");
+    assert.equal(res.changed, false, `must stay idempotent for ${stable}, got ${res.text}`);
+    assert.equal(res.text, stable);
+  }
+  assertZeroLeakAndConsistent("fatal: rediss://user:ZQ7RAW@<IP> failed", ["ZQ7RAW"]);
+
+  // S1: legitimate credential-free URLs with colons in path/query + @ in path/query stay preserved.
+  for (const cleanColon of [
+    "https://example.com/org:team/alice@example.com/repo.git",
+    "https://example.com/api?time=12:30&email=alice@example.com&page=2",
+  ]) {
+    const res = scanUrlCredentials(cleanColon, () => "[REDACTED]");
+    assert.equal(res.changed, false, `S1 must preserve ${cleanColon}, got ${res.text}`);
+    assert.equal(res.text, cleanColon);
+  }
+  // Colon-in-query URL that ALSO has a sensitive param must still mask the sensitive param while keeping time=12:30.
+  const mixedS1 = "https://example.com/api?time=12:30&token=ZQ7MIX&email=alice@example.com";
+  const mixedRes = scanUrlCredentials(mixedS1, () => "[REDACTED]");
+  assert.equal(mixedRes.text, "https://example.com/api?time=12:30&token=[REDACTED]&email=alice@example.com");
+});
