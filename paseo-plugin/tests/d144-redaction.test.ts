@@ -3,7 +3,7 @@
  * boundary. Closes AE-Z2-01 (apostrophe/quote/bracket/space paths), AE-Z2-02 (known-source
  * replacement must not expose a quoted suffix) and AE-Z2-03 (generic credentials), and pins
  * the synced shared-vector fixture against the master (353 at 217-M; 444 at 220-M; 475 at 224-M;
- * 487 at 228-M; 560 at 229-1).
+ * 487 at 228-M; 560 at 229-1; 1892 at R141).
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -27,8 +27,8 @@ const vectors: Vector[] = JSON.parse(
 ).vectors;
 const CUSTOM_HOME = "D:\\Evolver Data\\私有 目录";
 
-test("D144: all 560 synced shared vectors satisfy mustNotContain/mustContain/idempotence", () => {
-  assert.equal(vectors.length, 560, "fixture must equal the frozen 229-1 master vector set");
+test("D144: all 1892 synced shared vectors satisfy mustNotContain/mustContain/idempotence", () => {
+  assert.equal(vectors.length, 1892, "fixture must equal the approved R141 master vector set");
   for (const v of vectors) {
     const out = redactPrivateText(v.input, v.options ?? {});
     for (const marker of v.mustNotContain) assert.ok(!out.includes(marker), `${v.id}: leaked ${marker} -> ${out}`);

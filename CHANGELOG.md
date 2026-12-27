@@ -6,6 +6,7 @@
   - **AE-242A4-01（默认拒绝 URL 凭据与敏感参数单一权威内核）**：新增 `src/utils/url-credential-policy.ts`（并由 `scripts/sync-url-credential-policy.mjs` 镜像至 `paseo-plugin/shared/url-credential-policy.ts`），由根 `src/utils/secret-patterns.ts` 与插件 `paseo-plugin/server/core-lifecycle.ts` 共同消费单一 O(n) 线性“不能严格证明无凭证就遮掉”策略；统一覆盖非 ASCII 空白、引号/`<`/`>` 尾文、多 URL 串联/制表分隔、敏感 query/fragment 参数与未闭合/歧义 authority，关闭 4 种传输协议（`ssh/git/git+ssh/ssh+git`）× 带点用户名 × `/ ? # " 空格 TAB <` 密码前缀泄漏及插件出口 `https/ws` 原始空格/`?` 密码前缀泄漏，保证 5 标签 3 轮幂等与 `contains === changed` 零漂移。
   - **AE-242A4-02（发布目标树门禁与文档现时态清理）**：根 `scripts/release.mjs` 对齐 R141 共享模板，先在 `.git/evolver-release-target-*` 物化完整目标版本树再运行全部强制门禁，附 `scripts/release-selftest.mjs` 2 条目标树版本校验回归；清理 `paseo-plugin/REQUIREMENTS.md` active REQ-27/28 与 `CHANGELOG.md` 过期 `0.14.3` 漂移表述，恢复干净树 `check-ae-consistency` `warnings=[]` 与 `r118-audit-gates.test.ts` 全绿。
   - **AE-242A4-03（公网 SSH/Git 长路径回填 800 字硬上限）**：`paseo-plugin/server/core-lifecycle.ts` 的 `cleanDetail` 在恢复 `nlGuard` 与传输 terminal 后重新执行占位符原子感知的严格 800 字 `…` 截断，严格先脱敏后截断且不把 `[REDACTED]`、`<INTERNAL_HOST>`、`[路径已隐藏]`、`[邮箱已隐藏]` 截断成半截。
+  - **R141 已审批共享脱敏母版同步**：按 LF 规范化逐字节同步 `paseo-plugin/shared/private-text-redaction.ts`（`b3781963…`）与 `paseo-plugin/tests/fixtures/path-redaction-vectors.json`（`32d41b4f…`，1892 条向量），并通过 `scripts/sync-shared-redaction.mjs` 重新生成 `src/generated/private-text-redaction.ts`。
 
 ## v0.14.4（2026-12-26）
 
