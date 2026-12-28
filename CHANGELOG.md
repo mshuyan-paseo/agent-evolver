@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- 派单 R142 v11 返工#3（复审必修-1：结构字符×引号 userinfo 回归根治，`markStandaloneScp` 重设计为左到右单遍词法扫描；仅改 AE `core-lifecycle.ts` 与插件测试，零触碰共享母版/根代码、不重新晋升模板；版本保持 `0.14.4`，不推送 `main`、不发版、不打 tag）：
+  - 返工#2 的向后引号/JSON 启发式回溯把 URL userinfo 中紧邻 `=` `(` `,` `:` 的原始引号（`ssh://alice:a="CANARYP"z@github.com:443` 等）误判为新字符串起点、提前停下回溯，把 URL 后半段误当 SCP 切碎并泄露 `CANARYP`。根治：彻底废弃向后回溯/负后顾补丁，改左到右单遍词法扫描——`scheme://` URL 区间整段原样消费、绝不内部跑 SCP（裸 URL 仅到空白/串尾；开引号包裹的 URL 另在相同引号且其后为串尾/空白/`,` `}` `]` `)` `>` 时收口），非 URL 区间才跑 `SCP_REPLACE_RE` 标记独立来源。
+  - 新增 `tests/fix242-r142-v11r3-lexical-scp-scan.test.ts`：结构字符×引号 userinfo 矩阵（480）+ 交叉字段 JSON（URL 整段 + remote SCP `[来源地址]` 零私有路径回显）+ 独立 SCP 守卫，全幂等 ≤800。连同 1,536 撇号 + 36 引号/JSON SCP + 24 引号/JSON URL 全 `0 泄露 0 非幂等 ≤800`。共享母版 `a9fc4d76…` 与根扫描器零改动。
 - 派单 R142 v11 返工#2（复审必修-1：带引号/反引号/JSON 独立 SCP 来源回归根治；仅改 AE `core-lifecycle.ts` 与插件测试，零触碰共享母版/根代码、不重新晋升模板；版本保持 `0.14.4`，不推送 `main`、不发版、不打 tag）：
   - 返工#1 把 `SCP_REPLACE_RE` 负后顾扩到 `'` `"` 反引号，致 shell/JSON/Markdown 包裹的独立 SCP 来源不再被识别为 `[来源地址]`、被母版邮箱阶段吞成 `[邮箱已隐藏]:path` 并明文回显私有仓库路径（如 `private/team/rules.git`）。修复：恢复负后顾 `(?<![\w+.\/:%@-])` 重新允许三种引号作左定界，改由 `markStandaloneScp` 的引号/JSON 感知上下文回溯拒绝真正位于 `scheme://` 传输 URL 内的候选（含被引号/JSON 包裹的撇号 URL）；路径类同时排除反引号保留 Markdown 尾定界。
   - 新增 `tests/fix242-r142-v11r2-quoted-scp-source.test.ts`：带引号/反引号/JSON 公开/私有/IPv6 SCP 均 `[来源地址]` 零路径/主机回显、带引号/JSON 撇号 `ssh://` URL 零凭据回显、246-R76 无引号 SCP 守卫，全部幂等 ≤800。1,536 撇号矩阵 + 36 引号/JSON SCP + 24 引号/JSON URL 全 `0 泄露 0 非幂等 ≤800`。共享母版 `a9fc4d76…` 与根扫描器零改动。

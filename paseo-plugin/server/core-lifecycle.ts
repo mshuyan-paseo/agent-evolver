@@ -838,33 +838,50 @@ function sourceLabelSequence(
 }
 
 /**
- * R142 v11 返工#1 必修-1: mark ONLY standalone SCP-style source tokens (`user@host:path`). A candidate
- * match is rejected whenever the whitespace-delimited token prefix leading up to it already contains a
- * `scheme://` URL — i.e. the match sits inside URL/transport userinfo (possibly right after an
- * apostrophe) and must be left entirely to the master. This is a display source label, never a
- * credential/transport parse; it can no longer chop a transport URL before the sole credential parser.
+ * R142 v11 返工#3 必修-1: LEFT-TO-RIGHT single-pass lexical split (retires the rework#1/#2 backward
+ * lookbehind/walk, which kept mis-reading raw userinfo quotes adjacent to `=` `(` `,` `:` as string
+ * starts and chopping the URL tail). The pass partitions the input into `scheme://...` URL spans —
+ * consumed VERBATIM and never SCP-scanned, so the master stays the sole credential parser — and non-URL
+ * text, where SCP_REPLACE_RE labels every standalone `user@host:path` source as SCP_MARK. A URL ends at
+ * whitespace/EOS when bare; when opened by a quote (only if that quote sits at start/after whitespace or
+ * a JSON/container lead char) it also ends at the SAME quote followed by EOS/whitespace/`,` `}` `]` `)` `>`.
+ * Display-only source labelling; never a credential/transport parse.
  */
 function markStandaloneScp(value: string): string {
-  return value.replace(SCP_REPLACE_RE, (match: string, offset: number) => {
-    // Walk back to the start of the current string/token. Whitespace is a hard boundary; a quote is an
-    // OPENING string delimiter only when preceded by a structural char (JSON key/array/assignment/paren)
-    // or start-of-input — an apostrophe surrounded by word chars is RFC 3986 userinfo (e.g. CANARYP'SS),
-    // not a boundary, so keep walking. This recognises JSON keys / quote delimiters and never lets a
-    // scheme:// in a DIFFERENT JSON field reject a genuine standalone source.
-    let i = offset;
-    while (i > 0) {
-      const ch = value[i - 1]!;
-      if (/\s/.test(ch)) break;
-      if (ch === "'" || ch === '"' || ch === '`') {
+  const n = value.length;
+  const schemeRe = /[A-Za-z][A-Za-z0-9+.-]*:\/\//g;
+  let out = "";
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+  while ((m = schemeRe.exec(value)) !== null) {
+    const i = m.index;
+    if (i < cursor) continue;
+    let openQuote: string | null = null;
+    if (i > 0) {
+      const q = value[i - 1]!;
+      if (q === '"' || q === "'" || q === '`') {
         const before = i >= 2 ? value[i - 2]! : "";
-        if (i - 1 === 0 || /[\s{[(,:=<>]/.test(before)) break;
+        if (i - 1 === 0 || /[\s:,=([{<]/.test(before)) openQuote = q;
       }
-      i -= 1;
     }
-    const prefix = value.slice(i, offset);
-    if (/[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(prefix)) return match;
-    return SCP_MARK;
-  });
+    let j = i;
+    let urlEnd = n;
+    while (j < n) {
+      const c = value[j]!;
+      if (/\s/.test(c)) { urlEnd = j; break; }
+      if (openQuote !== null && c === openQuote) {
+        const next = j + 1 < n ? value[j + 1]! : "";
+        if (next === "" || /[\s,}\])>]/.test(next)) { urlEnd = j; break; }
+      }
+      j += 1;
+    }
+    out += value.slice(cursor, i).replace(SCP_REPLACE_RE, SCP_MARK);
+    out += value.slice(i, urlEnd);
+    cursor = urlEnd;
+    schemeRe.lastIndex = urlEnd;
+  }
+  out += value.slice(cursor).replace(SCP_REPLACE_RE, SCP_MARK);
+  return out;
 }
 
 export function cleanDetail(value: string, sources: (string | undefined)[] = []): string {
