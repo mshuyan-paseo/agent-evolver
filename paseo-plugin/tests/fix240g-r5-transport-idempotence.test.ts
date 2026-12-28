@@ -11,7 +11,7 @@ const CLEANERS = [
 ] as const;
 const TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
-test("240-G-r5 [S1]: git+ssh and ssh+git transport usernames follow the same git/hg whitelist and private-host redaction as ssh", () => {
+test("240-G-r5 [S1]: git+ssh and ssh+git transport usernames follow the same uniform [REDACTED]@ masking and private-host redaction as ssh", () => {
   const whitelistMasked = [
     "fatal: git+ssh://git@github.com/team/rules.git failed",
     "clone git+ssh://hg@github.com/team/rules.git failed",

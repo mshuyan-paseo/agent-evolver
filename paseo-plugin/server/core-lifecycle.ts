@@ -34,10 +34,13 @@ const IS_WINDOWS = process.platform === "win32";
 const REMOTE_URL = /^(?:https?|ssh|git|file):\/\//i;
 const SCP_SOURCE = /^[^/\\\s]+@[^/\\:\s]+:[^\s]+$/;
 const EMAIL_PLACEHOLDER = "[邮箱已隐藏]";
-// R142 v11 Rule 2: SCP-style source remotes (`user@host:path`) are a display source label, not a
-// credential/transport parse. They are marked with an inert private-use byte BEFORE the master so the
-// master's e-mail stage cannot swallow them into [邮箱已隐藏]; A renders the mark as [来源地址].
-const SCP_REPLACE_RE = /(?<![\w+.\/:%@-])[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi;
+// R142 v11 返工#1 必修-1: SCP-style source remotes (`user@host:path`) are a display source label, not a
+// credential/transport parse. The mark is ONLY ever applied to a VERIFIED-STANDALONE source token (see
+// markStandaloneScp): never inside a `scheme://...` URL / transport userinfo. The left boundary excludes
+// the userinfo-legal punctuation apostrophe / double-quote / backtick so a match can never start
+// mid-userinfo after an apostrophe; A renders the inert mark as [来源地址] AFTER the master. The master
+// remains the sole credential parser for every URL; standalone SCP sources are not swallowed as e-mail.
+const SCP_REPLACE_RE = /(?<![\w+.\/:%@'"`-])[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi;
 const SCP_MARK = "\uE102";
 
 let lifecycleQueue = Promise.resolve();
@@ -475,14 +478,14 @@ function stripSpecialQueryFragment(value: string): string {
   return out;
 }
 
-// 240-G-qwen r2 必修-2/B/C/D/E + 修复引入F2: the transport URL pipeline no longer shields a username
-// slice and guesses whether the shared master left the body unchanged. Every ssh/git/git+ssh/ssh+git
-// token is explicitly parsed (scheme / userinfo class / host / port / path / query / fragment), its
-// deterministic idempotent terminal is computed UP FRONT, and the raw token is swapped for an inert
-// pure-ASCII sentinel so the shared master only redacts the surrounding prose (never swallowing the
-// tail after [路径已隐藏]). The terminal is restored in place afterwards. Private hosts hide
-// host+port+path+query+fragment; public hosts strip non-whitelist userinfo and independently redact
-// path secrets. Terminals are re-detected on the second pass and preserved byte-for-byte.
+// R142 v11 规则二 (M→A→M800): the shared master runs FIRST and is the sole credential parser, so every
+// transport userinfo is already the uniform `[REDACTED]@` (R141 统一共享母版既有策略; whitelist/alias/
+// emptyColon no longer differ). normalizeTransportSafe is a DISPLAY-only A-step on that already-safe
+// output — there is NO sentinel swap and NO restore. Private hosts hide host+port+path+query+fragment
+// behind <INTERNAL_HOST>/<IP> + [路径已隐藏]; public hosts keep host+port, drop query/fragment and redact
+// path secrets segment by segment. A raw-token cross-reference (never a credential parse) only recovers
+// path presence / trailing prose the master's path scanner may have folded. Idempotent; a half-token
+// glued to the truncation marker `…` is an already-capped terminal and is left byte-for-byte untouched.
 const TRANSPORT_NETWORK_POLICY = {
   internalHosts: true,
   ipv4: "private",
@@ -491,7 +494,9 @@ const TRANSPORT_NETWORK_POLICY = {
   ipv4Placeholder: "<IP>",
   ipv6Placeholder: "<INTERNAL_HOST>",
 } as const;
-const TRANSPORT_TOKEN_RE = /(?<![A-Za-z0-9+._-])(?:git\+ssh|ssh\+git|ssh|git):\/\/(?:<INTERNAL_HOST>|<IP>|[^\s"'<>\u2026])+/gi;
+// R142 v11 返工#1 必修-1: apostrophe is RFC 3986 userinfo-legal, so the raw-token cross-reference must
+// NOT stop at `'` (a truncated raw token mis-recovers the trailing prose and duplicates/leaks it).
+const TRANSPORT_TOKEN_RE = /(?<![A-Za-z0-9+._-])(?:git\+ssh|ssh\+git|ssh|git):\/\/(?:<INTERNAL_HOST>|<IP>|[^\s"<>\u2026])+/gi;
 
 function isPrivateIpv4Octets(a: number, b: number, c: number, d: number): boolean {
   void c;
@@ -832,6 +837,23 @@ function sourceLabelSequence(
   return labels;
 }
 
+/**
+ * R142 v11 返工#1 必修-1: mark ONLY standalone SCP-style source tokens (`user@host:path`). A candidate
+ * match is rejected whenever the whitespace-delimited token prefix leading up to it already contains a
+ * `scheme://` URL — i.e. the match sits inside URL/transport userinfo (possibly right after an
+ * apostrophe) and must be left entirely to the master. This is a display source label, never a
+ * credential/transport parse; it can no longer chop a transport URL before the sole credential parser.
+ */
+function markStandaloneScp(value: string): string {
+  return value.replace(SCP_REPLACE_RE, (match: string, offset: number) => {
+    let tokenStart = offset;
+    while (tokenStart > 0 && !/\s/.test(value[tokenStart - 1]!)) tokenStart -= 1;
+    const prefix = value.slice(tokenStart, offset);
+    if (/[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(prefix)) return match;
+    return SCP_MARK;
+  });
+}
+
 export function cleanDetail(value: string, sources: (string | undefined)[] = []): string {
   const variants = new Set<string>();
   for (const source of sources) {
@@ -865,7 +887,7 @@ export function cleanDetail(value: string, sources: (string | undefined)[] = [])
   // M: full master, no truncation. homeDirs + private-use path markers preserve the legacy
   // "[来源地址]" label for configured local sources while generic homes keep "<HOME>" and foreign
   // absolute paths keep "<PATH>".
-  const masterOut = redactPrivateText(stripSpecialQueryFragment(value.replace(SCP_REPLACE_RE, SCP_MARK)), {
+  const masterOut = redactPrivateText(stripSpecialQueryFragment(markStandaloneScp(value)), {
     mode: "all",
     homeDirs: pathSources,
     placeholder: OTHER_MARK,

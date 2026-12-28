@@ -77,7 +77,7 @@ test("240-G-qwen [必修-2a]: non-whitelisted transport usernames on private hos
   }
 });
 
-test("240-G-qwen [必修-2b]: non-whitelisted transport usernames on public hosts strip userinfo, keep path and tail, and are strictly idempotent", () => {
+test("240-G-qwen [必修-2b]: transport usernames on public hosts uniformly display [REDACTED]@, keep host/path and tail, and are strictly idempotent", () => {
   // R142 v11 类别统一 (用户 2026-12-28 确认 c-118 + R141 统一共享母版既有策略): every transport userinfo
   // displays as the master's [REDACTED]@ (whitelist / alias / empty-colon no longer differ). The public
   // host, path and tail are preserved; no plaintext username/password may remain; idempotent; <=800.
@@ -102,7 +102,7 @@ test("240-G-qwen [必修-2b]: non-whitelisted transport usernames on public host
   }
 });
 
-test("240-G-qwen [必修-2c]: whitelisted and empty-password transport shapes keep their existing stable terminals across all four schemes", () => {
+test("240-G-qwen [必修-2c]: whitelisted and empty-password transport shapes reach the uniform [REDACTED]@ stable terminals across all four schemes", () => {
   const whitelistMasked = [
     "fatal: ssh://git@github.com/team/rules.git failed",
     "clone git://git@github.com/team/rules.git failed",

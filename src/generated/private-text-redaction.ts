@@ -4203,7 +4203,18 @@ function disruptiveNextLinePasswordColonAt(text: string, breakPos: number): numb
     j += 1;
   }
   const tok = text.slice(i + 1, j);
-  return /^[0-9]+$/.test(tok) ? -1 : i;
+  if (!/^[0-9]+$/.test(tok)) return i;
+  // R142 v11 返工#1 必修-2: a pure-numeric next-line token is an ordinary port-mention UNLESS the
+  // `@host` carries URL path structure (`:12345@github.com/org`); then it is a numeric password
+  // continuation and must be claimed fail-closed (no `12345` echo), matching b378 whole-span masking.
+  let h = j + 1;
+  while (h < n) {
+    const hc = text.charCodeAt(h);
+    if (hc === 47) return i;
+    if (hc === 63 || hc === 35 || hc <= 0x20 || hc === 0x7f || hc === 34 || hc === 39 || hc === 60 || hc === 62) break;
+    h += 1;
+  }
+  return -1;
 }
 
 function redactDisruptiveUrlUserinfo(text: string, credentialPlaceholder: string, atSeparator: string): string {
@@ -4320,7 +4331,9 @@ function redactDisruptiveUrlUserinfo(text: string, credentialPlaceholder: string
         break;
       }
       if (
-        c === 64 || c === 47 || c === 63 || c === 35 || c === 92 || c === 34 || c === 39 || c === 60 || c === 62 ||
+        // R142 v11 返工#1 必修-2: apostrophe is RFC 3986 userinfo-legal (e.g. `o'neil`), so it is NOT a
+        // username terminator; the whole `o'neil:CANARYP'SS` userinfo must be claimed fail-closed.
+        c === 64 || c === 47 || c === 63 || c === 35 || c === 92 || c === 34 || c === 60 || c === 62 ||
         c <= 0x20 || c === 0x7f || (c > 0x7f && /\s/u.test(text[usernameEnd]!))
       ) {
         usernameFailed = true;
