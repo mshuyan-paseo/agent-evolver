@@ -40,7 +40,7 @@ const EMAIL_PLACEHOLDER = "[邮箱已隐藏]";
 // context check — not the regex — that rejects a candidate sitting inside a `scheme://...` transport URL
 // (even one wrapped in quotes/JSON). A renders the inert mark as [来源地址] AFTER the master; the master
 // remains the sole credential parser for every URL; standalone SCP sources are not swallowed as e-mail.
-const SCP_REPLACE_RE = /(?<![\w+.\/:%@-])[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>`]+/gi;
+const SCP_REPLACE_RE = /(?<![\w+.\/%@-])[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>`]+/gi;
 const SCP_MARK = "\uE102";
 
 let lifecycleQueue = Promise.resolve();
@@ -844,9 +844,19 @@ function sourceLabelSequence(
  * consumed VERBATIM and never SCP-scanned, so the master stays the sole credential parser — and non-URL
  * text, where SCP_REPLACE_RE labels every standalone `user@host:path` source as SCP_MARK. A URL ends at
  * whitespace/EOS when bare; when opened by a quote (only if that quote sits at start/after whitespace or
- * a JSON/container lead char) it also ends at the SAME quote followed by EOS/whitespace/`,` `}` `]` `)` `>`.
+ * a JSON/container lead char) it also ends at the SAME UNESCAPED quote followed by EOS/whitespace/`,` `}` `]` `)` `>` `:`
+ * (an odd backslash run makes a quote escaped content, never a closer — rework#4).
  * Display-only source labelling; never a credential/transport parse.
  */
+/** R142 v11 返工#4 必修-1: a quote preceded by an ODD run of backslashes is escaped JSON string
+ * content, never the outer closing delimiter; an EVEN run is a literal backslash then the real closer. */
+function isEscaped(value: string, idx: number): boolean {
+  let k = idx - 1;
+  let count = 0;
+  while (k >= 0 && value[k] === "\\") { count += 1; k -= 1; }
+  return count % 2 === 1;
+}
+
 function markStandaloneScp(value: string): string {
   const n = value.length;
   const schemeRe = /[A-Za-z][A-Za-z0-9+.-]*:\/\//g;
@@ -869,9 +879,9 @@ function markStandaloneScp(value: string): string {
     while (j < n) {
       const c = value[j]!;
       if (/\s/.test(c)) { urlEnd = j; break; }
-      if (openQuote !== null && c === openQuote) {
+      if (openQuote !== null && c === openQuote && !isEscaped(value, j)) {
         const next = j + 1 < n ? value[j + 1]! : "";
-        if (next === "" || /[\s,}\])>]/.test(next)) { urlEnd = j; break; }
+        if (next === "" || /[\s,}\])>:]/.test(next)) { urlEnd = j; break; }
       }
       j += 1;
     }
