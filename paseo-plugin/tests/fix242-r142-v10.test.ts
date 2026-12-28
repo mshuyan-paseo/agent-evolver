@@ -47,7 +47,7 @@ test("R142-v10 [AE-242A4-01/03]: cleanDetail masks disruptive URL passwords, nev
     }
   }
 
-  // AE-03: transport usernames are uniformly masked, including the historical git/hg whitelist.
+  // R141 统一共享母版既有策略: transport usernames are uniformly masked, including the historical git/hg whitelist.
   for (const scheme of ["ssh", "git", "git+ssh", "ssh+git"]) {
     const expected = `${scheme}://[REDACTED]@github.com/org/repo.git`;
     assert.equal(cleanDetail(`clone ${scheme}://git@github.com/org/repo.git failed`, []), `clone ${expected} failed`);

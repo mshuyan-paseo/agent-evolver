@@ -56,12 +56,13 @@ test("240-G-neon-r3 [必修1]: line-end URLs never bypass R98 redaction (query/p
     },
     {
       raw: "https://gitlab.internal\n@alice",
-      expected: "https://<INTERNAL_HOST>\n@alice",
+      // R142 v11 规则一: line-end bare authority + next-line @ -> masked, never merged.
+      expected: "https://[REDACTED]\n@alice",
       forbidden: ["gitlab.internal"],
     },
     {
       raw: "https://10.0.0.1\n@alice",
-      expected: "https://<IP>\n@alice",
+      expected: "https://[REDACTED]\n@alice",
       forbidden: ["10.0.0.1"],
     },
     {
@@ -81,12 +82,13 @@ test("240-G-neon-r3 [必修1]: line-end URLs never bypass R98 redaction (query/p
       assert.equal(second, first, `${name} non-idempotent for ${JSON.stringify(raw)}: first=${JSON.stringify(first)} second=${JSON.stringify(second)}`);
     }
   }
-  // Ordinary credential-less line-end URLs still stay intact without merging the next line,
-  // and next-line POSIX paths / emails are still redacted.
+  // R142 v11 规则一: line-end BARE authorities followed by a next-line @ are masked to [REDACTED]
+  // (never merged). Path-bearing line-end URLs and next lines that are not @-leading (e-mail / POSIX
+  // path) still stay intact; next-line POSIX paths / emails are still redacted.
   const preservedLineEnd: Array<{ raw: string; expected: string }> = [
-    { raw: "https://github.com\n@alice", expected: "https://github.com\n@alice" },
-    { raw: "https://github.com:443\n@alice", expected: "https://github.com:443\n@alice" },
-    { raw: "https://github.com\r\n@alice", expected: "https://github.com\n@alice" },
+    { raw: "https://github.com\n@alice", expected: "https://[REDACTED]\n@alice" },
+    { raw: "https://github.com:443\n@alice", expected: "https://[REDACTED]\n@alice" },
+    { raw: "https://github.com\r\n@alice", expected: "https://[REDACTED]\n@alice" },
     { raw: "https://github.com\nuser@example.com", expected: "https://github.com\n[邮箱已隐藏]" },
     { raw: "https://github.com\n/etc/passwd", expected: "https://github.com\n<PATH>" },
   ];
@@ -241,7 +243,10 @@ test("240-G-neon-r3 [必修3]: classifyTransportHost normalizes trailing-dot FQD
       assert.equal(clean(first), first, `${name} non-idempotent for ${JSON.stringify(raw)}: ${JSON.stringify(first)}`);
     }
   }
-  // Public hosts (including trailing dot, public IPv4, public IPv6 and public IPv4-mapped IPv6) stay public.
+  // Public hosts (including trailing dot, public IPv4, public IPv6 and public IPv4-mapped IPv6) stay
+  // public. R142 v11 类别统一 (用户 2026-12-28 确认 c-118 + R141 统一共享母版既有策略): every transport
+  // userinfo displays as the master's [REDACTED]@ (whitelist / alias / empty-colon no longer differ);
+  // the public host, port and path are still preserved.
   const publicCases: Array<{ raw: string; expected: string }> = [
     { raw: "clone ssh://deploy@public.example.com./org/rules.git failed", expected: "clone ssh://public.example.com./org/rules.git failed" },
     { raw: "clone ssh://git@8.8.8.8/org/rules.git failed", expected: "clone ssh://[REDACTED]@8.8.8.8/org/rules.git failed" },

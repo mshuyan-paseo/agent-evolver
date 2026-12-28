@@ -11,7 +11,7 @@ const CLEANERS = [
   ["cleanBridgeDetail", (value: string) => cleanBridgeDetail(value, {})],
 ] as const;
 
-test("240-G-r4 [修复引入1a]: only whitelisted fixed transport usernames survive; token/suspected usernames are hidden", () => {
+test("240-G-r4 [修复引入1a]: transport userinfo uniformly masked to [REDACTED]@; token/suspected usernames never leak", () => {
   const token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
   for (const raw of [
     `clone ssh://${token}@github.com/org/repo.git failed`,
@@ -30,7 +30,7 @@ test("240-G-r4 [修复引入1a]: only whitelisted fixed transport usernames surv
       assert.equal(clean(out), out, `${name} non-whitelisted username cleanup must be idempotent: ${JSON.stringify(out)}`);
     }
   }
-  // AE-03: even whitelisted git/hg transport usernames on public hosts render [REDACTED]@.
+  // R141 统一共享母版既有策略: even whitelisted git/hg transport usernames on public hosts render [REDACTED]@.
   for (const raw of [
     "fatal: ssh://git@github.com/team/rules.git failed",
     "clone git://git@github.com/team/rules.git failed",
@@ -40,7 +40,7 @@ test("240-G-r4 [修复引入1a]: only whitelisted fixed transport usernames surv
     const expected = raw.replace(/\/\/[^@/]+@/, "//[REDACTED]@");
     for (const [name, clean] of CLEANERS) {
       const first = clean(raw);
-      assert.equal(first, expected, `${name} must mask whitelisted transport username per AE-03: ${raw}`);
+      assert.equal(first, expected, `${name} must mask whitelisted transport username per R141 统一共享母版既有策略: ${raw}`);
       assert.ok(!/\/\/(?:git|hg|GIT)@/.test(first), `${name} restored plaintext transport username: ${JSON.stringify(first)}`);
       assert.equal(clean(first), first, `${name} whitelisted public idempotent: ${raw}`);
     }

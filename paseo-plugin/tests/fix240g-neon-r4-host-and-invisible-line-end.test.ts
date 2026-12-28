@@ -114,7 +114,8 @@ test("240-G-neon-r4 [必修3]: private hosts with empty/non-numeric ports or %2E
       assert.equal(clean(first), first, `${name} non-idempotent for ${JSON.stringify(raw)}: ${JSON.stringify(first)}`);
     }
   }
-  // Public hosts remain unaffected and idempotent.
+  // Public hosts remain unaffected and idempotent. R142 v11 类别统一 (用户 2026-12-28 确认 c-118 +
+  // R141 统一共享母版既有策略): transport userinfo uniformly displays as [REDACTED]@.
   for (const [raw, expected] of [
     ["clone ssh://git@github.com:22/org/rules.git failed", "clone ssh://[REDACTED]@github.com:22/org/rules.git failed"],
     ["clone ssh://deploy@public.example.com./org/rules.git failed", "clone ssh://public.example.com./org/rules.git failed"],
@@ -130,16 +131,18 @@ test("240-G-neon-r4 [必修3]: private hosts with empty/non-numeric ports or %2E
 
 test("240-G-neon-r4 [可选1]: invisible format characters (U+200B/U+180E/U+200D/U+2060) before newline never trigger cross-line merge or break idempotence", () => {
   const cases: Array<{ raw: string; expected: string; forbidden?: string[] }> = [
-    { raw: "https://github.com\u200b\n@alice", expected: "https://github.com\u200b\n@alice" },
-    { raw: "https://github.com\u180e\n@alice", expected: "https://github.com\u180e\n@alice" },
-    // U+200C (ZWNJ) / U+200D (ZWJ) fail WHATWG IDNA2008 validation and fail closed to [来源地址] without merging @alice.
-    { raw: "https://github.com\u200c\n@alice", expected: "[来源地址]\n@alice" },
-    { raw: "https://github.com\u200d\n@alice", expected: "[来源地址]\n@alice" },
-    { raw: "https://github.com\u2060\n@alice", expected: "https://github.com\u2060\n@alice" },
-    { raw: "https://github.com:443\u200b\n@alice", expected: "[来源地址]\n@alice" },
+    { raw: "https://github.com\u200b\n@alice", expected: "https://[REDACTED]\n@alice" },
+    { raw: "https://github.com\u180e\n@alice", expected: "https://[REDACTED]\n@alice" },
+    // R142 v11 规则一: invisible format characters are ignored for the line-end authority grammar, so the
+    // bare authority (host or host:numeric-port) is masked to [REDACTED] and NEVER merged with the next-line
+    // @mention. This supersedes the older IDNA fail-closed-to-[来源地址] terminal.
+    { raw: "https://github.com\u200c\n@alice", expected: "https://[REDACTED]\n@alice" },
+    { raw: "https://github.com\u200d\n@alice", expected: "https://[REDACTED]\n@alice" },
+    { raw: "https://github.com\u2060\n@alice", expected: "https://[REDACTED]\n@alice" },
+    { raw: "https://github.com:443\u200b\n@alice", expected: "https://[REDACTED]\n@alice" },
     {
       raw: "https://gitlab.internal\u200b\n@alice",
-      expected: "https://<INTERNAL_HOST>\u200b\n@alice",
+      expected: "https://[REDACTED]\n@alice",
       forbidden: ["gitlab.internal"],
     },
     {
