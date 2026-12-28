@@ -34,13 +34,13 @@ const IS_WINDOWS = process.platform === "win32";
 const REMOTE_URL = /^(?:https?|ssh|git|file):\/\//i;
 const SCP_SOURCE = /^[^/\\\s]+@[^/\\:\s]+:[^\s]+$/;
 const EMAIL_PLACEHOLDER = "[邮箱已隐藏]";
-// R142 v11 返工#1 必修-1: SCP-style source remotes (`user@host:path`) are a display source label, not a
-// credential/transport parse. The mark is ONLY ever applied to a VERIFIED-STANDALONE source token (see
-// markStandaloneScp): never inside a `scheme://...` URL / transport userinfo. The left boundary excludes
-// the userinfo-legal punctuation apostrophe / double-quote / backtick so a match can never start
-// mid-userinfo after an apostrophe; A renders the inert mark as [来源地址] AFTER the master. The master
+// R142 v11 返工#2 必修-1: SCP-style source remotes (`user@host:path`) are a display source label, not a
+// credential/transport parse. The left boundary again ADMITS the quote delimiters apostrophe / double-
+// quote / backtick (shell/JSON/YAML/Markdown wrapping of a standalone source): it is markStandaloneScp's
+// context check — not the regex — that rejects a candidate sitting inside a `scheme://...` transport URL
+// (even one wrapped in quotes/JSON). A renders the inert mark as [来源地址] AFTER the master; the master
 // remains the sole credential parser for every URL; standalone SCP sources are not swallowed as e-mail.
-const SCP_REPLACE_RE = /(?<![\w+.\/:%@'"`-])[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>]+/gi;
+const SCP_REPLACE_RE = /(?<![\w+.\/:%@-])[\w.+%-]+@(?:\[[\da-f:%._-]+\]|[\w.-]+):[^\s'"<>`]+/gi;
 const SCP_MARK = "\uE102";
 
 let lifecycleQueue = Promise.resolve();
@@ -846,9 +846,22 @@ function sourceLabelSequence(
  */
 function markStandaloneScp(value: string): string {
   return value.replace(SCP_REPLACE_RE, (match: string, offset: number) => {
-    let tokenStart = offset;
-    while (tokenStart > 0 && !/\s/.test(value[tokenStart - 1]!)) tokenStart -= 1;
-    const prefix = value.slice(tokenStart, offset);
+    // Walk back to the start of the current string/token. Whitespace is a hard boundary; a quote is an
+    // OPENING string delimiter only when preceded by a structural char (JSON key/array/assignment/paren)
+    // or start-of-input — an apostrophe surrounded by word chars is RFC 3986 userinfo (e.g. CANARYP'SS),
+    // not a boundary, so keep walking. This recognises JSON keys / quote delimiters and never lets a
+    // scheme:// in a DIFFERENT JSON field reject a genuine standalone source.
+    let i = offset;
+    while (i > 0) {
+      const ch = value[i - 1]!;
+      if (/\s/.test(ch)) break;
+      if (ch === "'" || ch === '"' || ch === '`') {
+        const before = i >= 2 ? value[i - 2]! : "";
+        if (i - 1 === 0 || /[\s{[(,:=<>]/.test(before)) break;
+      }
+      i -= 1;
+    }
+    const prefix = value.slice(i, offset);
     if (/[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(prefix)) return match;
     return SCP_MARK;
   });

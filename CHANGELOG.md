@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- 派单 R142 v11 返工#2（复审必修-1：带引号/反引号/JSON 独立 SCP 来源回归根治；仅改 AE `core-lifecycle.ts` 与插件测试，零触碰共享母版/根代码、不重新晋升模板；版本保持 `0.14.4`，不推送 `main`、不发版、不打 tag）：
+  - 返工#1 把 `SCP_REPLACE_RE` 负后顾扩到 `'` `"` 反引号，致 shell/JSON/Markdown 包裹的独立 SCP 来源不再被识别为 `[来源地址]`、被母版邮箱阶段吞成 `[邮箱已隐藏]:path` 并明文回显私有仓库路径（如 `private/team/rules.git`）。修复：恢复负后顾 `(?<![\w+.\/:%@-])` 重新允许三种引号作左定界，改由 `markStandaloneScp` 的引号/JSON 感知上下文回溯拒绝真正位于 `scheme://` 传输 URL 内的候选（含被引号/JSON 包裹的撇号 URL）；路径类同时排除反引号保留 Markdown 尾定界。
+  - 新增 `tests/fix242-r142-v11r2-quoted-scp-source.test.ts`：带引号/反引号/JSON 公开/私有/IPv6 SCP 均 `[来源地址]` 零路径/主机回显、带引号/JSON 撇号 `ssh://` URL 零凭据回显、246-R76 无引号 SCP 守卫，全部幂等 ≤800。1,536 撇号矩阵 + 36 引号/JSON SCP + 24 引号/JSON URL 全 `0 泄露 0 非幂等 ≤800`。共享母版 `a9fc4d76…` 与根扫描器零改动。
 - 派单 R142 v11 返工#1（复审必修-1 AE SCP 预标记根治 + 必修-2 母版撇号 userinfo/下一行纯数字口令零泄露 + 建议 1–3；版本保持 `0.14.4`，不推送 `main`、不发版、不打 tag）：
   - **共享脱敏母版（必修-2）**：用户名扫描容忍 RFC 3986 撇号（`o'neil:CANARYP'SS@host` 整段 fail-closed，full+legacy 零用户名/密码回显、首二轮幂等）；`disruptiveNextLinePasswordColonAt` 仅当 `@host` 带 URL 路径结构时认领下一行纯数字口令（`:12345@github.com/org` 零回显），无路径端口提及仍不合并。批准母版 LF SHA-256 `a9fc4d76ec8c6a8d0a1c81df5b0ec013699f26c8ef592fbf18f6aaaddda42379`、selftest `3cbae5430aa778160001cf508eda86452ae1367dea4b8711fd5f1cd9e91daa1f`，新增 `r142-v11r1` 回归后 153 例 / 177,903 断言 / 1,892 向量全绿（b378 红基线 failed=5），晋升代次 `g-2026-12-28T06-34-59-957Z-19600-df4965e721`（verify 22 模板）。
   - **AE 插件出口（必修-1）**：移除 M 前无差别 `SCP_REPLACE_RE` 预标记（其在撇号处切碎 transport URL，引入 504 新非幂等并带出密码片段）；改 `markStandaloneScp` 仅对独立非 `scheme://` 源 token 标记（左边界排除撇号/双引号/反引号），`TRANSPORT_TOKEN_RE` 容忍撇号避免 raw-token 截断误补尾文。1,536 撇号矩阵 `leak=0 nonidem=0 over800=0`，246-R76 独立 SCP 仍 `[来源地址]`。建议-1 清过时 sentinel/restore 注释、建议-2 同步旧白名单测试名与 REQUIREMENTS 绑定。
