@@ -12,18 +12,18 @@ const CLEANERS = [
 const TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 test("240-G-r5 [S1]: git+ssh and ssh+git transport usernames follow the same git/hg whitelist and private-host redaction as ssh", () => {
-  const preserved = [
+  const whitelistMasked = [
     "fatal: git+ssh://git@github.com/team/rules.git failed",
     "clone git+ssh://hg@github.com/team/rules.git failed",
     "clone git+ssh://GIT@github.com/team/rules.git failed",
     "fatal: ssh+git://git@github.com/team/rules.git failed",
     "clone ssh+git://hg@github.com/team/rules.git failed",
   ];
-  for (const raw of preserved) {
+  for (const raw of whitelistMasked) {
     const expected = raw.replace(/\/\/[^@/]+@/, "//[REDACTED]@");
     for (const [name, clean] of CLEANERS) {
       const first = clean(raw);
-      assert.equal(first, expected, `${name} must mask whitelisted public transport username per AE-03: ${raw}`);
+      assert.equal(first, expected, `${name} must mask whitelisted public transport username per R141 统一共享母版既有策略: ${raw}`);
       assert.ok(!/\/\/(?:git|hg|GIT)@/.test(first), `${name} restored plaintext transport username: ${JSON.stringify(first)}`);
       assert.equal(clean(first), first, `${name} first/second pass must be identical: ${raw}`);
     }
@@ -72,38 +72,43 @@ test("240-G-r5 [S1]: git+ssh and ssh+git transport usernames follow the same git
 });
 
 test("240-G-r5 [S1]: explicit empty-password ssh://git:@ and git+ssh://git:@ are not preserved and reach a stable first-pass terminal form", () => {
+  // R142 v11 类别统一 (用户 2026-12-28 确认 c-118 + R141 统一共享母版既有策略): empty-password colon
+  // userinfo now displays as the master's [REDACTED]@ like every other category. Plaintext git:@/hg:@
+  // must never remain; idempotent; <=800.
   const cases: Array<{ raw: string; expected: string }> = [
     {
       raw: "clone ssh://git:@github.com/team/rules.git failed",
-      expected: "clone ssh://github.com/team/rules.git failed",
+      expected: "clone ssh://[REDACTED]@github.com/team/rules.git failed",
     },
     {
       raw: "fatal: git+ssh://git:@github.com/team/rules.git failed",
-      expected: "fatal: git+ssh://github.com/team/rules.git failed",
+      expected: "fatal: git+ssh://[REDACTED]@github.com/team/rules.git failed",
     },
     {
       raw: "fatal: ssh://git:@gitlab.internal/team/rules.git failed",
-      expected: "fatal: ssh://<INTERNAL_HOST>[路径已隐藏] failed",
+      expected: "fatal: ssh://[REDACTED]@<INTERNAL_HOST>[路径已隐藏] failed",
     },
     {
       raw: "fatal: git+ssh://git:@gitlab.internal/team/rules.git failed",
-      expected: "fatal: git+ssh://<INTERNAL_HOST>[路径已隐藏] failed",
+      expected: "fatal: git+ssh://[REDACTED]@<INTERNAL_HOST>[路径已隐藏] failed",
     },
     {
       raw: "fatal: ssh://git:@10.0.0.1/team/rules.git failed",
-      expected: "fatal: ssh://<IP>[路径已隐藏] failed",
+      expected: "fatal: ssh://[REDACTED]@<IP>[路径已隐藏] failed",
     },
     {
       raw: "fatal: git+ssh://hg:@gitlab.internal/team/rules.git failed",
-      expected: "fatal: git+ssh://<INTERNAL_HOST>[路径已隐藏] failed",
+      expected: "fatal: git+ssh://[REDACTED]@<INTERNAL_HOST>[路径已隐藏] failed",
     },
   ];
   for (const { raw, expected } of cases) {
     for (const [name, clean] of CLEANERS) {
       const first = clean(raw);
       assert.equal(first, expected, `${name} empty-password first pass for ${JSON.stringify(raw)}`);
-      assert.ok(!first.includes("git:@") && !first.includes("hg:@") && !first.includes("[REDACTED]@"), `${name} must not preserve/retain empty-password userinfo: ${JSON.stringify(first)}`);
+      assert.ok(!first.includes("git:@") && !first.includes("hg:@"), `${name} must not preserve plaintext empty-password userinfo: ${JSON.stringify(first)}`);
+      assert.ok(!/\/\/(?:git|hg|deploy|CANARYUSER)(?::[^@\s]*)?@/.test(first), `${name} leaked plaintext transport userinfo: ${JSON.stringify(first)}`);
       assert.ok(first.endsWith(" failed"), `${name} lost trailing ' failed' for ${JSON.stringify(raw)}`);
+      assert.ok(first.length <= 800, `${name} exceeded 800 chars: ${first.length}`);
       const second = clean(first);
       assert.equal(second, first, `${name} empty-password first==second required for ${JSON.stringify(raw)}: first=${JSON.stringify(first)} second=${JSON.stringify(second)}`);
     }

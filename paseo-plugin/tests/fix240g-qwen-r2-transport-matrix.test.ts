@@ -16,7 +16,9 @@ const CLEANERS = [
 const TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 const SCHEMES = ["ssh", "git", "git+ssh", "ssh+git"] as const;
 
-// userinfo raw + category. category decides the private [REDACTED]@ and public strip/keep policy.
+// userinfo raw + category. R142 v11 类别统一 (用户 2026-12-28 确认 c-118 + R141 统一共享母版既有策略):
+// EVERY present userinfo (whitelist / emptyColon / alias / password) displays as the master's
+// [REDACTED]@ on both private and public hosts; only "none" (no userinfo) has no [REDACTED]@.
 type Cat = "whitelist" | "emptyColon" | "alias" | "password" | "none";
 const USERINFOS: Array<[string, Cat, string]> = [
   ["git@", "whitelist", "git"],
@@ -59,7 +61,7 @@ test("240-G-qwen-r2 [必修B/C/D/E 全矩阵]: private transport URLs hide host+
       for (const [host, placeholder] of PRIVATE) {
         for (const { suffix, hasContent, leak } of SUFFIXES) {
           const raw = `clone ${scheme}://${userinfo}${host}${suffix} failed`;
-          const at = cat === "whitelist" || cat === "alias" || cat === "password" ? "[REDACTED]@" : "";
+          const at = cat === "none" ? "" : "[REDACTED]@";
           const expected = `clone ${scheme}://${at}${placeholder}${hasContent ? "[路径已隐藏]" : ""} failed`;
           for (const [name, clean] of CLEANERS) {
             const first = clean(raw);
@@ -68,6 +70,8 @@ test("240-G-qwen-r2 [必修B/C/D/E 全矩阵]: private transport URLs hide host+
             for (const frag of [...leak, host, "CANARYPASS", "CANARYQUERY", "CANARYFRAG", TOKEN]) {
               assert.ok(!first.includes(frag), `${name} leaked ${JSON.stringify(frag)} for ${JSON.stringify(raw)}: ${JSON.stringify(first)}`);
             }
+            assert.ok(!/\/\/(?:git|hg|deploy|CANARYUSER)(?::[^@\s]*)?@/.test(first), `${name} leaked plaintext transport userinfo: ${JSON.stringify(first)}`);
+            assert.ok(first.length <= 800, `${name} exceeded 800 chars: ${first.length}`);
             const second = clean(first);
             assert.equal(second, first, `${name} non-idempotent for ${JSON.stringify(raw)}: first=${JSON.stringify(first)} second=${JSON.stringify(second)}`);
           }
@@ -79,21 +83,23 @@ test("240-G-qwen-r2 [必修B/C/D/E 全矩阵]: private transport URLs hide host+
   assert.ok(n >= 1000, `matrix coverage ${n}`);
 });
 
-test("240-G-qwen-r2 [必修B/C/D/E 公网]: public transport URLs strip non-whitelist userinfo, keep whitelist, redact path secrets, idempotent", () => {
+test("240-G-qwen-r2 [必修B/C/D/E 公网]: public transport URLs mask every userinfo as [REDACTED]@, keep host/port/path, redact path secrets, idempotent", () => {
   for (const scheme of SCHEMES) {
     for (const [userinfo, cat, username] of USERINFOS) {
       for (const host of ["github.com", "example.com"]) {
         for (const suffix of ["/org/repo.git", ":2222/org/repo.git", "/org/repo.git?token=CANARYQUERY", "/org/repo.git#CANARYFRAG"]) {
           const raw = `clone ${scheme}://${userinfo}${host}${suffix} failed`;
-          // Public terminal drops query/fragment; AE-03 masks whitelisted transport usernames too.
+          // Public terminal drops query/fragment; 类别统一 (c-118 + R141) masks EVERY userinfo as [REDACTED]@.
           const port = suffix.startsWith(":2222") ? ":2222" : "";
-          const keptUser = cat === "whitelist" ? "[REDACTED]@" : "";
+          const keptUser = cat === "none" ? "" : "[REDACTED]@";
           const expected = `clone ${scheme}://${keptUser}${host}${port}/org/repo.git failed`;
           for (const [name, clean] of CLEANERS) {
             const first = clean(raw);
             assert.equal(first, expected, `${name} public [${scheme}|${userinfo}|${host}|${suffix}]`);
             assert.ok(!first.includes("CANARYPASS") && !first.includes("CANARYQUERY") && !first.includes("CANARYFRAG") && !first.includes(TOKEN), `${name} public credential leak: ${JSON.stringify(first)}`);
+            assert.ok(!/\/\/(?:git|hg|deploy|CANARYUSER)(?::[^@\s]*)?@/.test(first), `${name} public leaked plaintext transport userinfo: ${JSON.stringify(first)}`);
             assert.ok(first.endsWith(" failed"), `${name} public lost tail: ${JSON.stringify(first)}`);
+            assert.ok(first.length <= 800, `${name} public exceeded 800 chars: ${first.length}`);
             assert.equal(clean(first), first, `${name} public non-idempotent: ${JSON.stringify(first)}`);
           }
         }
@@ -102,20 +108,23 @@ test("240-G-qwen-r2 [必修B/C/D/E 公网]: public transport URLs strip non-whit
   }
 });
 
-test("240-G-qwen-r2 [修复引入F2]: public path containing a token stays byte-idempotent for alias AND whitelist (no [REDACTED]@ flip)", () => {
+test("240-G-qwen-r2 [修复引入F2]: public path containing a token stays byte-idempotent for alias AND whitelist (uniform [REDACTED]@, no flip)", () => {
   const cases: Array<{ raw: string; expected: string }> = [
-    { raw: `clone ssh://deploy@github.com/org/${TOKEN}/rules.git failed`, expected: "clone ssh://github.com/org/[REDACTED]/rules.git failed" },
+    // R142 v11 类别统一 (c-118 + R141): alias/password userinfo also displays [REDACTED]@ (no flip).
+    { raw: `clone ssh://deploy@github.com/org/${TOKEN}/rules.git failed`, expected: "clone ssh://[REDACTED]@github.com/org/[REDACTED]/rules.git failed" },
     { raw: `clone ssh://git@github.com/org/${TOKEN}/rules.git failed`, expected: "clone ssh://[REDACTED]@github.com/org/[REDACTED]/rules.git failed" },
-    { raw: `clone git+ssh://${TOKEN}@github.com/org/${TOKEN}/rules.git failed`, expected: "clone git+ssh://github.com/org/[REDACTED]/rules.git failed" },
+    { raw: `clone git+ssh://${TOKEN}@github.com/org/${TOKEN}/rules.git failed`, expected: "clone git+ssh://[REDACTED]@github.com/org/[REDACTED]/rules.git failed" },
     { raw: `clone ssh+git://git@github.com/org/${TOKEN}/rules.git failed`, expected: "clone ssh+git://[REDACTED]@github.com/org/[REDACTED]/rules.git failed" },
-    { raw: `clone git://deploy:CANARYPASS@github.com/org/${TOKEN}/rules.git failed`, expected: "clone git://github.com/org/[REDACTED]/rules.git failed" },
+    { raw: `clone git://deploy:CANARYPASS@github.com/org/${TOKEN}/rules.git failed`, expected: "clone git://[REDACTED]@github.com/org/[REDACTED]/rules.git failed" },
   ];
   for (const { raw, expected } of cases) {
     for (const [name, clean] of CLEANERS) {
       const first = clean(raw);
       assert.equal(first, expected, `${name} F2 first pass for ${JSON.stringify(raw)}`);
       assert.ok(!first.includes(TOKEN) && !first.includes("CANARYPASS"), `${name} F2 leak: ${JSON.stringify(first)}`);
+      assert.ok(!first.includes("deploy@"), `${name} F2 leaked plaintext deploy username: ${JSON.stringify(first)}`);
       assert.ok(first.endsWith(" failed"), `${name} F2 lost tail: ${JSON.stringify(first)}`);
+      assert.ok(first.length <= 800, `${name} F2 exceeded 800 chars: ${first.length}`);
       assert.equal(clean(first), first, `${name} F2 non-idempotent: first=${JSON.stringify(first)} second=${JSON.stringify(clean(first))}`);
     }
   }

@@ -248,10 +248,10 @@ test("240-G-neon-r3 [必修3]: classifyTransportHost normalizes trailing-dot FQD
   // userinfo displays as the master's [REDACTED]@ (whitelist / alias / empty-colon no longer differ);
   // the public host, port and path are still preserved.
   const publicCases: Array<{ raw: string; expected: string }> = [
-    { raw: "clone ssh://deploy@public.example.com./org/rules.git failed", expected: "clone ssh://public.example.com./org/rules.git failed" },
+    { raw: "clone ssh://deploy@public.example.com./org/rules.git failed", expected: "clone ssh://[REDACTED]@public.example.com./org/rules.git failed" },
     { raw: "clone ssh://git@8.8.8.8/org/rules.git failed", expected: "clone ssh://[REDACTED]@8.8.8.8/org/rules.git failed" },
     { raw: "clone ssh://git@[2001:db8::1]/org/rules.git failed", expected: "clone ssh://[REDACTED]@[2001:db8::1]/org/rules.git failed" },
-    { raw: "clone ssh://deploy@[::ffff:808:808]/org/rules.git failed", expected: "clone ssh://[::ffff:808:808]/org/rules.git failed" },
+    { raw: "clone ssh://deploy@[::ffff:808:808]/org/rules.git failed", expected: "clone ssh://[REDACTED]@[::ffff:808:808]/org/rules.git failed" },
   ];
   for (const { raw, expected } of publicCases) {
     for (const [name, clean] of CLEANERS) {

@@ -786,7 +786,7 @@
   - `../test/fix240g-qwen-r2-url-boundaries.test.ts` :: `240-G-qwen-r2 [修复引入F1]: standard RegExp clones of URL_USERINFO_RE really match credentials (no fake inert source)`
   - `../test/fix240g-qwen-r2-url-boundaries.test.ts` :: `240-G-qwen-r2 [O1]: UrlUserinfoRegExp matches native RegExp lastIndex/search/matchAll/replace semantics`
   - `tests/fix240g-qwen-r2-transport-matrix.test.ts` :: `240-G-qwen-r2 [必修B/C/D/E 全矩阵]: private transport URLs hide host+port+path+query+fragment on first pass, keep tail, strictly idempotent`
-  - `tests/fix240g-qwen-r2-transport-matrix.test.ts` :: `240-G-qwen-r2 [必修B/C/D/E 公网]: public transport URLs strip non-whitelist userinfo, keep whitelist, redact path secrets, idempotent`
+  - `tests/fix240g-qwen-r2-transport-matrix.test.ts` :: `240-G-qwen-r2 [必修B/C/D/E 公网]: public transport URLs mask every userinfo as [REDACTED]@, keep host/port/path, redact path secrets, idempotent`
   - `tests/fix240g-qwen-r2-transport-matrix.test.ts` :: `240-G-qwen-r2 [修复引入F2]: public path containing a token stays byte-idempotent for alias AND whitelist (uniform [REDACTED]@, no flip)`
   - `../test/fix240g-neon-r3-url-scanner.test.ts` :: `240-G-neon-r3 [必修2]: arbitrary-length scheme and >64 control-gap scheme are detected linearly without 64-char truncation`
   - `../test/fix240g-neon-r3-url-scanner.test.ts` :: `240-G-neon-r3 [修复引入1]: normal host:port URLs with @scope/email/mention in path/query/fragment are never flagged or rewritten`

@@ -78,12 +78,15 @@ test("240-G-qwen [必修-2a]: non-whitelisted transport usernames on private hos
 });
 
 test("240-G-qwen [必修-2b]: non-whitelisted transport usernames on public hosts strip userinfo, keep path and tail, and are strictly idempotent", () => {
+  // R142 v11 类别统一 (用户 2026-12-28 确认 c-118 + R141 统一共享母版既有策略): every transport userinfo
+  // displays as the master's [REDACTED]@ (whitelist / alias / empty-colon no longer differ). The public
+  // host, path and tail are preserved; no plaintext username/password may remain; idempotent; <=800.
   const cases: Array<{ raw: string; expected: string }> = [
-    { raw: `clone git+ssh://${TOKEN}@github.com/team/rules.git failed`, expected: "clone git+ssh://github.com/team/rules.git failed" },
-    { raw: `clone ssh+git://${TOKEN}@github.com/team/rules.git failed`, expected: "clone ssh+git://github.com/team/rules.git failed" },
-    { raw: "clone ssh://deploy@github.com/org/repo.git failed", expected: "clone ssh://github.com/org/repo.git failed" },
-    { raw: "clone git://deploy@github.com/org/repo.git failed", expected: "clone git://github.com/org/repo.git failed" },
-    { raw: "clone ssh://CANARYUSER@github.com/org/repo.git failed", expected: "clone ssh://github.com/org/repo.git failed" },
+    { raw: `clone git+ssh://${TOKEN}@github.com/team/rules.git failed`, expected: "clone git+ssh://[REDACTED]@github.com/team/rules.git failed" },
+    { raw: `clone ssh+git://${TOKEN}@github.com/team/rules.git failed`, expected: "clone ssh+git://[REDACTED]@github.com/team/rules.git failed" },
+    { raw: "clone ssh://deploy@github.com/org/repo.git failed", expected: "clone ssh://[REDACTED]@github.com/org/repo.git failed" },
+    { raw: "clone git://deploy@github.com/org/repo.git failed", expected: "clone git://[REDACTED]@github.com/org/repo.git failed" },
+    { raw: "clone ssh://CANARYUSER@github.com/org/repo.git failed", expected: "clone ssh://[REDACTED]@github.com/org/repo.git failed" },
   ];
   for (const { raw, expected } of cases) {
     for (const [name, clean] of CLEANERS) {
@@ -93,23 +96,24 @@ test("240-G-qwen [必修-2b]: non-whitelisted transport usernames on public host
       assert.ok(!first.includes("CANARYUSER"), `${name} leaked arbitrary username: ${JSON.stringify(first)}`);
       assert.equal(first, expected, `${name} public alias output for ${JSON.stringify(raw)}`);
       assert.ok(first.endsWith(" failed"), `${name} lost trailing text: ${JSON.stringify(first)}`);
+      assert.ok(first.length <= 800, `${name} exceeded 800 chars: ${first.length}`);
       assert.equal(clean(first), first, `${name} public alias first/second pass must be identical: ${JSON.stringify(first)}`);
     }
   }
 });
 
 test("240-G-qwen [必修-2c]: whitelisted and empty-password transport shapes keep their existing stable terminals across all four schemes", () => {
-  const preserved = [
+  const whitelistMasked = [
     "fatal: ssh://git@github.com/team/rules.git failed",
     "clone git://git@github.com/team/rules.git failed",
     "clone git+ssh://hg@github.com/team/rules.git failed",
     "clone ssh+git://GIT@github.com/team/rules.git failed",
   ];
-  for (const raw of preserved) {
+  for (const raw of whitelistMasked) {
     const expected = raw.replace(/\/\/[^@/]+@/, "//[REDACTED]@");
     for (const [name, clean] of CLEANERS) {
       const first = clean(raw);
-      assert.equal(first, expected, `${name} must mask whitelisted public transport username per AE-03: ${raw}`);
+      assert.equal(first, expected, `${name} must mask whitelisted public transport username per R141 统一共享母版既有策略: ${raw}`);
       assert.ok(!/\/\/(?:git|hg|GIT)@/.test(first), `${name} restored plaintext transport username: ${JSON.stringify(first)}`);
       assert.equal(clean(first), first, `${name} whitelisted public idempotent: ${raw}`);
     }
@@ -121,16 +125,19 @@ test("240-G-qwen [必修-2c]: whitelisted and empty-password transport shapes ke
     { raw: "fatal: git://git@gitlab.internal/team/rules.git failed", expected: "fatal: git://[REDACTED]@<INTERNAL_HOST>[路径已隐藏] failed" },
   ];
   const privateEmptyColon: Array<{ raw: string; expected: string }> = [
-    { raw: "fatal: ssh://git:@gitlab.internal/team/rules.git failed", expected: "fatal: ssh://<INTERNAL_HOST>[路径已隐藏] failed" },
-    { raw: "fatal: git+ssh://git:@gitlab.internal/team/rules.git failed", expected: "fatal: git+ssh://<INTERNAL_HOST>[路径已隐藏] failed" },
-    { raw: "fatal: ssh+git://hg:@10.0.0.1/team/rules.git failed", expected: "fatal: ssh+git://<IP>[路径已隐藏] failed" },
-    { raw: "fatal: git://hg:@gitlab.internal/team/rules.git failed", expected: "fatal: git://<INTERNAL_HOST>[路径已隐藏] failed" },
+    // R142 v11 类别统一 (c-118 + R141): empty-password colon shapes also display [REDACTED]@ now.
+    { raw: "fatal: ssh://git:@gitlab.internal/team/rules.git failed", expected: "fatal: ssh://[REDACTED]@<INTERNAL_HOST>[路径已隐藏] failed" },
+    { raw: "fatal: git+ssh://git:@gitlab.internal/team/rules.git failed", expected: "fatal: git+ssh://[REDACTED]@<INTERNAL_HOST>[路径已隐藏] failed" },
+    { raw: "fatal: ssh+git://hg:@10.0.0.1/team/rules.git failed", expected: "fatal: ssh+git://[REDACTED]@<IP>[路径已隐藏] failed" },
+    { raw: "fatal: git://hg:@gitlab.internal/team/rules.git failed", expected: "fatal: git://[REDACTED]@<INTERNAL_HOST>[路径已隐藏] failed" },
   ];
   for (const { raw, expected } of [...privateWhitelist, ...privateEmptyColon]) {
     for (const [name, clean] of CLEANERS) {
       const first = clean(raw);
       assert.equal(first, expected, `${name} private terminal for ${JSON.stringify(raw)}`);
+      assert.ok(!/\/\/(?:git|hg|deploy|CANARYUSER)(?::[^@\s]*)?@/.test(first), `${name} leaked plaintext transport userinfo: ${JSON.stringify(first)}`);
       assert.ok(first.endsWith(" failed"), `${name} lost tail for ${JSON.stringify(raw)}`);
+      assert.ok(first.length <= 800, `${name} exceeded 800 chars: ${first.length}`);
       assert.equal(clean(first), first, `${name} private terminal idempotent for ${JSON.stringify(raw)}`);
     }
   }

@@ -118,7 +118,7 @@ test("240-G-r3 [修复引入R1]: cross-line userinfo continuation is restricted;
     },
     {
       raw: "clone ssh://CANARYUSER\n:CANARYPASS@host.example/repo.git failed",
-      expected: "clone ssh://host.example/repo.git failed",
+      expected: "clone ssh://[REDACTED]@host.example/repo.git failed",
       secrets: ["CANARYUSER", "CANARYPASS"],
     },
   ];
