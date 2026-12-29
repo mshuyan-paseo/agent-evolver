@@ -1,6 +1,6 @@
 # 更新日志
 
-## Unreleased
+## v0.14.6（2026-12-29）
 
 - R216（Wave 2A）`agent-evolver` 面向 Paseo `0.23.0` 的只读 `paseo.db` 元数据索引与旧 JSON 兼容回退（目标下一版 `v0.14.6`；仅开发、测试并推送分支 `feat/r216-0230-sqlite-index`，不发版、不改 `package.json`/`paseo-plugin/package.json` 版本与 `@getpaseo/*`/`requirements.paseo` 声明，零新增第三方依赖，未改 `scripts/**`、两份 `package-lock.json`、共享模板或线上插件）：
   - **根因 D-A1**：Paseo `0.23.0` 首启把 `~/.paseo/agents/*.json` 迁入 `~/.paseo/paseo.db` 并将旧目录改名为 `agents.migrated`；`src/collect/adapters/shared.ts` 的 `loadPaseoAgentIndex` 仍只遍历旧目录，在 0.23.0 下静默返回空 Map，`paseoWorkspaceId`、handoff `agentId→sessionId` 映射与 `cwd` 兜底全部失效。全仓横扫确认根 CLI 仅 `collector.ts` 一处调用、无其他直读 `~/.paseo/agents` 生产入口。
