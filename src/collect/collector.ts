@@ -271,12 +271,12 @@ export async function collectSessionsAndIncidents(
   const watermarkUpdates = new Map<string, WatermarkEntry>();
 
   const sinceMs = parseSinceMs(opts?.since);
+  const warnings: string[] = [];
   const paseoIndex =
     config.paseo.enabled === "off"
       ? undefined
-      : loadPaseoAgentIndex(paths.paseoAgentsDir);
+      : loadPaseoAgentIndex(paths.paseoAgentsDir, { warnings });
 
-  const warnings: string[] = [];
   const failedSources: FailedSource[] = [];
   const adapterOpts = {
     sinceMs,

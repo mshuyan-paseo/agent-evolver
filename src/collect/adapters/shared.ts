@@ -1,6 +1,9 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { ToolEvent } from "../../types.js";
+import { redactCliErrorText } from "../../utils/safe-error-text.js";
 
 export function isJsonObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -296,14 +299,233 @@ export interface PaseoAgentIndexEntry {
   agentId?: string;
 }
 
+export interface ParsedPaseoAgentRecord {
+  id: string | null;
+  cwd: string | null;
+  workspaceId: string | null;
+  /** Raw `persistence.sessionId` as stored by Paseo (possibly a `plugin:{...}` envelope). */
+  rawSessionId: string | null;
+  /** Underlying session id: unwrapped from a valid `plugin:{...}` envelope when present. */
+  sessionId: string | null;
+}
+
+export interface LoadPaseoAgentIndexOptions {
+  /** Existing collector warning sink; the degradation message is also emitted once to stderr. */
+  warnings?: string[];
+}
+
+/**
+ * Shared pure projection for both Paseo 0.23.0 SQLite `record_json` rows and the
+ * legacy agents JSON records. Keep this the only place that interprets an
+ * agent record's id/cwd/workspaceId/persistence.sessionId shape.
+ */
+export function parsePaseoAgentRecord(obj: Record<string, unknown>): ParsedPaseoAgentRecord {
+  const id = typeof obj.id === "string" ? obj.id : null;
+  const cwd = typeof obj.cwd === "string" ? obj.cwd : null;
+  const workspaceId = typeof obj.workspaceId === "string" ? obj.workspaceId : null;
+  const persistence = isJsonObject(obj.persistence) ? obj.persistence : undefined;
+  const raw = persistence?.sessionId;
+  const rawSessionId = typeof raw === "string" ? raw : null;
+  let sessionId = rawSessionId;
+  if (rawSessionId !== null && rawSessionId.startsWith("plugin:")) {
+    const payload = parseJsonObject(rawSessionId.slice("plugin:".length))?.data;
+    const innerId = isJsonObject(payload) ? payload.sessionId : undefined;
+    if (typeof innerId === "string" && innerId) sessionId = innerId;
+  }
+  return { id, cwd, workspaceId, rawSessionId, sessionId };
+}
+
+function addParsedPaseoAgentRecord(
+  index: Map<string, PaseoAgentIndexEntry>,
+  record: ParsedPaseoAgentRecord,
+): void {
+  const { id, cwd, workspaceId, rawSessionId, sessionId } = record;
+  if (rawSessionId !== null) {
+    index.set(rawSessionId, { sessionId: rawSessionId, cwd, workspaceId });
+    if (sessionId !== null && sessionId !== rawSessionId) {
+      index.set(sessionId, { sessionId, cwd, workspaceId });
+    }
+  }
+  if (id !== null) {
+    // Agent-id key: point at the real underlying session when known, and
+    // record the agentId so handoff anchors can be resolved.
+    index.set(id, { sessionId: sessionId ?? id, cwd, workspaceId, agentId: id });
+  }
+}
+
+function addPaseoAgentRecord(
+  index: Map<string, PaseoAgentIndexEntry>,
+  obj: Record<string, unknown>,
+): void {
+  addParsedPaseoAgentRecord(index, parsePaseoAgentRecord(obj));
+}
+
+const PASEO_SQLITE_INDEX_SNAPSHOT_PREFIX = "agent-evolver-paseo-index-";
+const PASEO_AGENT_COLUMNS = ["id", "cwd", "workspace_id", "record_json"] as const;
+const emittedPaseoIndexFallbackStates = new Set<string>();
+
+interface PaseoAgentSqliteRow {
+  id?: unknown;
+  cwd?: unknown;
+  workspace_id?: unknown;
+  record_json?: unknown;
+}
+
+function fileSignature(file: string): string {
+  try {
+    const stat = fs.statSync(file);
+    return `${stat.isFile() ? "f" : "o"}:${stat.size}:${stat.mtimeMs}`;
+  } catch {
+    return "absent";
+  }
+}
+
+/**
+ * Paseo 0.23.0 keeps its database in WAL mode while the daemon is alive. SQLite
+ * updates WAL shared-memory read marks even through a `readOnly` connection (and
+ * recreates -shm/-wal for a clean WAL database), so opening `paseo.db` in place
+ * would mutate the user's metadata directory. Read a private byte snapshot in a
+ * fresh temporary directory instead; SQLite may rebuild its transient sidecars
+ * there, never beside the real database. The directory is removed by the caller's
+ * finally block. Both files are checked for a stable stat signature around the
+ * copy so an in-flight WAL append is retried rather than trusted.
+ */
+function snapshotPaseoDatabase(sourceDb: string): { dir: string; file: string } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), PASEO_SQLITE_INDEX_SNAPSHOT_PREFIX));
+  const file = path.join(dir, "paseo.db");
+  const sourceWal = sourceDb + "-wal";
+  const targetWal = file + "-wal";
+  try {
+    let lastError: unknown;
+    let copied = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const before = `${fileSignature(sourceDb)}|${fileSignature(sourceWal)}`;
+      try {
+        fs.copyFileSync(sourceDb, file);
+        if (fs.existsSync(sourceWal)) fs.copyFileSync(sourceWal, targetWal);
+        else fs.rmSync(targetWal, { force: true });
+        copied = true;
+        const after = `${fileSignature(sourceDb)}|${fileSignature(sourceWal)}`;
+        if (before === after) break;
+        // Source was checkpointed or appended to mid-copy: discard and retry.
+        lastError = new Error("Paseo metadata changed while snapshotting");
+        fs.rmSync(targetWal, { force: true });
+        copied = false;
+      } catch (error) {
+        lastError = error;
+        copied = false;
+        fs.rmSync(file, { force: true });
+        fs.rmSync(targetWal, { force: true });
+      }
+    }
+    if (!copied) throw lastError instanceof Error ? lastError : new Error("Paseo metadata snapshot failed");
+    return { dir, file };
+  } catch (error) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of our own temporary directory.
+    }
+    throw error;
+  }
+}
+
+type SqlitePaseoIndexResult =
+  | { ok: true; index: Map<string, PaseoAgentIndexEntry> }
+  | { ok: false; stateKey: string };
+
+function loadPaseoIndexFromSqlite(sourceDb: string): SqlitePaseoIndexResult {
+  let snapshotDir: string | undefined;
+  let db: DatabaseSync | undefined;
+  try {
+    const snapshot = snapshotPaseoDatabase(sourceDb);
+    snapshotDir = snapshot.dir;
+    db = new DatabaseSync(snapshot.file, { readOnly: true, timeout: 1000 });
+    db.exec("PRAGMA busy_timeout = 1000");
+    db.exec("PRAGMA query_only = ON");
+
+    // Validate the real 0.23.0 table/columns before issuing the row query.
+    const columns = db.prepare("PRAGMA table_info(agents)").all() as Array<{ name?: unknown }>;
+    if (columns.length === 0) return { ok: false, stateKey: "missing-table:agents" };
+    const available = new Set(
+      columns.map((column) => (typeof column.name === "string" ? column.name : "")),
+    );
+    const missing = PASEO_AGENT_COLUMNS.filter((column) => !available.has(column));
+    if (missing.length > 0) return { ok: false, stateKey: `missing-columns:${missing.join(",")}` };
+
+    const rows = db
+      .prepare("SELECT id, cwd, workspace_id, record_json FROM agents")
+      .all() as unknown as PaseoAgentSqliteRow[];
+    const index = new Map<string, PaseoAgentIndexEntry>();
+    for (const row of rows) {
+      const record = parseJsonObject(row.record_json);
+      if (!record) continue;
+      // record_json is Paseo's full AgentRecord. The table's id/cwd/workspace_id
+      // columns are denormalized mirrors; only use them when the JSON omits a
+      // textual value, and always pass through the same pure projection as JSON.
+      const merged: Record<string, unknown> = { ...record };
+      if (typeof merged.id !== "string" && typeof row.id === "string") merged.id = row.id;
+      if (typeof merged.cwd !== "string" && typeof row.cwd === "string") merged.cwd = row.cwd;
+      if (typeof merged.workspaceId !== "string" && typeof row.workspace_id === "string") {
+        merged.workspaceId = row.workspace_id;
+      }
+      addPaseoAgentRecord(index, merged);
+    }
+    return { ok: true, index };
+  } catch {
+    return { ok: false, stateKey: "open-or-query-failed" };
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Nothing useful can be done if closing a failed read-only handle errors.
+    }
+    if (snapshotDir) {
+      try {
+        fs.rmSync(snapshotDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort removal; never mask the index result with cleanup failure.
+      }
+    }
+  }
+}
+
+function reportPaseoIndexFallback(stateKey: string, paseoHome: string, warnings?: string[]): void {
+  if (emittedPaseoIndexFallbackStates.has(stateKey)) return;
+  emittedPaseoIndexFallbackStates.add(stateKey);
+  // Fixed template + static state key: no raw SQLite/fs error, path, or record content.
+  const safeWarning = redactCliErrorText(
+    `[agent-evolver] Paseo SQLite metadata index degraded (${stateKey}); falling back to legacy agents/*.json lookup.`,
+    { homeDirs: [paseoHome], maxLength: 400 },
+  );
+  warnings?.push(safeWarning);
+  console.warn(safeWarning);
+}
+
 /**
  * Optional read-only Paseo agent metadata enrichment; returns empty map when Paseo is absent.
- * The index is keyed by session id AND by agent id; agent-keyed entries carry
- * the resolved underlying sessionId plus the originating `agentId`.
+ *
+ * Paseo 0.23.0+ stores agent metadata in `<paseoHome>/paseo.db` (`agents.record_json`)
+ * and migrates the old `agents/*.json` directory to `agents.migrated` (a stale
+ * snapshot that is never a data source here). Read SQLite first; only when the
+ * database is absent, lacks the expected table/columns, or cannot be opened or
+ * queried do we walk the legacy agents JSON directory for 0.22.4 compatibility.
+ * The returned map is keyed by session id AND by agent id; agent-keyed entries
+ * carry the resolved underlying sessionId plus the originating `agentId`.
  */
 export function loadPaseoAgentIndex(
-  paseoAgentsDir: string
+  paseoAgentsDir: string,
+  opts?: LoadPaseoAgentIndexOptions,
 ): Map<string, PaseoAgentIndexEntry> {
+  const paseoHome = path.dirname(paseoAgentsDir);
+  const databasePath = path.join(paseoHome, "paseo.db");
+  if (fs.existsSync(databasePath)) {
+    const sqlite = loadPaseoIndexFromSqlite(databasePath);
+    if (sqlite.ok) return sqlite.index;
+    reportPaseoIndexFallback(sqlite.stateKey, paseoHome, opts?.warnings);
+  }
+
+  // Legacy Paseo 0.22.4 fallback (never agents.migrated).
   const index = new Map<string, PaseoAgentIndexEntry>();
   if (!fs.existsSync(paseoAgentsDir)) return index;
 
@@ -317,33 +539,7 @@ export function loadPaseoAgentIndex(
         try {
           const obj = parseJsonObject(fs.readFileSync(full, "utf8"));
           if (!obj) continue;
-          const cwd = typeof obj.cwd === "string" ? obj.cwd : null;
-          const workspaceId = typeof obj.workspaceId === "string" ? obj.workspaceId : null;
-          const persistence = isJsonObject(obj.persistence) ? obj.persistence : undefined;
-          const rawSessionId = persistence?.sessionId;
-          let resolvedSessionId: string | null = null;
-          if (typeof rawSessionId === "string") {
-            resolvedSessionId = rawSessionId;
-            index.set(rawSessionId, { sessionId: rawSessionId, cwd, workspaceId });
-            if (rawSessionId.startsWith("plugin:")) {
-              const payload = parseJsonObject(rawSessionId.slice("plugin:".length))?.data;
-              const innerId = isJsonObject(payload) ? payload.sessionId : undefined;
-              if (typeof innerId === "string" && innerId) {
-                resolvedSessionId = innerId;
-                index.set(innerId, { sessionId: innerId, cwd, workspaceId });
-              }
-            }
-          }
-          if (typeof obj.id === "string") {
-            // Agent-id key: point at the real underlying session when known,
-            // and record the agentId so handoff anchors can be resolved.
-            index.set(obj.id, {
-              sessionId: resolvedSessionId ?? obj.id,
-              cwd,
-              workspaceId,
-              agentId: obj.id,
-            });
-          }
+          addPaseoAgentRecord(index, obj);
         } catch {
           // Ignore malformed agent metadata JSON
         }
