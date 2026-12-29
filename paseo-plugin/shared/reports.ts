@@ -33,6 +33,7 @@ export const reportDocumentSchema = z.object({ report: reportMetadataSchema, mar
 
 export const evolverReportsRpc = defineRpc({
   name: "evolver.reports",
+  permissions: ["daemon.manage"],
   input: z.discriminatedUnion("action", [
     z.object({ action: z.literal("list"), limit: z.number().int().positive().optional() }).strict(),
     z.object({ action: z.literal("read"), id: reportIdSchema }).strict(),

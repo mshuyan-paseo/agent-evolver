@@ -199,6 +199,7 @@ export const projectDetailsSchema = z.looseObject({
 
 export const evolverConfigGetRpc = defineRpc({
   name: "evolver.config-get", input: emptyInput,
+  permissions: ["daemon.manage"],
   output: z.object({
     ok: z.boolean(), config: evolverConfigSchema.nullable(), workspaces: z.array(workspaceSchema),
     providerCatalog: providerCatalogSchema.default({}), capabilities: z.object({ checkPush: z.boolean().optional(),
@@ -209,6 +210,7 @@ export const configPatchInputSchema = z.strictObject({ patch: record, reloadSche
   rolePreview: z.literal(true).optional(), roleChoice: z.enum(["keep", "overwrite"]).optional(), confirmation: confirmationSchema.optional() });
 export const evolverConfigSaveRpc = defineRpc({
   name: "evolver.config-save",
+  permissions: ["daemon.manage"],
   input: z.union([
     configPatchInputSchema.extend({ background: z.boolean().optional() }),
     z.strictObject({ source: z.strictObject({ remoteUrl: text.max(2048).nullable(), branch: text.max(255) }),
@@ -233,6 +235,7 @@ export const pushCheckSchema = z.object({
 });
 export const evolverPushCheckRpc = defineRpc({
   name: "evolver.push-check", input: emptyInput,
+  permissions: ["daemon.manage"],
   output: z.object({ ok: z.boolean(), result: pushCheckSchema.nullable(), error }),
 });
 const principleSchema = z.object({
@@ -287,6 +290,7 @@ export const inspectCliResultSchema = z.object({
 });
 export const evolverInspectRpc = defineRpc({
   name: "evolver.inspect", input: emptyInput,
+  permissions: ["daemon.manage"],
   output: inspectCliResultSchema.extend({
     ok: z.boolean(), branch: z.string().nullable(), packDir: z.string().nullable(), error,
     recentRetros: z.array(inspectCliResultSchema.shape.recentRetros.element.extend({ markdown: z.string().nullable() })),
@@ -298,6 +302,7 @@ export const reviewApplyCliResultSchema = z.object({
 });
 export const evolverReviewApplyRpc = defineRpc({
   name: "evolver.review-apply",
+  permissions: ["daemon.manage"],
   // G3-133-AE-01: review apply holds the pack write lock and may git-push; background:true
   // returns { pending, runId } immediately, operation:"status" polls the structured result.
   input: z.object({ reviewPath: z.string().max(FREE_TEXT_LIMITS.path).optional(), expectedDigest: reviewDigest.optional(),
@@ -313,6 +318,7 @@ export const evolverEvolveInputSchema = z.object({
 });
 export const evolverEvolveRpc = defineRpc({
   name: "evolver.evolve",
+  permissions: ["daemon.manage"],
   input: z.union([
     evolverEvolveInputSchema.extend({ background: z.boolean().optional() }),
     z.object({ operation: z.literal("status") }),
@@ -323,7 +329,9 @@ export const evolverEvolveRpc = defineRpc({
   }),
 });
 export const evolverRollbackRpc = defineRpc({
-  name: "evolver.rollback", input: z.union([
+  name: "evolver.rollback",
+  permissions: ["daemon.manage"],
+  input: z.union([
     z.strictObject({ operation: z.literal("revert"), revertTag: text.max(FREE_TEXT_LIMITS.identifier), reason: text.max(FREE_TEXT_LIMITS.reason), projectId: text.max(FREE_TEXT_LIMITS.identifier).optional(), background: z.boolean().optional() }),
     z.strictObject({ operation: z.literal("preview"), toTag: text.max(FREE_TEXT_LIMITS.identifier), projectId: text.max(FREE_TEXT_LIMITS.identifier).optional() }),
     z.strictObject({ operation: z.literal("restore"), toTag: text.max(FREE_TEXT_LIMITS.identifier), reason: text.max(FREE_TEXT_LIMITS.reason),
@@ -338,6 +346,7 @@ const credentialStatus = z.object({ configured: z.boolean(), username: z.string(
   fingerprint: fingerprint.optional() });
 export const evolverCredentialsRpc = defineRpc({
   name: "evolver.credentials",
+  permissions: ["daemon.manage"],
   input: z.union([
     z.strictObject({ action: z.enum(["ssh-status", "ssh-generate"]) }),
     z.strictObject({ action: z.enum(["https-status", "https-clear", "ssh-inspect-host", "test"]), source: text.max(2048) }),
@@ -350,11 +359,13 @@ export const evolverCredentialsRpc = defineRpc({
 });
 export const evolverHttpsCredentialWriteRpc = defineRpc({
   name: "evolver.https-credential-write",
+  permissions: ["daemon.manage"],
   input: z.strictObject({ source: text.max(2048), username: text.max(1024), token: z.string().min(1).max(8192) }),
   output: z.object({ ok: z.boolean(), error }),
 });
 export const evolverCoreInstallRpc = defineRpc({
   name: "evolver.core-install",
+  permissions: ["daemon.manage"],
   input: z.object({
     source: z.string().max(FREE_TEXT_LIMITS.path).optional(), packUrl: z.string().max(FREE_TEXT_LIMITS.path).optional(),
     installScheduler: z.boolean().optional(), force: z.boolean().optional(),
@@ -373,6 +384,7 @@ export const evolverCoreInstallRpc = defineRpc({
 });
 export const evolverCoreUninstallRpc = defineRpc({
   name: "evolver.core-uninstall",
+  permissions: ["daemon.manage"],
   // G3-133-AE-01: uninstall can queue behind a multi-minute auto-upgrade in the lifecycle
   // queue; background:true + operation:"status" gives a polling entry instead of a bare await.
   input: z.object({ deleteConfig: z.boolean().optional(), deleteData: z.boolean().optional(), keepCore: z.boolean().optional(),
@@ -392,6 +404,7 @@ export type EvolverCoreUninstallResult = z.output<typeof evolverCoreUninstallRpc
 
 export const evolverDoctorRpc = defineRpc({
   name: "evolver.doctor",
+  permissions: ["daemon.manage"],
   // G3-133-AE-01: serial probes + scheduler refresh under the reconcile lock can exceed
   // 30s; background:true + operation:"status" keeps it off the host invoke cap.
   input: z.object({ background: z.boolean().optional(), operation: z.literal("status").optional() }).default({}),
@@ -399,7 +412,9 @@ export const evolverDoctorRpc = defineRpc({
     pending: z.boolean().optional(), runId: z.string().optional() }),
 });
 export const evolverSchedulerRpc = defineRpc({
-  name: "evolver.scheduler", input: z.object({
+  name: "evolver.scheduler",
+  permissions: ["daemon.manage"],
+  input: z.object({
     action: z.enum(["status", "install", "uninstall"]), schedule: scheduleSchema.partial().optional(),
     backend: z.enum(["auto", "systemd", "cron", "launchd", "windows-task"]).optional(),
   }),
@@ -412,7 +427,9 @@ export const evolverSchedulerRpc = defineRpc({
   }),
 });
 export const evolverLogsRpc = defineRpc({
-  name: "evolver.logs", input: z.object({
+  name: "evolver.logs",
+  permissions: ["daemon.manage"],
+  input: z.object({
     limit: z.number().int().optional(), command: z.enum(runCommands).optional(),
     commands: z.array(z.enum(runCommands)).optional(),
     status: z.enum(runStatuses).optional(), trigger: z.enum(runTriggers).optional(),
@@ -432,6 +449,7 @@ const evolverProjectActionInputSchema = z.object({
 });
 export const evolverProjectRpc = defineRpc({
   name: "evolver.project",
+  permissions: ["daemon.manage"],
   input: z.union([z.object({ operation: z.literal("status") }), evolverProjectActionInputSchema]),
   output: z.object({ ok: z.boolean(), data: z.union([record, z.array(record)]).nullable(), message: z.string(), error,
     pending: z.boolean().optional(), runId: z.string().optional() }),
@@ -453,6 +471,7 @@ export const accountProviderStatusSchema = z.union([
 ]);
 export const evolverAccountMarksRpc = defineRpc({
   name: "evolver.account-marks",
+  permissions: ["daemon.manage"],
   input: z.union([
     z.strictObject({ action: z.literal("list") }),
     z.strictObject({ action: z.literal("clear"), accountId: text }),
@@ -479,6 +498,7 @@ export type CoreAutoUpgrade = z.infer<typeof coreAutoUpgradeSchema>;
 
 export const evolverStatusRpc = defineRpc({
   name: "evolver.status",
+  permissions: ["daemon.manage"],
   input: z.object({ includeScheduler: z.boolean().optional() }).default({}),
   output: z.object({
     ok: z.boolean(),
@@ -518,6 +538,7 @@ export const evolverStatusRpc = defineRpc({
 
 export const evolverSyncRpc = defineRpc({
   name: "evolver.sync",
+  permissions: ["daemon.manage"],
   input: z
     .object({
       force: z.boolean().optional(),
@@ -553,6 +574,7 @@ export const evolverRecordMistakeInputSchema = z.object({
 
 export const evolverRecordMistakeRpc = defineRpc({
   name: "evolver.record-mistake",
+  permissions: ["daemon.manage"],
   input: evolverRecordMistakeInputSchema,
   output: z.object({
     ok: z.boolean(),
@@ -566,6 +588,7 @@ export const evolverRecordMistakeRpc = defineRpc({
 /** Preview only: runs `collect --dry-run` (zero LLM calls, zero writes). */
 export const evolverEvolveDryRunRpc = defineRpc({
   name: "evolver.evolve-dry-run",
+  permissions: ["daemon.manage"],
   input: z.object({}).default({}),
   output: z.object({
     ok: z.boolean(),
@@ -726,6 +749,7 @@ export const toolRecordPayloadSchema = z.object({
 
 export const evolverToolLibraryRpc = defineRpc({
   name: "evolver.tool-library",
+  permissions: ["daemon.manage"],
   input: z.union([
     z.strictObject({
       action: z.literal("list"),
