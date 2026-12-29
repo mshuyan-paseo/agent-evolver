@@ -272,6 +272,7 @@ export async function collectSessionsAndIncidents(
 
   const sinceMs = parseSinceMs(opts?.since);
   const warnings: string[] = [];
+  // paseo-runtime-contract-allow: legacy-json-fallback (agent-evolver)
   const paseoIndex =
     config.paseo.enabled === "off"
       ? undefined

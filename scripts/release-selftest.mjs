@@ -92,6 +92,18 @@ function fixture(t, options = {}) {
       '',
     ].join('\n'));
   }
+  // R232 D-C10: the shared Paseo runtime-contract static gate is part of the mandatory
+  // pre-release chain. The stub records 'R' when invoked (plugin scripts run with
+  // cwd=paseo-plugin, hence the ../ prefix) and exits with the test-controlled code, so the
+  // negative/positive cases prove release.mjs runs it exactly once and blocks on failure.
+  if (options.runtimeContractsGate !== undefined) {
+    write('paseo-plugin/scripts/check-paseo-runtime-contracts.mjs', [
+      "import { appendFileSync } from 'node:fs';",
+      "appendFileSync('../.git/gate-runs', 'R');",
+      `process.exit(${options.runtimeContractsGate});`,
+      '',
+    ].join('\n'));
+  }
   if (!options.noHistory) {
     write('CHANGELOG.md', options.history ?? '# Changelog\n\n## Unreleased\n\n- dev changes\n\n## v0.10.5\n\n- baseline\n');
   }
@@ -566,6 +578,29 @@ test('blocks release when the plugin check-log-sanitize gate fails and leaves re
   assert.match(result.stderr, /check-log-sanitize\.mjs failed/);
   unchanged();
   assert.equal(read('package.json').version, '0.10.5');
+});
+
+// --- R232 D-C10: Paseo runtime-contract static gate wired into the dual-package release --------
+// The dual-package root release must run the synced paseo-plugin/scripts/check-paseo-runtime-
+// contracts.mjs gate before publishing; a non-zero exit blocks the release and moves no ref/tag.
+
+test('blocks release when the plugin check-paseo-runtime-contracts gate fails and leaves refs untouched', (t) => {
+  const { read, run, unchanged } = fixture(t, { mainBranch: true, runtimeContractsGate: 1 });
+  const result = run('patch');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /check-paseo-runtime-contracts\.mjs failed/);
+  unchanged();
+  assert.equal(read('package.json').version, '0.10.5');
+  assert.equal(read('paseo-plugin/package.json').version, '0.10.5');
+});
+
+test('completes release when the plugin check-paseo-runtime-contracts gate passes, running it exactly once', (t) => {
+  const { cwd, git, read, run } = fixture(t, { runtimeContractsGate: 0 });
+  const result = run('patch');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(read('paseo-plugin/package.json').version, '0.10.6');
+  assert.equal(git('tag', '--list'), 'v0.10.6');
+  assert.equal(readFileSync(join(cwd, '.git', 'gate-runs'), 'utf8'), 'R', 'runtime-contract gate ran exactly once');
 });
 
 // --- S4 (dispatch 137-C): managed-install / requirements failure-block negatives ---------------

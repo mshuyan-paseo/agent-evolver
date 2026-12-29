@@ -123,6 +123,7 @@ export function resolvePaths(opts?: ResolvePathsOptions): EvolverPaths {
   const sharedAgentsDir = path.join(homeDir, ".agents");
   const paseoDir = resolvePaseoDir(homeDir);
 
+  // paseo-runtime-contract-allow: legacy-json-fallback (agent-evolver)
   return {
     ...state,
     configFile: path.join(evolverHome, "config.json"),

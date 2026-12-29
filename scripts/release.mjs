@@ -431,6 +431,14 @@ function runReleaseChecks(targetRoot) {
     if (!existsSync(gatePath)) continue;
     runGateCommand('Plugin ' + gate, process.execPath, [gatePath, pluginDir], pluginDir);
   }
+  // R232 D-C10: the synced shared Paseo runtime-contract AST gate is a mandatory pre-release
+  // check; its explicit invocation below embeds the gate filename as a string token (not a
+  // comment) and a non-zero exit blocks the release before any ref or tag moves.
+  const runtimeContractsGate = join(pluginDir, 'scripts', 'check-paseo-runtime-contracts.mjs');
+  if (existsSync(runtimeContractsGate)) {
+    runGateCommand('Plugin check-paseo-runtime-contracts.mjs', process.execPath,
+      [runtimeContractsGate, pluginDir], pluginDir);
+  }
 }
 
 function publishLocalRefs(base, commit, tagRef, tagObject) {

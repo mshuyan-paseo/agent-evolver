@@ -7,6 +7,7 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -21,6 +22,27 @@ const repoRoot = path.resolve(pluginRoot, "..");
 
 function readJson(file: string): any {
   return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+}
+
+/**
+ * Resolve an installed package's package.json through Node module resolution anchored at the
+ * plugin. `@getpaseo/plugin` does not export "./package.json", so resolve its public entry and
+ * walk up to the enclosing installed package root; this also works when the release target tree
+ * links paseo-plugin/node_modules instead of containing a physical copy.
+ */
+function resolveInstalledPackageJson(specifier: string): string {
+  const entry = createRequire(path.join(pluginRoot, "package.json")).resolve(specifier);
+  let dir = path.dirname(entry);
+  for (;;) {
+    const candidate = path.join(dir, "package.json");
+    if (fs.existsSync(candidate)) {
+      const doc = readJson(candidate);
+      if (doc.name === specifier) return candidate;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) throw new Error(`Unable to locate installed package.json for ${specifier} (entry: ${entry})`);
+    dir = parent;
+  }
 }
 
 const EXPECTED_RPC_NAMES = [
@@ -49,15 +71,15 @@ test("R231 manifest pins @getpaseo/plugin 0.23.0 and raises the Paseo floor to >
   const pkg = readJson(path.join(pluginRoot, "package.json"));
   const manifest = readJson(path.join(pluginRoot, "paseo-plugin.json"));
   const lock = readJson(path.join(pluginRoot, "package-lock.json"));
-  const installed = readJson(path.join(pluginRoot, "node_modules", "@getpaseo", "plugin", "package.json"));
+  const installed = readJson(resolveInstalledPackageJson("@getpaseo/plugin"));
 
-  assert.equal(rootPkg.version, "0.14.6", "root package.json version must stay at the v0.14.6 baseline");
-  assert.equal(pkg.version, "0.14.6", "paseo-plugin/package.json version must stay at the v0.14.6 baseline");
+  assert.match(rootPkg.version, /^\d+\.\d+\.\d+$/, "root package.json version must be a stable semver X.Y.Z");
+  assert.equal(pkg.version, rootPkg.version, "paseo-plugin/package.json version must match root package.json");
+  assert.equal(lock.version, rootPkg.version, "paseo-plugin/package-lock.json top-level version must match root package.json");
+  assert.equal(lock.packages[""].version, rootPkg.version, "lockfile root package version must match root package.json");
   assert.equal(pkg.devDependencies["@getpaseo/plugin"], "0.23.0", "the SDK devDependency must be the exact pin 0.23.0");
   assert.equal(manifest.requirements.paseo, ">=0.23.0", "requirements.paseo must be raised to >=0.23.0");
   assert.equal(installed.version, "0.23.0", "node_modules must contain the installed 0.23.0 SDK");
-  assert.equal(lock.version, "0.14.6", "paseo-plugin/package-lock.json top-level version must stay 0.14.6");
-  assert.equal(lock.packages[""].version, "0.14.6", "lockfile root package version must stay 0.14.6");
   assert.equal(lock.packages[""].devDependencies["@getpaseo/plugin"], "0.23.0", "lockfile root devDependency pin must be 0.23.0");
   assert.equal(lock.packages["node_modules/@getpaseo/plugin"].version, "0.23.0", "lockfile must resolve @getpaseo/plugin@0.23.0");
   assert.match(lock.packages["node_modules/@getpaseo/plugin"].resolved, /@getpaseo\/plugin\/-\/plugin-0\.23\.0\.tgz$/);

@@ -527,6 +527,7 @@ export function loadPaseoAgentIndex(
 
   // Legacy Paseo 0.22.4 fallback (never agents.migrated).
   const index = new Map<string, PaseoAgentIndexEntry>();
+  // paseo-runtime-contract-allow: legacy-json-fallback (agent-evolver)
   if (!fs.existsSync(paseoAgentsDir)) return index;
 
   const walk = (dir: string, depth: number) => {
