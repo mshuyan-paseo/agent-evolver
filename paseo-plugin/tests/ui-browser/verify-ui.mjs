@@ -964,11 +964,12 @@ test('228-A AE-R4 mobile: simulated soft-keyboard inset shrinks the bottom sheet
         // merely visible but actually clickable while the keyboard inset is active).
         await addButton.click();
         await page.waitForFunction(() => window.fixture.rpcCalls.some((call) => call.name === 'evolver.project' && call.input?.action === 'enable' && call.input?.dir === '/workspace/mobile-demo'));
-      }
-
-      // Restore keyboard and close any still-open dialog.
-      await fx(() => window.fixture.setKeyboardInset(0));
-      if (await dialog.count()) {
+        // A successful submit closes the sheet on its own; wait for that real detach before restoring the inset.
+        await dialog.waitFor({ state: 'detached' });
+        await fx(() => window.fixture.setKeyboardInset(0));
+      } else {
+        // This viewport did not submit, so the dialog is still open: restore the keyboard, then close it.
+        await fx(() => window.fixture.setKeyboardInset(0));
         const close = dialog.getByRole('button', { name: '关闭', exact: true });
         if (await close.count()) await close.click(); else await dialog.getByRole('button', { name: '取消', exact: true }).click();
         await dialog.waitFor({ state: 'detached' });
