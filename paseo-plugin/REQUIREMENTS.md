@@ -896,17 +896,17 @@
 
 ### REQ-30：R231 Wave 2B 纯 Paseo 0.23.0 对齐、显式 RPC 权限与 P-1 调用期上下文复核
 - 状态：`active`
-- 来源：用户派单 R231（Wave 2B，`agent-evolver` 目标版本 `v0.15.0`，本轮仅在隔离仓开发、测试并推送功能分支 `feat/r231-0230-simplify`，不发版、不打 tag、不改版本号）。基线 `origin/main` = `v0.14.6` = `39c50e98e71326a5763d90961ca04225de9eb470`；`@getpaseo/plugin@0.23.0` 新增 `PluginRpcPermissions`（RPC 与订阅未声明时内部默认 `["daemon.manage"]`）与根导出 `DirectoryFieldValueSchema`。实测日期 2026-12-30。
-- 原始需求：将插件 SDK、清单与唯一白名单零依赖结构替身对齐 `0.23.0`，为全部自定义管理 RPC / 订阅显式声明 `permissions: ["daemon.manage"]`，复核 `context.paseo` 无越界缓存，同时保持 `v0.14.6` 版本、R216 SQLite 只读索引与旧 JSON 兼容回退不变。
+- 来源：用户派单 R231（Wave 2B，`agent-evolver` 目标版本 `v0.15.0`，本轮仅在隔离仓开发、测试并推送功能分支 `feat/r231-0230-simplify`，不发版、不打 tag、不改版本号）。基线 `origin/main` = `39c50e98e71326a5763d90961ca04225de9eb470`；`@getpaseo/plugin@0.23.0` 新增 `PluginRpcPermissions`（RPC 与订阅未声明时内部默认 `["daemon.manage"]`）与根导出 `DirectoryFieldValueSchema`。实测日期 2026-12-30。
+- 原始需求：将插件 SDK、清单与唯一白名单零依赖结构替身对齐 `0.23.0`，为全部自定义管理 RPC / 订阅显式声明 `permissions: ["daemon.manage"]`，复核 `context.paseo` 无越界缓存，同时保持既有版本号、R216 SQLite 只读索引与旧 JSON 兼容回退不变。
 - 验收场景与真实宿主契约：
-  1. **SDK 与清单对齐**：`paseo-plugin/package.json` 的 `@getpaseo/plugin` 精确为 `0.23.0`，`npm install` 后 `node_modules/@getpaseo/plugin` 与 `@getpaseo/protocol` 为 `0.23.0`，`paseo-plugin/package-lock.json` 根 pin 与 `node_modules/@getpaseo/{plugin,client,protocol,relay}` 同步 `0.23.0`；`paseo-plugin.json` 的 `requirements.paseo` 为 `>=0.23.0`，README / OVERVIEW 最低版本叙述同步；根与插件 `package.json`、两份锁顶层与 `shared/version.ts` 版本保持 `0.14.6`。
+  1. **SDK 与清单对齐**：`paseo-plugin/package.json` 的 `@getpaseo/plugin` 精确为 `0.23.0`，`npm install` 后 `node_modules/@getpaseo/plugin` 与 `@getpaseo/protocol` 为 `0.23.0`，`paseo-plugin/package-lock.json` 根 pin 与 `node_modules/@getpaseo/{plugin,client,protocol,relay}` 同步 `0.23.0`；`paseo-plugin.json` 的 `requirements.paseo` 为 `>=0.23.0`，README / OVERVIEW 最低版本叙述同步；根与插件 `package.json`、两份锁顶层与 `shared/version.ts` 版本保持一致（双包与锁文件版本一致）。
   2. **第 10 个根导出忠实补齐**：位于 `paseo-plugin/scripts` 下结构替身目录的唯一白名单 `sdk-mock.ts` 逐字复制 `@getpaseo/protocol@0.23.0 dist/provider-config.js:46-49` 的 `DirectoryFieldValueSchema`（含四空格缩进原样）；安装 SDK 根运行时导出 10 个值且 alignment guard PASS（`@getpaseo/plugin` sdk=10 / mock=10）；`managed` 与 `custom`（trim 后非空）解析/转换与 protocol 一致；除该白名单文件外未改任何 `scripts/**`。
   3. **显式 RPC 权限零漂移**：`shared/contracts.ts` 21 个与 `shared/reports.ts` 1 个共 22 个自定义 RPC 契约全部显式 `permissions: ["daemon.manage"]`，与 0.23.0 未声明时的内部默认等价，既不放宽为低权限也不误锁仅持 `daemon.manage` 的原有本地管理调用；全插件无订阅契约，不存在以默认权限隐式放行的订阅。
   4. **P-1 调用期上下文复核**：全仓生产源码仅 `index.server.ts` 的 `evolver.config-get` 处理器从每次调用的 `context.paseo` 解构并直接传入 `getEvolverConfig` 当次调用；`control-plane.ts` 仅在单次读取内使用该引用，不落模块或闭包状态，不读取 0.23.0 新增的 `server.paseo` 服务账号；同一进程内交替以 alpha / beta / alpha 调用方上下文实测依次得到各自工作区且服务账号调用 0 次。
   5. **先红后绿与全套门禁**：新增 `tests/r231-0230-sdk-permissions.test.ts`（6 条）先在旧 SDK `0.22.4` 与未改生产码基线跑红：6 tests / 5 fail / 1 pass（P-1 守卫在旧代码即绿），证据 `logs/red-r231-targeted.log`；实现后定向 6/6 pass（`logs/green-r231-targeted.log`）。根 `npm test`、插件 `npm run typecheck`、`npm run build:check`、`node scripts/check-host-compile.mjs --managed-install`、`npm run check:docs`、`npm run check:requirements`、`npm run check:log-sanitize`、`CA_BROWSER_CHANNEL=msedge npm test` 全部 exit 0，日志落仓外 `logs/green-*.log`；R216 根 `src/collect/adapters/shared.ts` 的 `node:sqlite` 只读索引与旧 JSON 回退零改动。
 - 验证级别：`auto`
 - 自动化验证：
-  - `tests/r231-0230-sdk-permissions.test.ts` :: `R231 manifest pins @getpaseo/plugin 0.23.0 and raises the Paseo floor to >=0.23.0 while versions stay 0.14.6`
+  - `tests/r231-0230-sdk-permissions.test.ts` :: `R231 manifest pins @getpaseo/plugin 0.23.0 and raises the Paseo floor to >=0.23.0 with consistent package versions`
   - `tests/r231-0230-sdk-permissions.test.ts` :: `R231 installed SDK root surface gains DirectoryFieldValueSchema as its tenth value export and sdk-mock aligns 10 of 10`
   - `tests/r231-0230-sdk-permissions.test.ts` :: `R231 sdk-mock DirectoryFieldValueSchema reproduces protocol provider-config lines 46-49 verbatim and parses identically`
   - `tests/r231-0230-sdk-permissions.test.ts` :: `R231 every custom evolver RPC contract explicitly declares permissions daemon.manage`

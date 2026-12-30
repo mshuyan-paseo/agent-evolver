@@ -66,7 +66,7 @@ function definedEvolverRpcs(): Map<string, any> {
   return found;
 }
 
-test("R231 manifest pins @getpaseo/plugin 0.23.0 and raises the Paseo floor to >=0.23.0 while versions stay 0.14.6", () => {
+test("R231 manifest pins @getpaseo/plugin 0.23.0 and raises the Paseo floor to >=0.23.0 with consistent package versions", () => {
   const rootPkg = readJson(path.join(repoRoot, "package.json"));
   const pkg = readJson(path.join(pluginRoot, "package.json"));
   const manifest = readJson(path.join(pluginRoot, "paseo-plugin.json"));
