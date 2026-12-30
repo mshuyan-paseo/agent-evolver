@@ -72,23 +72,29 @@ test("R231 manifest pins @getpaseo/plugin 0.23.0 and raises the Paseo floor to >
   const manifest = readJson(path.join(pluginRoot, "paseo-plugin.json"));
   const lock = readJson(path.join(pluginRoot, "package-lock.json"));
   const installed = readJson(resolveInstalledPackageJson("@getpaseo/plugin"));
+  const sdkPin = pkg.devDependencies["@getpaseo/plugin"];
 
   assert.match(rootPkg.version, /^\d+\.\d+\.\d+$/, "root package.json version must be a stable semver X.Y.Z");
   assert.equal(pkg.version, rootPkg.version, "paseo-plugin/package.json version must match root package.json");
   assert.equal(lock.version, rootPkg.version, "paseo-plugin/package-lock.json top-level version must match root package.json");
   assert.equal(lock.packages[""].version, rootPkg.version, "lockfile root package version must match root package.json");
-  assert.equal(pkg.devDependencies["@getpaseo/plugin"], "0.23.0", "the SDK devDependency must be the exact pin 0.23.0");
+  assert.match(sdkPin, /^0\.23\.\d+$/, "the SDK devDependency must be an exact 0.23.x pin");
   assert.equal(manifest.requirements.paseo, ">=0.23.0", "requirements.paseo must be raised to >=0.23.0");
-  assert.equal(installed.version, "0.23.0", "node_modules must contain the installed 0.23.0 SDK");
-  assert.equal(lock.packages[""].devDependencies["@getpaseo/plugin"], "0.23.0", "lockfile root devDependency pin must be 0.23.0");
-  assert.equal(lock.packages["node_modules/@getpaseo/plugin"].version, "0.23.0", "lockfile must resolve @getpaseo/plugin@0.23.0");
-  assert.match(lock.packages["node_modules/@getpaseo/plugin"].resolved, /@getpaseo\/plugin\/-\/plugin-0\.23\.0\.tgz$/);
-  assert.equal(lock.packages["node_modules/@getpaseo/protocol"].version, "0.23.0", "the SDK 0.23.0 peer protocol must be locked at 0.23.0");
+  assert.equal(installed.version, sdkPin, "node_modules must contain the installed SDK matching the package.json pin");
+  assert.equal(lock.packages[""].devDependencies["@getpaseo/plugin"], sdkPin, "lockfile root devDependency pin must match package.json");
+  assert.equal(lock.packages["node_modules/@getpaseo/plugin"].version, sdkPin, "lockfile must resolve @getpaseo/plugin at the declared pin");
+  assert.ok(lock.packages["node_modules/@getpaseo/plugin"].resolved.endsWith(`@getpaseo/plugin/-/plugin-${sdkPin}.tgz`), `lockfile must resolve the @getpaseo/plugin@${sdkPin} tarball`);
+  for (const name of ["client", "protocol", "relay"]) {
+    assert.equal(lock.packages[`node_modules/@getpaseo/${name}`].version, sdkPin, `the SDK ${sdkPin} peer @getpaseo/${name} must be locked at the declared pin`);
+  }
 });
 
 test("R231 installed SDK root surface gains DirectoryFieldValueSchema as its tenth value export and sdk-mock aligns 10 of 10", () => {
+  const pkg = readJson(path.join(pluginRoot, "package.json"));
+  const sdkPin = pkg.devDependencies["@getpaseo/plugin"];
+  assert.match(sdkPin, /^0\.23\.\d+$/, "the SDK devDependency must be an exact 0.23.x pin");
   const guard = runAlignmentGuard({ sdkDir: resolveSdkDir(import.meta.url) });
-  assert.equal(guard.sdkVersion, "0.23.0", "alignment guard must inspect the installed 0.23.0 SDK");
+  assert.equal(guard.sdkVersion, sdkPin, "alignment guard must inspect the installed SDK matching the package.json pin");
   assert.deepEqual(guard.problems, [], "standard doubles must match every installed SDK export: " + JSON.stringify(guard.problems));
   assert.equal(guard.ok, true);
   const root = guard.counts.find((entry) => entry.entry === "@getpaseo/plugin");
