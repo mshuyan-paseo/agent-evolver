@@ -1,6 +1,6 @@
 # 更新日志
 
-## Unreleased
+## v0.15.0（2026-12-30）
 
 - R231（Wave 2B）`agent-evolver` `paseo-plugin` 纯 Paseo `0.23.0` 收敛与显式 RPC 权限（目标版本 `v0.15.0`；本轮仅隔离仓开发、测试并推送功能分支 `feat/r231-0230-simplify`，不发版、不打 tag、不推 `main`/`dev`；根与 `paseo-plugin` 的 `package.json.version`、两份锁文件顶层与 `shared/version.ts` 保持 `0.14.6`，R216 已落地的 `node:sqlite` 只读 `paseo.db` 与旧 JSON 兼容回退零改动，共享脱敏母版与其余 `scripts/**` 零改动）：
   - **SDK / manifest / 锁文件对齐 0.23.0**：`paseo-plugin/package.json` 的 `@getpaseo/plugin` 由 `0.22.4` 精确升至 `0.23.0`，`paseo-plugin/` 下 `npm install` 同步 `paseo-plugin/package-lock.json`（`@getpaseo/{plugin,client,protocol,relay}` 四包由 0.22.4 升至 0.23.0，plugin integrity `sha512-jekzMapk…`；顶层与根包版本保持 `0.14.6`，零新增第三方依赖）；`paseo-plugin/paseo-plugin.json` 的 `requirements.paseo` 抬升为 `">=0.23.0"`；根 `README.md` 与 `paseo-plugin/OVERVIEW.md` 最低 Paseo 版本及 OVERVIEW 当前 SDK 叙述同步，`check-docs` 实测 pin=`0.23.0`。
